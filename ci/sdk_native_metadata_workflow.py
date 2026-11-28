@@ -286,7 +286,7 @@ def completed_validation_recovery(completed, request, tooling, context):
                 expected_contract_payload_sha256=payload["sha256"], reference_runtime=True,
                 keyring=trust.keyring, keys_directory=trust.keys, selection_repository_root=root,
                 selection_revision=request["repositoryRevision"], repository_root=root,
-                environ=environment, token=context["token"])
+                environ=environment, token=context["token"], completed_frozen=completed)
         sdk_root = capture / "original/sdk-inputs"
         contract_path = load_sdk_compatibility_request(sdk_root / REQUEST_NAME)["contract_metadata_receipt"]
         contract_path.resolve(strict=True).relative_to(sdk_root)

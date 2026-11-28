@@ -20,7 +20,7 @@ jobs:
       github.event.pull_request.head.repo.fork == false &&
       (github.event.label.name == 'ci:reuse-qualification-proof' || github.event.label.name == 'ci:reuse-cache-proof')
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 125  # +65 min: survives one GitHub primary-quota reset wait (9.5.0 rate-limit A)
     env:
       REUSE_AUTHORITY_READ_TOKEN: ${{ secrets.authority_read_token }}
       GITHUB_TOKEN: ${{ github.token }}

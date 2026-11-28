@@ -1068,6 +1068,29 @@ class CompletedFrozenReuse:
                 and producer.get("pullRequest") == producer_scope.PINNED_PULL_REQUEST
                 and sha256_bytes(canonical_json_bytes(receipt)) == expected["receiptSha256"])
 
+    def pinned_sdk_input_pairs(self):
+        """The owner-pinned (T4c) SDK input pairs, as ``[source, runtimeSource]`` copies.
+
+        Same provenance as ``pins_original``: the natively authenticated SDK
+        spec's exact input source (artifact ID and digest, producer, workflow
+        pin) with its Runtime source (artifact ID and digest, producer, workflow
+        pin, aggregate key and metadata receipt digest). A requalified spec also
+        pins its signed Runtime source bound to the eligible aggregate metadata
+        phase. Without a native SDK proof nothing is pinned.
+        """
+        from products.registry import PhaseInstanceId
+        spec, phases = self._values()
+        sdk = self.sdk_original()
+        if sdk is None:
+            return ()
+        expected = sdk["spec"]["sdkInputs"]
+        pairs = [[expected["source"], expected["runtimeSource"]]]
+        aggregate = phases.get(PhaseInstanceId("runtime", "runtime-aggregate", "metadata", "aggregate"))
+        if "requalification" in spec and aggregate is not None:
+            pairs.append([expected["source"], dict(spec["requalification"]["signedSource"],
+                buildKey=aggregate["buildKey"], metadataReceiptSha256=aggregate["receiptSha256"])])
+        return tuple(load_canonical_json_bytes(canonical_json_bytes(pair)) for pair in pairs)
+
     def check_consumer(self, consumer):
         self._values()
         if self._checkpoint is not None:
