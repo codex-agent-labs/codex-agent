@@ -406,6 +406,12 @@ def join_reports(directory: Path, shards: int, *, commit: str, tree: str) -> tup
     The environment is None when shards ran on different runner images: the
     pass still counts, but it is not a single fingerprint and is never published.
     """
+    suite, env, _ = _join_reports(directory, shards, commit=commit, tree=tree)
+    return suite, env
+
+
+def _join_reports(directory: Path, shards: int, *, commit: str, tree: str) -> tuple[dict, dict | None, list]:
+    """join_reports plus the sorted environment keys that differ (names only, never values)."""
     reports = [exact(load_canonical(path.read_bytes()), _SHARD_KEYS, "Source-check shard report")
                for path in latest_reports(directory, shards)]
     if sorted(report["shard"] for report in reports) != list(range(shards)):
@@ -430,7 +436,9 @@ def join_reports(directory: Path, shards: int, *, commit: str, tree: str) -> tup
     if first["suite"]["count"] < 1:
         raise ValueError("Source-check suite is empty")
     uniform = all(report["environment"] == first["environment"] for report in reports)
-    return first["suite"], first["environment"] if uniform else None
+    differing = sorted({key for report in reports for key in set(report["environment"]) | set(first["environment"])
+                        if report["environment"].get(key) != first["environment"].get(key)})
+    return first["suite"], first["environment"] if uniform else None, differing
 
 
 def producer_from_environment(environ, *, commit: str, tree: str) -> dict:
@@ -461,8 +469,14 @@ def accept(directory: Path, shards: int, *, publisher_sha: str | None, record: P
     """
     environ = os.environ if environ is None else environ
     commit, tree = clean_checkout(root if source is None else source)
-    suite, env = join_reports(directory, shards, commit=commit, tree=tree)
+    suite, env, differing = _join_reports(directory, shards, commit=commit, tree=tree)
     result = {"suite": suite}
+    if record is not None and env is None:
+        # Diagnostic only: the pass still counts; the record is withheld exactly as before.
+        result["recordReason"] = "shard-environment-differs:" + ",".join(differing)
+        _route("source-record", "shard-environment-differs", "cost",
+               "Shards ran on different runner environments: the pass counts, but no reusable record is written",
+               environ, keys=",".join(differing) or "-")
     if record is not None and env is not None:
         value_inputs = inputs(tree=tree, blob=executor_blob(root, publisher_sha), env=env, suite=suite)
         value = {"schemaVersion": 1, "kind": "codex-agent-source-checks", "result": "passed",
@@ -634,6 +648,18 @@ def _github_output(path, values: dict) -> None:
             output.write(f"{names.get(key, key)}={text}\n")
 
 
+def _report_reuse_miss(value: dict, environ=None) -> None:
+    """Diagnostic only: name the miss and the first three candidate failures (each capped)."""
+    reason, _, error = value["reason"].partition(":")
+    facts = {"failure_count": value["failure_count"]}
+    if error:
+        facts["error"] = error
+    _route("source-reuse", reason, "cost",
+           "No attested source-check record was admitted for this fingerprint; the 8 shards run", environ, **facts)
+    for failure in value.get("failures", ())[:3]:
+        _route("source-reuse", reason, "info", f"candidate rejected: {failure}", environ)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0], allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -674,6 +700,8 @@ def main(argv=None) -> int:
         value = accept(arguments.reports, arguments.shards, publisher_sha=arguments.publisher_sha,
                        record=arguments.record, source=arguments.source)
         outputs = {"suite_count": value["suite"]["count"], "record": "record" in value}
+        if "recordReason" in value:
+            outputs["record_reason"] = value["recordReason"]
         if "record" in value:
             record = value["record"]
             outputs.update(fingerprint=record["fingerprint"],
@@ -687,6 +715,9 @@ def main(argv=None) -> int:
         except DISCOVERY_ERRORS as error:
             # Discovery is only an optimisation: any failure runs the suite.
             value = {"reused": False, "fingerprint": "", "reason": f"discovery-unavailable:{type(error).__name__}"}
+        if not value["reused"]:
+            value["failure_count"] = len(value.get("failures", ()))
+            _report_reuse_miss(value)
         _github_output(arguments.github_output, value)
         print(json.dumps(value, indent=2, sort_keys=True))
         return 0

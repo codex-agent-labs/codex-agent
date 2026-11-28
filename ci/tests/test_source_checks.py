@@ -19,6 +19,7 @@ from unittest.mock import patch
 import zipfile
 
 from ci.tests import source_checks as checks
+from ci.tests.runner_scope import pin_route_sinks
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / "ci") not in sys.path:
@@ -110,7 +111,9 @@ class SourceCheckWorkflowTest(unittest.TestCase):
         # The signed file and the upload name both come from the protected step.
         self.assertIn("name: ${{ steps.record.outputs.artifact_name }}", signer)
         self.assertNotIn("steps.accept", signer)
-        for step in steps[steps.index(next(step for step in steps if step.startswith("id: attest"))):]:
+        report = next(step for step in steps if step.startswith("id: report"))
+        self.assertIs(steps[-1], report)
+        for step in steps[steps.index(next(step for step in steps if step.startswith("id: attest"))):-1]:
             self.assertIn("steps.record.outcome == 'success' && steps.record.outputs.record == 'true'", step)
         self.assertIn("create-storage-record: false", signer)
         # Publication never decides a result: every step after the decision may fail.
@@ -145,9 +148,13 @@ class SourceCheckWorkflowTest(unittest.TestCase):
         for change, expected in cases:
             with self.subTest(change=change), tempfile.TemporaryDirectory() as temporary:
                 output = Path(temporary) / "output"
-                subprocess.run(["bash", "-c", script], check=True,
+                subprocess.run(["bash", "-c", script], check=True, capture_output=True,
                                env={**os.environ, **good, **change, "GITHUB_OUTPUT": str(output)})
-                self.assertEqual(f"publish={str(expected).lower()}\n", output.read_text())
+                written = output.read_text()
+                self.assertTrue(written.startswith(f"publish={str(expected).lower()}\n"), written)
+                reason = "" if expected else ("publisher-unresolved" if change.get("PUBLISHER_SHA") == ""
+                                               else "not-publishable")
+                self.assertEqual(f"publish_reason={reason}\n" if reason else "", written.split("\n", 1)[1])
 
     def test_shards_run_only_without_an_attested_pass_and_reuse_fails_open_to_execution(self):
         self.assertIn("    if: '!cancelled() && !inputs.toolingOnly && !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly"
@@ -162,10 +169,19 @@ class SourceCheckWorkflowTest(unittest.TestCase):
                        {"NATIVE_WORKFLOW_SHA": "b" * 40}, {"NATIVE_WORKFLOW_SHA": ""}):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as temporary:
                 output = Path(temporary) / "output"
-                env = {**os.environ, "NATIVE_GH": "true", "PUBLISHER_SHA": "a" * 40,
+                env = {**os.environ, "NATIVE_GH": "true", "PUBLISHER_SHA": "a" * 40, "PLAN_OUTCOME": "success",
                        "NATIVE_WORKFLOW_SHA": "a" * 40, "GITHUB_OUTPUT": str(output), **change}
-                subprocess.run(["bash", "-c", script], check=True, env=env)
-                self.assertEqual("reused=false\n", output.read_text())
+                sinks = pin_route_sinks(self, Path(temporary) / "sinks")
+                env.update({name: str(path) for name, path in sinks.items() if name != "GITHUB_OUTPUT"})
+                result = subprocess.run(["bash", "-c", script], check=True, env=env, cwd=ROOT,
+                                        capture_output=True, text=True)
+                reason = ("publisher-unresolved" if "PUBLISHER_SHA" in change else
+                          "native-gh-unavailable" if "NATIVE_GH" in change else "publisher-not-native")
+                self.assertEqual(f"reused=false\nreason={reason}\n", output.read_text())
+                self.assertIn(f"::warning::[route:source-reuse:{reason}] No attested source-check record can be "
+                              "discovered; the 8 shards run (plan_result=success)", result.stderr)
+                self.assertIn(f"[route:source-reuse:{reason}]", sinks["GITHUB_STEP_SUMMARY"].read_text())
+                self.doCleanups()
         self.assertIn("continue-on-error: true\n        run: bash .github/actions/restore-reuse-qualification", reuse)
 
     def test_fu05_source_chain_gates_on_the_resolved_native_publisher_not_plan_success(self):
@@ -332,6 +348,43 @@ class SourceCheckJoinTest(unittest.TestCase):
         self.write([report(index, part, suite=self.suite, env={"python": str(index == 3)})
                     for index, part in enumerate(self.parts)])
         self.assertEqual((self.suite, None), self.join())
+
+    def test_a_withheld_record_names_only_the_differing_environment_keys(self):
+        secret = "value-that-must-not-leak"
+        self.write([report(index, part, suite=self.suite,
+                           env={"python": "3", "imageOS": secret if index == 3 else "ubuntu24", "git": "2"})
+                    for index, part in enumerate(self.parts)])
+        record = Path(self.enterContext(tempfile.TemporaryDirectory())) / "record.json"
+        with patch.object(checks, "clean_checkout", return_value=("b" * 40, "a" * 40)), \
+                patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "1"}):
+            sinks = pin_route_sinks(self, Path(self.enterContext(tempfile.TemporaryDirectory())) / "sinks")
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                result = checks.accept(self.root, checks.SHARDS, publisher_sha="e" * 40, record=record)
+        self.assertEqual("shard-environment-differs:imageOS", result["recordReason"])
+        self.assertNotIn("record", result)
+        self.assertFalse(record.exists())
+        self.assertIn("::warning::[route:source-record:shard-environment-differs]", stderr.getvalue())
+        self.assertIn("(keys=imageOS)", stderr.getvalue())
+        for text in (stderr.getvalue(), sinks["GITHUB_STEP_SUMMARY"].read_text(), json.dumps(result)):
+            self.assertNotIn(secret, text)
+
+    def test_uniform_environments_write_the_record_and_no_reason(self):
+        self.write([report(index, part, suite=self.suite) for index, part in enumerate(self.parts)])
+        record = Path(self.enterContext(tempfile.TemporaryDirectory())) / "uniform-record.json"
+        producer = {"repository": checks.REPOSITORY, "commit": "b" * 40}
+        with patch.object(checks, "clean_checkout", return_value=("b" * 40, "a" * 40)), \
+                patch.object(checks, "executor_blob", return_value="c" * 40), \
+                patch.object(checks, "producer_from_environment", return_value=producer), \
+                patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "1"}):
+            sinks = pin_route_sinks(self, Path(self.enterContext(tempfile.TemporaryDirectory())) / "uniform-sinks")
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                result = checks.accept(self.root, checks.SHARDS, publisher_sha="e" * 40, record=record)
+        self.assertNotIn("recordReason", result)
+        self.assertTrue(record.exists())
+        self.assertEqual("", stderr.getvalue())
+        self.assertFalse(sinks["GITHUB_STEP_SUMMARY"].exists())
 
 
 class SourceCheckEndToEndTest(unittest.TestCase):
@@ -669,12 +722,39 @@ class SourceCheckReuseTest(unittest.TestCase):
                       subprocess.TimeoutExpired("gh", 1)):
             with self.subTest(error=type(error).__name__), tempfile.TemporaryDirectory() as temporary, \
                     patch.object(checks, "discover_reuse", side_effect=error):
+                sinks = pin_route_sinks(self, Path(temporary) / "sinks")
                 output = Path(temporary) / "output"
-                with contextlib.redirect_stdout(io.StringIO()):
+                stderr = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
                     self.assertEqual(0, checks.main(["discover-reuse", "--publisher-sha", "e" * 40,
                                                      "--github-output", str(output)]))
                 self.assertIn("reused=false\n", output.read_text())
                 self.assertIn(f"reason=discovery-unavailable:{type(error).__name__}\n", output.read_text())
+                self.assertIn("failure_count=0\n", output.read_text())
+                self.assertIn(f"::warning::[route:source-reuse:discovery-unavailable] No attested source-check "
+                              f"record was admitted for this fingerprint; the 8 shards run "
+                              f"(error={type(error).__name__} failure_count=0)", stderr.getvalue())
+                self.assertIn("[route:source-reuse:discovery-unavailable]", sinks["GITHUB_STEP_SUMMARY"].read_text())
+                self.doCleanups()
+
+    def test_rejected_candidates_are_counted_and_the_first_three_are_summarized(self):
+        failures = [f"{index}:ValueError:bad signature {index}" for index in range(5)]
+        value = {"reused": False, "fingerprint": "sha256:" + "0" * 64, "reason": "no-authenticated-record",
+                 "failures": failures}
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(checks, "discover_reuse", return_value=dict(value)):
+            sinks = pin_route_sinks(self, Path(temporary) / "sinks")
+            output = Path(temporary) / "output"
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                checks.main(["discover-reuse", "--publisher-sha", "e" * 40, "--github-output", str(output)])
+            keys = [line.split("=", 1)[0] for line in output.read_text().splitlines()]
+            # GITHUB_OUTPUT is unchanged apart from failure_count; failures stay out of it.
+            self.assertEqual(["reused", "fingerprint", "reason", "failure_count"], keys)
+            self.assertIn("failure_count=5\n", output.read_text())
+            summary = sinks["GITHUB_STEP_SUMMARY"].read_text()
+            self.assertEqual(1, summary.count("(failure_count=5)"))
+            self.assertEqual(3, summary.count("candidate rejected:"))
+            self.assertNotIn("bad signature 3", summary)
 
     def test_a_candidate_import_or_truncated_read_is_a_miss(self):
         import http.client

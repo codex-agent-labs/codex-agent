@@ -298,13 +298,26 @@ jobs:
           PUBLISHER_SHA: ${{ needs.plan.outputs.publisher_sha }}
           NATIVE_WORKFLOW_SHA: ${{ fromJSON(toJSON(job)).workflow_sha }}
           NATIVE_GH: ${{ steps.native-gh.outcome == 'success' && steps.native-gh.outputs.supported == 'true' }}
+          # Diagnostic only (route reasons); no gate below reads it.
+          PLAN_OUTCOME: ${{ needs.plan.result }}
         run: |
           set -euo pipefail
+          route() { python3 -B .github/actions/run-ci-lane/route_reasons.py emit --route source-reuse "$@" || true; }
+          if [ "$PLAN_OUTCOME" != success ]; then
+            route --reason plan-failed --severity info \
+              --detail 'The plan did not succeed; discovery still runs on the resolved publisher' "plan_result=$PLAN_OUTCOME"
+          fi
           # Any miss, error or unsupported verifier runs the complete suite. The
           # resolved protected publisher, not plan success, gates discovery.
           if [ "$NATIVE_GH" != true ] || ! [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]] ||
              [ "$NATIVE_WORKFLOW_SHA" != "$PUBLISHER_SHA" ]; then
+            if ! [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]]; then reason=publisher-unresolved
+            elif [ "$NATIVE_GH" != true ]; then reason=native-gh-unavailable
+            else reason=publisher-not-native; fi
             echo 'reused=false' >> "$GITHUB_OUTPUT"
+            echo "reason=$reason" >> "$GITHUB_OUTPUT"
+            route --reason "$reason" --severity cost \
+              --detail 'No attested source-check record can be discovered; the 8 shards run' "plan_result=$PLAN_OUTCOME"
             exit 0
           fi
           python3 -B ci/tests/source_checks.py discover-reuse \
@@ -376,6 +389,8 @@ jobs:
       passed: ${{ steps.passed.outputs.passed }}
       reused: ${{ steps.mode.outputs.reused }}
       fingerprint: ${{ steps.mode.outputs.reused == 'true' && needs.workflow-source-reuse.outputs.fingerprint || steps.accept.outputs.fingerprint }}
+      # Diagnostic only: why this fresh pass produced no reusable record.
+      record_reason: ${{ steps.publication.outputs.publish_reason || steps.accept.outputs.record_reason }}
     steps:
       - id: mode
         name: Require a complete fresh or attested source-check result
@@ -426,6 +441,14 @@ jobs:
             publish=true
           fi
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          if [ "$publish" != true ]; then
+            # Diagnostic only; the decision above is already written.
+            native=false
+            if [ "$NATIVE_WORKFLOW_SHA" = "$PUBLISHER_SHA" ]; then native=true; fi
+            if [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]]; then reason=not-publishable level=notice; else reason=publisher-unresolved level=warning; fi
+            echo "publish_reason=$reason" >> "$GITHUB_OUTPUT"
+            echo "::$level::[route:source-record:$reason] This fresh pass is not published as a reusable record (event=${GITHUB_EVENT_NAME:--} fork=${FORK:--} native_publisher=$native)"
+          fi
       - id: accept
         if: steps.mode.outputs.reused == 'false'
         name: Prove every discovered test passed exactly once
@@ -482,6 +505,14 @@ jobs:
             publish=true
           fi
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          if [ "$publish" != true ]; then
+            # Diagnostic only; the decision above is already written.
+            native=false
+            if [ "$NATIVE_WORKFLOW_SHA" = "$PUBLISHER_SHA" ]; then native=true; fi
+            if [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]]; then reason=not-publishable level=notice; else reason=publisher-unresolved level=warning; fi
+            echo "publish_reason=$reason" >> "$GITHUB_OUTPUT"
+            echo "::$level::[route:source-record:$reason] This fresh pass is not published as a reusable record (event=${GITHUB_EVENT_NAME:--} fork=${FORK:--} native_publisher=$native)"
+          fi
       # Publication only enables later reuse; it never decides any result.
       - id: protected
         if: steps.publication.outputs.publish == 'true'
@@ -536,7 +567,8 @@ jobs:
         env:
           BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
         run: cp "$BUNDLE_PATH" "$RUNNER_TEMP/source-check-record/bundle.jsonl"
-      - if: steps.record.outcome == 'success' && steps.record.outputs.record == 'true' && steps.bundle.outcome == 'success'
+      - id: upload
+        if: steps.record.outcome == 'success' && steps.record.outputs.record == 'true' && steps.bundle.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -548,6 +580,50 @@ jobs:
           overwrite: false
           compression-level: 0
           retention-days: 30
+      # Diagnostic only (route reasons): never decides or fails anything, and
+      # executes no tested-tree file.
+      - id: report
+        if: always()
+        continue-on-error: true
+        env:
+          PUBLISH: ${{ steps.publication.outputs.publish }}
+          PUBLISH_REASON: ${{ steps.publication.outputs.publish_reason }}
+          PROTECTED: ${{ steps.protected.outcome }}
+          TESTED: ${{ steps.tested.outcome }}
+          SHARDS: ${{ steps.shards.outcome }}
+          RECORD: ${{ steps.record.outcome }}
+          RECORD_WRITTEN: ${{ steps.record.outputs.record }}
+          RECORD_REASON: ${{ steps.record.outputs.record_reason }}
+          ATTEST: ${{ steps.attest.outcome }}
+          BUNDLE: ${{ steps.bundle.outcome }}
+          UPLOAD: ${{ steps.upload.outcome }}
+        run: |
+          published=false level=warning
+          if [ "$PUBLISH" != true ]; then reason=${PUBLISH_REASON:-not-publishable} level=notice
+          elif [ "$PROTECTED" != success ]; then reason=protected-failed
+          elif [ "$TESTED" != success ]; then reason=tested-failed
+          elif [ "$SHARDS" != success ]; then reason=shards-failed
+          elif [ "$RECORD" != success ]; then reason=record-failed
+          elif [ "$RECORD_WRITTEN" != true ]; then reason=record-withheld
+          elif [ "$ATTEST" != success ]; then reason=attest-failed
+          elif [ "$BUNDLE" != success ]; then reason=bundle-failed
+          elif [ "$UPLOAD" != success ]; then reason=upload-failed
+          else published=true reason=published level=notice
+          fi
+          facts="record_published=$published"
+          if [ -n "$RECORD_REASON" ]; then facts="cause=$RECORD_REASON $facts"; fi
+          line="[route:source-record:$reason] Source-check record publication finished ($facts)"
+          echo "::$level::$line"
+          {
+            echo "record_published=$published"
+            echo "record_reason=$reason"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo
+            echo "record_published=$published record_reason=$reason"
+            echo
+            echo "$line"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   workflow-build-logic:
     if: >-

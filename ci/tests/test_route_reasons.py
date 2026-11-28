@@ -8,8 +8,10 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -91,10 +93,18 @@ class FormatTest(unittest.TestCase):
         tree = ast.parse((ROOT / "ci/tests/source_checks.py").read_text())
         calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
                  and getattr(node.func, "id", None) == "_route"]
+        self.assertGreaterEqual(len(calls), 3)
         for call in calls:
-            route, reason, severity = (argument.value for argument in call.args[:3])
-            self.assertIn(reason, routes.REASONS[route])
-            self.assertIn(severity, routes.SEVERITIES)
+            route, reason, severity = call.args[:3]
+            self.assertIn(severity.value, routes.SEVERITIES)
+            if isinstance(reason, ast.Constant):
+                self.assertIn(reason.value, routes.REASONS[route.value])
+            else:  # The discovery miss reason itself (its prefix before any ':').
+                self.assertEqual("source-reuse", route.value)
+        for reason in ("no-attested-record", "github-token-unavailable", "no-authenticated-record",
+                       "discovery-unavailable"):
+            self.assertIn(f'"{reason}', (ROOT / "ci/tests/source_checks.py").read_text())
+            self.assertIn(reason, routes.REASONS["source-reuse"])
 
 
 class SinkTest(unittest.TestCase):
@@ -183,6 +193,112 @@ class SinkTest(unittest.TestCase):
                                                 environ=environ))
                 self.assertEqual(0, routes.main(["summarize", "--fail-on-required"], environ=environ))
             self.assertIn("plan_result=failure", Path(environ["GITHUB_OUTPUT"]).read_text())
+
+
+WORKFLOW = (ROOT / ".github/workflows/product-validation.yml").read_text(encoding="utf-8")
+
+
+def job(name):
+    return WORKFLOW.split(f"\n  {name}:\n", 1)[1].split("\n\n  ", 1)[0]
+
+
+def step_script(job_text, step_id):
+    step = job_text.split(f"      - id: {step_id}\n", 1)[1].split("\n      - ", 1)[0]
+    return textwrap.dedent(step.split("        run: |\n", 1)[1])
+
+
+def run_bash(script, environ, cwd=ROOT):
+    return subprocess.run(["bash", "-c", script], env=environ, cwd=cwd, capture_output=True, text=True, check=True)
+
+
+class SourceChainReasonTest(unittest.TestCase):
+    """S1/S3/S5: every source-chain off path names its reason; none changes a decision."""
+
+    def base_environ(self, temporary):
+        environ = {key: value for key, value in os.environ.items()
+                   if not key.startswith(("GITHUB_", "ROUTE_REASONS", "RUNNER_TEMP"))}
+        return {**environ, **sinks(temporary)}
+
+    def test_a_failed_plan_is_info_only_and_discovery_still_runs(self):
+        script = step_script(job("workflow-source-reuse"), "reuse")
+        discover = "python3 -B ci/tests/source_checks.py discover-reuse"
+        self.assertIn(discover, script)
+        script = script.replace(discover, "echo DISCOVERED; : ")
+        with tempfile.TemporaryDirectory() as temporary:
+            environ = {**self.base_environ(temporary), "PLAN_OUTCOME": "failure", "NATIVE_GH": "true",
+                       "PUBLISHER_SHA": "a" * 40, "NATIVE_WORKFLOW_SHA": "a" * 40}
+            result = run_bash(script, environ)
+            self.assertIn("DISCOVERED", result.stdout)
+            self.assertIn("::notice::[route:source-reuse:plan-failed]", result.stderr)
+            self.assertFalse(Path(environ["GITHUB_OUTPUT"]).exists())
+
+    def test_plan_outcome_is_read_only_by_the_route_emission(self):
+        script = step_script(job("workflow-source-reuse"), "reuse")
+        uses = [line.strip() for line in script.splitlines() if "PLAN_OUTCOME" in line]
+        self.assertEqual(['if [ "$PLAN_OUTCOME" != success ]; then',
+                          "--detail 'The plan did not succeed; discovery still runs on the resolved publisher' "
+                          '"plan_result=$PLAN_OUTCOME"',
+                          "--detail 'No attested source-check record can be discovered; the 8 shards run' "
+                          '"plan_result=$PLAN_OUTCOME"'], uses)
+
+    def test_publication_reason_line_matches_emit(self):
+        script = step_script(job("workflow-source-checks"), "publication")
+        good = {"PUBLISHER_SHA": "a" * 40, "NATIVE_WORKFLOW_SHA": "a" * 40,
+                "NATIVE_WORKFLOW_REPOSITORY": "codex-agent-labs/codex-agent",
+                "NATIVE_WORKFLOW_PATH": ".github/workflows/product-validation.yml",
+                "GITHUB_REPOSITORY": "codex-agent-labs/codex-agent", "GITHUB_EVENT_NAME": "pull_request"}
+        cases = (({"FORK": "true"}, "not-publishable", "notice", {"event": "pull_request", "fork": "true",
+                                                                 "native_publisher": "true"}),
+                 ({"FORK": "false", "PUBLISHER_SHA": ""}, "publisher-unresolved", "warning",
+                  {"event": "pull_request", "fork": "false", "native_publisher": "false"}),
+                 ({"FORK": "", "GITHUB_EVENT_NAME": "workflow_dispatch"}, "not-publishable", "notice",
+                  {"event": "workflow_dispatch", "fork": "-", "native_publisher": "true"}))
+        for change, reason, level, facts in cases:
+            with self.subTest(reason=reason, change=change), tempfile.TemporaryDirectory() as temporary:
+                environ = {**self.base_environ(temporary), **good, **change}
+                result = run_bash(script, environ)
+                expected = routes.format_line("source-record", reason,
+                                              "This fresh pass is not published as a reusable record", facts,
+                                              environ={})
+                self.assertEqual(f"::{level}::{expected}\n", result.stdout)
+                self.assertIn(f"publish_reason={reason}\n", Path(environ["GITHUB_OUTPUT"]).read_text())
+
+    def test_record_report_names_the_first_failed_publication_step(self):
+        script = step_script(job("workflow-source-record"), "report")
+        ok = {"PUBLISH": "true", "PUBLISH_REASON": "", "PROTECTED": "success", "TESTED": "success",
+              "SHARDS": "success", "RECORD": "success", "RECORD_WRITTEN": "true", "RECORD_REASON": "",
+              "ATTEST": "success", "BUNDLE": "success", "UPLOAD": "success"}
+        cases = [({}, "published", "notice", True),
+                 ({"PUBLISH": "false", "PUBLISH_REASON": "not-publishable", "PROTECTED": "skipped"},
+                  "not-publishable", "notice", False),
+                 ({"PUBLISH": "", "PUBLISH_REASON": ""}, "not-publishable", "notice", False),
+                 ({"PROTECTED": "failure", "TESTED": "skipped"}, "protected-failed", "warning", False),
+                 ({"TESTED": "failure"}, "tested-failed", "warning", False),
+                 ({"SHARDS": "failure"}, "shards-failed", "warning", False),
+                 ({"RECORD": "failure"}, "record-failed", "warning", False),
+                 ({"RECORD_WRITTEN": "false", "RECORD_REASON": "shard-environment-differs:imageOS",
+                   "ATTEST": "skipped"}, "record-withheld", "warning", False),
+                 ({"ATTEST": "failure"}, "attest-failed", "warning", False),
+                 ({"BUNDLE": "failure"}, "bundle-failed", "warning", False),
+                 ({"UPLOAD": "failure"}, "upload-failed", "warning", False)]
+        for change, reason, level, published in cases:
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as temporary:
+                environ = {**self.base_environ(temporary), **ok, **change}
+                result = run_bash(script, environ)
+                facts = {"record_published": str(published).lower()}
+                if environ["RECORD_REASON"]:
+                    facts["cause"] = environ["RECORD_REASON"]
+                expected = routes.format_line("source-record", reason,
+                                              "Source-check record publication finished", facts, environ={})
+                self.assertEqual(f"::{level}::{expected}\n", result.stdout)
+                self.assertEqual(f"record_published={str(published).lower()}\nrecord_reason={reason}\n",
+                                 Path(environ["GITHUB_OUTPUT"]).read_text())
+                self.assertIn(expected, Path(environ["GITHUB_STEP_SUMMARY"]).read_text())
+
+    def test_source_checks_exports_the_record_reason_for_the_merge_summary(self):
+        checks_job = job("workflow-source-checks")
+        self.assertIn("      record_reason: ${{ steps.publication.outputs.publish_reason || "
+                      "steps.accept.outputs.record_reason }}\n", checks_job)
 
 
 class HermeticTest(unittest.TestCase):
