@@ -907,7 +907,7 @@ class PromotionTest(unittest.TestCase):
                     else promoted_zip.read_bytes()
                 ),
             ),
-            self.assertRaisesRegex(ValueError, "Immediate first-parent promotion.*incompatible"),
+            self.assertRaisesRegex(ValueError, "Lane-publishing first-parent promotion.*incompatible"),
         ):
             predecessor_promotion_sources(
                 API_URL,

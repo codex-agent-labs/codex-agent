@@ -625,7 +625,7 @@ def predecessor_promotion_sources(
             )
             if incompatible:
                 raise ValueError(
-                    f"Immediate first-parent promotion {predecessor_commit} is incompatible "
+                    f"Lane-publishing first-parent promotion {predecessor_commit} is incompatible "
                     f"with carried inputs {incompatible}"
                 )
             if m11_destination is not None:
