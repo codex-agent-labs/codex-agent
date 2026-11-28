@@ -110,6 +110,33 @@ def require_oid(value, label):
     return value
 
 
+def _route(route, reason, severity, detail, environ=None, **facts) -> str:
+    """Diagnostic only, never a decision: the exact line of run-ci-lane/route_reasons.emit.
+
+    Kept local (stdlib only) because this file runs isolated (-I) before discovery.
+    """
+    environ = os.environ if environ is None else environ
+    parts = " ".join(f"{key}={'_'.join(str(value).split()) or '-'}" for key, value in sorted(facts.items()))
+    line = " ".join(f"[route:{route}:{reason}] {detail}".split()) + (f" ({parts})" if parts else "")
+    line = re.sub(r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})", "***",
+                  re.sub(r"(https?://[^\s?#()]+)\?[^\s()]*", r"\1?<redacted>", line))
+    for name, value in environ.items():
+        if re.search(r"TOKEN|SECRET|PASSWORD|PASSPHRASE|PRIVATE|CREDENTIAL|(?:^|_)KEY$", name, re.I) \
+                and isinstance(value, str) and len(value) >= 8:
+            line = line.replace(value, "***")
+    line = line if len(line) <= 400 else line[:397] + "..."
+    level = {"info": "notice", "cost": "warning", "required": "error"}[severity]
+    print(f"::{level}::" + line.replace("%", "%25"), file=sys.stderr, flush=True)
+    if environ.get("GITHUB_STEP_SUMMARY"):
+        summary = Path(environ["GITHUB_STEP_SUMMARY"])
+        marker = "<!-- codex-agent-route-reasons -->"
+        header = "" if summary.exists() and marker in summary.read_text(encoding="utf-8") else (
+            f"\n{marker}\n| route | severity | reason | detail |\n| --- | --- | --- | --- |\n")
+        with summary.open("a", encoding="utf-8") as output:
+            output.write(header + f"| `{route}` | {severity} | `{reason}` | {line.replace('|', chr(92) + '|')} |\n")
+    return line
+
+
 # --------------------------------------------------------------------------
 # Suite inventory and deterministic partitioning.
 

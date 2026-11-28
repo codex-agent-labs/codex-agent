@@ -27,3 +27,20 @@ def pin_runner_scope(case, runner=PR_31_RUNNER):
     pinned = {name: "" for name in _SCOPE_VARIABLES}
     pinned.update(runner)
     case.enterContext(patch.dict(os.environ, pinned))
+
+
+ROUTE_SINKS = ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT", "ROUTE_REASONS_PATH")
+
+
+def pin_route_sinks(case, directory):
+    """Point every route-reason sink at fresh files under ``directory`` for ``case``.
+
+    A hosted shard's own step summary and outputs are never written by tests.
+    Returns the ``{name: Path}`` sink map, already applied to ``os.environ``.
+    """
+    from pathlib import Path
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    sinks = {name: root / name.lower() for name in ROUTE_SINKS}
+    case.enterContext(patch.dict(os.environ, {name: str(path) for name, path in sinks.items()}))
+    return sinks
