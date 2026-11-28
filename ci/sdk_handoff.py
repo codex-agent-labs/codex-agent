@@ -109,6 +109,31 @@ def _ensure_pinned_git_commit(repository, commit, tree, token):
         raise ValueError('Cannot fetch the authenticated original SDK commit') from None
 
 
+def _owner_pinned_sdk_sources(completed_frozen, source, runtime_source, current):
+    """Whether a native capability pins this exact PR-31 SDK input/Runtime source pair (T4c).
+
+    Without the concrete capability, or for any other pair, the caller keeps the
+    same-PR rule. The reviewed compatible transport is admitted only as the
+    in-code replacement of that exact pinned pair (``retained_sdk_input_source``).
+    """
+    if completed_frozen is None:
+        return False
+    from reuse_qualification import CompletedFrozenReuse
+    import producer_scope
+    if type(completed_frozen) is not CompletedFrozenReuse:
+        return False
+    if current['event'] not in producer_scope.CONSUMER_EVENTS or any(
+            not isinstance(value['producer'], dict)
+            or value['producer'].get('event') != 'pull_request'
+            or value['producer'].get('pullRequest') != producer_scope.PINNED_PULL_REQUEST
+            for value in (source, runtime_source)):
+        return False
+    from sdk_workflow import retained_sdk_input_source
+    return any(runtime_source == pinned_runtime
+               and source in (pinned_source, retained_sdk_input_source(pinned_source, pinned_runtime))
+               for pinned_source, pinned_runtime in completed_frozen.pinned_sdk_input_pairs())
+
+
 @verification_scoped
 @measured
 def capture_reused_sdk_handoff(plan_path, destination, *, sdk_inputs_source,
@@ -117,13 +142,21 @@ def capture_reused_sdk_handoff(plan_path, destination, *, sdk_inputs_source,
         compatible_runtime_compatibility_range, keyring, keys_directory,
         selection_repository_root, selection_revision, repository_root, environ,
         token, expected_contract_payload_sha256, original_producer=None,
-        reference_runtime=True):
+        reference_runtime=True, completed_frozen=None):
     """Reuse an original SDK bundle without expanding its Runtime history.
 
     Both native source observations and the complete SDK archive are verified.
     The existing full signed SDK reader rechecks current policy/content. The
     new envelope binds the current plan separately; original evidence is kept.
     Consumers retain their full Runtime and product-admission gates.
+
+    T4 scope: both retained producers are earlier producers of the consumer's
+    own PR scope (same event and PR), or the PR-31 producers of an owner-pinned
+    (T4c) SDK input pair: the caller's native ``completed_frozen`` capability
+    pins the exact SDK input source (or its reviewed compatible transport) and
+    the exact Runtime source (artifact, producer, workflow, aggregate key and
+    metadata receipt digest), for a consumer that capability admits and a plan
+    carrying that admitted scope. Repository and earlier-run ordering stay exact.
     """
     import hashlib
     import zipfile
@@ -169,11 +202,22 @@ def capture_reused_sdk_handoff(plan_path, destination, *, sdk_inputs_source,
     if plan['remoteBuildAuthorized'] is not True or plan['event'] == 'workflow_dispatch':
         raise ValueError('Retained SDK inputs require an authorized PR or merge-group plan')
     current = product_reuse.validate_producer(product_reuse._consumer(plan, environ)['producer'])
+    owner_pinned = original_producer is not None and _owner_pinned_sdk_sources(completed_frozen, source,
+        dict(artifactId=artifact_id, artifactSha256=artifact_sha256, producer=original_producer,
+             workflowSha=trusted_workflow_sha, buildKey=expected_build_key,
+             metadataReceiptSha256=expected_metadata_receipt_sha256), current)
+    if owner_pinned:
+        # The consumer and its plan are the capability's admitted scope N (PR N
+        # or merge-queue pr-N); any disagreement raises QualificationIncompatible.
+        completed_frozen.check_consumer({'kind': 'ci', 'producer': current})
+        if plan.get('pullRequest') != completed_frozen.admitted_pull_request():
+            raise ValueError('Pinned SDK input consumer plan differs from its admitted scope [scope:consumer]')
     for prior in (producer, original_producer):
         if prior is None:
             continue
         prior = product_reuse.validate_producer(prior)
-        if (any(prior[k] != current[k] for k in ('repository', 'event', 'pullRequest'))
+        if (prior['repository'] != current['repository']
+                or not owner_pinned and any(prior[k] != current[k] for k in ('event', 'pullRequest'))
                 or (prior['runId'], prior['runAttempt']) >= (current['runId'], current['runAttempt'])):
             raise ValueError('Retained SDK/Runtime source must be an earlier producer for this selection')
     if (selection_revision != plan['validationCommit']

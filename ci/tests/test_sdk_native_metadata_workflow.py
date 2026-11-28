@@ -310,7 +310,8 @@ class CompletedMetadataRecoveryScopeTest(unittest.TestCase):
                         expected_contract_payload_sha256=contract_receipt["outputs"][0]["sha256"], reference_runtime=True,
                         keyring=trust.keyring, keys_directory=trust.keys, selection_repository_root=root,
                         selection_revision=request["repositoryRevision"], repository_root=root,
-                        environ=context["environ"], token=context["token"]), captured.call_args.kwargs)
+                        environ=context["environ"], token=context["token"], completed_frozen=capability),
+                        captured.call_args.kwargs)
                     recovery["check"]()
 
     def test_state_replay_shares_admission_scope_and_clears_it_after_failure(self):
