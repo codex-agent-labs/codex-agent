@@ -1070,8 +1070,11 @@ jobs:
               artifacts = paginated_items(
                   os.environ['GITHUB_API_URL'] + '/repos/' + plan['repository'] + '/actions/artifacts?' + urlencode({'name': name}),
                   'artifacts', os.environ['GITHUB_TOKEN'])
-          except (KeyError, OSError, TypeError, ValueError):
+          except (KeyError, OSError, TypeError, ValueError) as error:
               artifacts = []
+              # Diagnostic only (route reason); the miss below is unchanged.
+              print('::warning::[route:validation-reuse:listing-unavailable] The validation artifact listing failed;'
+                    ' validation runs fresh (error=' + type(error).__name__ + ')', file=sys.stderr)
           # Absence is only a miss; presence still runs every original admission gate.
           if any(isinstance(item, dict) and item.get('name') == name and item.get('expired') is False for item in artifacts):
               subprocess.run([sys.executable, 'ci/validation_reuse.py', 'discover', '--plan', 'build/ci/impact-plan.json',

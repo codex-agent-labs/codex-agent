@@ -1741,9 +1741,22 @@ def advance_reuse(
         from reuse_qualification import CompletedFrozenReuse
         if type(completed_frozen) is not CompletedFrozenReuse:
             raise ValueError("Completed reuse requires the concrete native semantic verifier")
-        if (session.repository != "codex-agent-labs/codex-agent"
-                or any(session._remote.values()) or session._local is not None):
-            raise ValueError("Completed frozen reuse requires its exact repository and empty candidate catalogs")
+        # One condition each, so the operator can tell which one held (9.5.3 S15).
+        prefix = "Completed frozen reuse requires its exact repository and empty candidate catalogs"
+        if session.repository != "codex-agent-labs/codex-agent":
+            raise ValueError(f"{prefix}: the session repository is {session.repository!r} "
+                             "[route:completed-frozen:wrong-repository]")
+        if any(session._remote.values()):
+            sources = sorted(source for source, catalog in session._remote.items() if catalog)
+            candidates = [candidate for source in sources for values in session._remote[source].values()
+                          for candidate in values]
+            indexes = sorted({candidate.index_sha256 for candidate in candidates})
+            raise ValueError(f"{prefix}: remote candidate catalogs are present (sources={','.join(sources)} "
+                             f"entries={len(candidates)} indexes={','.join(indexes[:3])}"
+                             f"{',...' if len(indexes) > 3 else ''}) [route:completed-frozen:candidate-catalog-present]")
+        if session._local is not None:
+            raise ValueError(f"{prefix}: a local candidate catalog is present (sources=local) "
+                             "[route:completed-frozen:candidate-catalog-present]")
         # The session is the current consumer's: bind it to the consumer's admitted
         # PR scope (PR N, or merge-queue pr-N), not to the pinned issuer PR.
         if session.pull_request != completed_frozen.admitted_pull_request():

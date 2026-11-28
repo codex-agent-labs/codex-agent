@@ -797,6 +797,62 @@ class MergeGateRouteSummaryTest(unittest.TestCase):
                 self.assertNotIn("route_reasons", path.read_text(), path.name)
 
 
+class ValidationReuseListingTest(unittest.TestCase):
+    def test_a_failed_listing_is_named_and_still_a_miss(self):
+        step = job("plan").split("      - id: validation-reuse\n", 1)[1].split("\n      - ", 1)[0]
+        code = textwrap.dedent(step.split("python3 - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "ci").mkdir()
+            (root / "ci/reuse.py").write_text("def paginated_items(url, key, token):\n    raise OSError('down')\n")
+            (root / "build/ci").mkdir(parents=True)
+            (root / "build/ci/impact-plan.json").write_text(json.dumps({"validationTree": "a" * 40,
+                                                                       "repository": "o/r"}))
+            output = root / "output"
+            result = subprocess.run([sys.executable, "-B", "-c", code], cwd=root, capture_output=True, text=True,
+                                    env={"PATH": os.environ["PATH"], "GITHUB_API_URL": "https://api.x",
+                                         "GITHUB_TOKEN": "t", "GITHUB_OUTPUT": str(output)})
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual("reused=false\n", output.read_text())
+            expected = routes.format_line("validation-reuse", "listing-unavailable",
+                                          "The validation artifact listing failed; validation runs fresh",
+                                          {"error": "OSError"}, environ={})
+            self.assertEqual(f"::warning::{expected}\n", result.stderr)
+
+
+class CompletedFrozenSessionMessageTest(unittest.TestCase):
+    """S15: the three empty-catalog conditions are named separately; each still rejects."""
+
+    def test_three_distinct_messages_name_the_condition(self):
+        if str(ROOT / "ci") not in sys.path:
+            sys.path.insert(0, str(ROOT / "ci"))
+        from products import reuse
+        from reuse_qualification import CompletedFrozenReuse
+        import types
+        capability = object.__new__(CompletedFrozenReuse)
+        prefix = "exact repository and empty candidate catalogs"
+
+        def reject(session):
+            with self.assertRaisesRegex(ValueError, prefix) as raised:
+                reuse.advance_reuse((), {}, [], session, completed_frozen=capability)
+            return str(raised.exception)
+
+        fork = reject(reuse.LookupSession(repository="fork-owner/codex-agent", pull_request=37))
+        self.assertTrue(fork.endswith("'fork-owner/codex-agent' [route:completed-frozen:wrong-repository]"))
+        remote = reuse.LookupSession(repository="codex-agent-labs/codex-agent", pull_request=37)
+        remote._remote["same-pr"] = {"k": [types.SimpleNamespace(index_sha256="sha256:" + "1" * 64)] * 2}
+        message = reject(remote)
+        self.assertIn("(sources=same-pr entries=2 indexes=sha256:" + "1" * 64 + ")", message)
+        self.assertTrue(message.endswith("[route:completed-frozen:candidate-catalog-present]"))
+        local = reuse.LookupSession(repository="codex-agent-labs/codex-agent", pull_request=37)
+        local._local = object()
+        message = reject(local)
+        self.assertIn("a local candidate catalog is present (sources=local)", message)
+        self.assertEqual(3, len({fork, reject(remote), message}))
+        for tag in ("wrong-repository", "candidate-catalog-present"):
+            self.assertIn(tag, routes.REASONS["completed-frozen"])
+
+
 class HermeticTest(unittest.TestCase):
     def test_pinned_sinks_keep_a_hosted_summary_untouched(self):
         with tempfile.TemporaryDirectory() as temporary:

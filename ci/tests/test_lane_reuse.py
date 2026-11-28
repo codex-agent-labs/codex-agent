@@ -98,6 +98,75 @@ class RetryTest(unittest.TestCase):
         self.assertEqual([], self.sleeps)
 
 
+class RouteReasonTest(unittest.TestCase):
+    """S16: a rate-limit abort is named, not mistaken for a fast lookup; reasons never decide."""
+
+    def report(self, transport, value, dropped=()):
+        import tempfile
+        legacy = types.SimpleNamespace(api_request=transport, _route_lane="ios-rust-device")
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(lane_reuse, "UNOBSERVABLE_RUNS", list(dropped)), \
+                patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            environ = {"ROUTE_REASONS_PATH": f"{temporary}/r.jsonl", "GITHUB_STEP_SUMMARY": f"{temporary}/s"}
+            lane_reuse.report_route(legacy, value, environ=environ)
+            rows = [json.loads(line) for line in Path(environ["ROUTE_REASONS_PATH"]).read_text().splitlines()] \
+                if Path(environ["ROUTE_REASONS_PATH"]).exists() else []
+        return rows, stderr.getvalue()
+
+    def transport(self, responses):
+        sequence = list(responses)
+
+        def operation(url, token):
+            value = sequence.pop(0)
+            if isinstance(value, BaseException):
+                raise value
+            return value
+        call = lane_reuse.retrying(operation, sleep=lambda seconds: None, clock=lambda: 1000.0)
+        with patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(urllib.error.HTTPError):
+            call(f"{API}/repos/x", "token")
+        return call
+
+    def test_rate_limit_past_the_wait_bound_is_rate_limited_with_waited_seconds(self):
+        call = self.transport([http_error(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1500"}),
+                               http_error(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1600"})])
+        self.assertEqual({"status": 403, "rateLimited": True, "rateLimitExhausted": True, "waitedSeconds": 502.0},
+                         call.observed)
+        value = {"reused": False, "reason": "discovery-unavailable:HTTPError"}
+        rows, log = self.report(call, value)
+        self.assertEqual(["rate-limited"], [row["reason"] for row in rows])
+        self.assertIn("waited_seconds=502", rows[0]["line"])
+        self.assertIn("lane=ios-rust-device", rows[0]["line"])
+        self.assertIn("::warning::[route:lane-reuse:rate-limited]", log)
+        self.assertEqual({"reused": False, "reason": "discovery-unavailable:HTTPError"}, value)
+
+    def test_server_errors_to_exhaustion_are_discovery_unavailable(self):
+        call = self.transport([http_error(500)] * (len(lane_reuse.RETRY_DELAYS) + 1))
+        self.assertFalse(call.observed["rateLimited"])
+        rows, _ = self.report(call, {"reused": False, "reason": "discovery-unavailable:HTTPError"})
+        self.assertEqual(["discovery-unavailable"], [row["reason"] for row in rows])
+        self.assertIn("status=500", rows[0]["line"])
+
+    def test_dropped_candidates_are_counted_and_a_compatible_hit_is_silent(self):
+        call = lane_reuse.retrying(lambda url, token: b"", sleep=lambda seconds: None)
+        rows, _ = self.report(call, {"reused": True, "reason": "compatible-receipt"}, dropped=(6, 4))
+        self.assertEqual(["candidates-dropped"], [row["reason"] for row in rows])
+        self.assertIn("count=2", rows[0]["line"])
+        rows, _ = self.report(call, {"reused": True, "reason": "compatible-receipt"})
+        self.assertEqual([], rows)
+
+    def test_indexed_discovery_records_each_unobservable_run(self):
+        case = IndexedCandidateTest("test_only_this_prs_completed_ci_runs_survive_and_unobservable_runs_are_skipped")
+        case.setUp()
+        case.candidates()
+        self.assertEqual([6], lane_reuse.UNOBSERVABLE_RUNS)
+
+    def test_a_broken_reporter_never_fails_the_lookup(self):
+        legacy = types.SimpleNamespace(api_request=None)
+        with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            lane_reuse.report_route(legacy, None, environ={})
+        self.assertIn("route reason unavailable", stderr.getvalue())
+
+
 class IndexedCandidateTest(unittest.TestCase):
     def setUp(self):
         self.legacy = lane_reuse._legacy_module()
