@@ -129,8 +129,12 @@ def _owner_pinned_sdk_sources(completed_frozen, source, runtime_source, current)
             for value in (source, runtime_source)):
         return False
     from sdk_workflow import retained_sdk_input_source
-    return any(runtime_source == pinned_runtime
-               and source in (pinned_source, retained_sdk_input_source(pinned_source, pinned_runtime))
+    from products.inventory import canonical_json_bytes
+    exact = lambda value: canonical_json_bytes(value)  # exact JSON types: 1, 1.0 and True differ
+    wanted_source, wanted_runtime = exact(source), exact(runtime_source)
+    return any(wanted_runtime == exact(pinned_runtime)
+               and wanted_source in (exact(pinned_source),
+                                     exact(retained_sdk_input_source(pinned_source, pinned_runtime)))
                for pinned_source, pinned_runtime in completed_frozen.pinned_sdk_input_pairs())
 
 

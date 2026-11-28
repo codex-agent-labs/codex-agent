@@ -670,6 +670,13 @@ class OwnerPinnedRetainedSdkTransportTest(RetainedSdkTransportTest):
             self.consume_pinned(expected_metadata_receipt_sha256='sha256:' + 'd' * 64)
         self.assertFalse(self.output.exists())
 
+    def test_a_pinned_pair_matches_only_by_exact_json_types(self):
+        # 702.0 == 702 in Python; the pin is compared as canonical JSON bytes, which forbid floats.
+        with self.assertRaises(ValueError):
+            self.consume_pinned(completed_frozen=self.capability(
+                runtime={**self.runtime_source, 'artifactId': 702.0}))
+        self.assertFalse(self.output.exists())
+
     def test_a_consumer_or_plan_outside_the_admitted_scope_is_rejected(self):
         # The runner is PR 37; a plan (and its consumer) for PR 38 is not its admitted scope.
         with self.assertRaisesRegex(ValueError, r'scope:consumer'):
