@@ -167,7 +167,7 @@ class SinkTest(unittest.TestCase):
                 self.assertEqual(0, routes.summarize_job(environ=environ, fail_on_required=True))
                 routes.emit("reviewed-runtime", "dead-legacy-lane", "required", "dead", environ=environ)
                 self.assertEqual(0, routes.summarize_job(environ=environ))
-                self.assertEqual(1, routes.summarize_job(environ=environ, fail_on_required=True))
+                self.assertEqual(routes.REQUIRED_EXIT, routes.summarize_job(environ=environ, fail_on_required=True))
             last = Path(environ["GITHUB_OUTPUT"]).read_text().splitlines()[-1]
             name, value = last.split("=", 1)
             document = json.loads(value)
@@ -199,6 +199,8 @@ WORKFLOW = (ROOT / ".github/workflows/product-validation.yml").read_text(encodin
 
 
 def job(name):
+    if name == "plan":  # The plan job itself contains a blank line.
+        return WORKFLOW.split("\n  plan:\n", 1)[1].split("\n  product:\n", 1)[0]
     return WORKFLOW.split(f"\n  {name}:\n", 1)[1].split("\n\n  ", 1)[0]
 
 
@@ -299,6 +301,398 @@ class SourceChainReasonTest(unittest.TestCase):
         checks_job = job("workflow-source-checks")
         self.assertIn("      record_reason: ${{ steps.publication.outputs.publish_reason || "
                       "steps.accept.outputs.record_reason }}\n", checks_job)
+
+
+def git(root, *arguments):
+    return subprocess.run(["git", *arguments], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+
+
+class GitFixture:
+    """A throwaway repository; commit() returns (commit, tree)."""
+
+    def __init__(self, case):
+        self.root = Path(case.enterContext(tempfile.TemporaryDirectory())).resolve()
+        git(self.root, "init", "-q", "-b", "main")
+
+    def commit(self, files, message="c"):
+        for name, text in files.items():
+            path = self.root / name
+            if text is None:
+                path.unlink()
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        git(self.root, "add", "-A")
+        git(self.root, "-c", "user.name=f", "-c", "user.email=f@example.invalid", "commit", "-q", "-m", message)
+        return git(self.root, "rev-parse", "HEAD"), git(self.root, "rev-parse", "HEAD^{tree}")
+
+
+def _pin(index):
+    return {"artifactId": index, "artifactSha256": "sha256:" + f"{index:064x}", "runId": 100 + index,
+            "runAttempt": 1, "signerCommit": f"{index:040x}", "sourceCommit": f"{index + 1:040x}"}
+
+
+def _original(tree, workflow_sha, index):
+    return {"producer": {"repository": "codex-agent-labs/codex-agent", "workflowPath": ".github/workflows/ci.yml",
+                         "commit": f"{index:040x}", "tree": tree, "event": "pull_request", "runId": 500 + index,
+                         "runAttempt": 1, "pullRequest": 31},
+            "workflowSha": workflow_sha, "jobId": 900 + index, "artifactId": 700 + index,
+            "artifactSha256": "sha256:" + f"{index + 1:064x}", "planSha256": "sha256:" + f"{index + 2:064x}"}
+
+
+def _canonical_file(directory, name, value):
+    if str(ROOT / "ci") not in sys.path:
+        sys.path.insert(0, str(ROOT / "ci"))
+    from products.inventory import canonical_json_bytes
+    path = Path(directory) / name
+    path.write_bytes(canonical_json_bytes(value))
+    return path
+
+
+class ReviewedRuntimeReasonTest(unittest.TestCase):
+    """S7/S8: each `return {}` branch of the reviewed planner hint yields exactly one reason."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location(
+            "runtime_reviewed_reasons", ROOT / ".github/actions/run-ci-lane/runtime_reviewed_validation.py")
+        cls.reader = importlib.util.module_from_spec(spec)
+        if str(ROOT / "ci") not in sys.path:
+            sys.path.insert(0, str(ROOT / "ci"))
+        spec.loader.exec_module(cls.reader)
+
+    def plan(self, lanes, commit="a" * 40):
+        return {"validationCommit": commit, "lanes": lanes}
+
+    def select(self, plan, **keywords):
+        reasons = []
+        options = {"root": ROOT, "trusted_workflow_sha": "b" * 40, "enabled": True, **keywords}
+        result = self.reader.select_reviewed_runtime_routing(plan, reasons=reasons, **options)
+        return result, reasons
+
+    def test_disabled_no_lane_and_tooling_miss_each_name_one_reason(self):
+        on = {"build": True, "test": False, "metadata": False}
+        cases = [(self.plan({"portable": on}), {"enabled": False}, "disabled"),
+                 (self.plan({"portable": {"build": False, "test": False, "metadata": False}}), {},
+                  "no-lane-selected"),
+                 (self.plan({"contracts": on}), {"tooling_miss": True}, "contracts-tooling-miss")]
+        for plan, keywords, reason in cases:
+            with self.subTest(reason=reason):
+                result, reasons = self.select(plan, **keywords)
+                self.assertEqual({}, result)
+                self.assertEqual([reason], [name for name, _ in reasons])
+                # Without a reasons list the result is identical.
+                self.assertEqual(result, self.reader.select_reviewed_runtime_routing(
+                    plan, root=ROOT, trusted_workflow_sha="b" * 40, **{"enabled": True, **keywords}))
+
+    def test_policy_stale_lists_exactly_the_changed_sources(self):
+        # The 2026-11-20 case: gradle/build-logic changed after the protected review.
+        fixture = GitFixture(self)
+        reviewed, _ = fixture.commit({"gradle/build-logic/build.gradle.kts": "one\n",
+                                      "runtime/build.gradle.kts": "r\n", "README": "x\n"})
+        sys.path.insert(0, str(ROOT / "ci"))
+        import product_reuse as products
+        entries = {}
+        for line in products._git_value(fixture.root, "ls-tree", reviewed, "--",
+                                        *self.reader._SOURCES).splitlines():
+            metadata, path = line.split("\t", 1)
+            mode, kind, oid = metadata.split()
+            entries[path] = {"path": path, "mode": mode, "kind": kind, "gitObject": oid}
+        policy = {"schemaVersion": 1, "kind": "reviewed-runtime-source-checks", "runtimeVersion": "1.0.0",
+                  "originals": [], "sourceObjects": [entries.get(path) for path in self.reader._SOURCES],
+                  "checks": {}, "limits": []}
+        from products.inventory import canonical_json_bytes
+        publisher, _ = fixture.commit({".reuse/reviewed-runtime-source-checks.json":
+                                       canonical_json_bytes(policy).decode()})
+        current, _ = fixture.commit({"gradle/build-logic/build.gradle.kts": "two\n", "README": "y\n"})
+        plan = self.plan({"portable": {"build": True, "test": True, "metadata": False}}, current)
+        result, reasons = self.select(plan, root=fixture.root, trusted_workflow_sha=publisher)
+        self.assertEqual({}, result)
+        self.assertEqual([("policy-stale", {"paths": ["gradle/build-logic"], "lanes": ["portable"]})], reasons)
+        # The unchanged review admits the same sources (and then checks its own fields).
+        with self.assertRaisesRegex(ValueError, "Reviewed Runtime checks"):
+            self.select(self.plan(plan["lanes"], reviewed), root=fixture.root, trusted_workflow_sha=publisher)
+
+
+class PlanExplainTest(unittest.TestCase):
+    """S9-S11 and the required dead-legacy-lane rule; explain-plan never writes an output."""
+
+    MERGE = {"ORDINARY_MODE": "true", "CONSUMER_MODE": "true", "AUTHORIZED": "true", "VALIDATION_REUSED": "false",
+             "NATIVE_READY": "true", "NATIVE_FULL_REUSE": "true", "REVIEWED_CALLBACK": "true",
+             "APPLE_CALLBACK": "true", "REVIEWED_RUNTIME": "true", "RETAINED_NODE_JS": "true",
+             "RETAINED_NATIVE_SOURCE": "true", "RETAINED_CONSUMERS": "false", "RETAINED_APPLE": "true",
+             "PRODUCT_MATRIX": "[]", "DESKTOP_MATRIX": "[]"}
+
+    def explain(self, **changes):
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        environ = {**sinks(temporary), **self.MERGE, **changes}
+        with quiet():
+            self.assertEqual(0, routes.explain_plan(environ, root=temporary))
+        self.assertFalse(Path(environ["GITHUB_OUTPUT"]).exists())
+        rows = routes.summarize(environ["ROUTE_REASONS_PATH"])["rows"]
+        return [(row["route"], row["reason"], row["severity"]) for row in rows], rows, environ
+
+    def test_flag_vectors_name_the_flags_that_are_off(self):
+        keys, rows, _ = self.explain(NATIVE_READY="false", REVIEWED_RUNTIME="false", RETAINED_NATIVE_SOURCE="false",
+                                     RETAINED_APPLE="false", RETAINED_NODE_JS="false",
+                                     PRODUCT_MATRIX='[{"lane":"node-js","build":true}]')
+        self.assertIn(("reviewed-runtime", "flag-off", "cost"), keys)
+        self.assertIn(("retained-node", "flag-off", "cost"), keys)
+        self.assertIn(("retained-native-source", "flag-off", "cost"), keys)
+        self.assertIn(("retained-apple", "flag-off", "cost"), keys)
+        self.assertIn(("retained-consumers", "flag-off", "cost"), keys)
+        self.assertTrue(all("off=native_ready=false" in row["line"] for row in rows if row["reason"] == "flag-off"
+                            and row["route"] != "retained-consumers"))
+
+    def test_routes_outside_merge_mode_are_info_and_never_required(self):
+        keys, _, _ = self.explain(AUTHORIZED="false", REVIEWED_RUNTIME="false",
+                                  PRODUCT_MATRIX='[{"lane":"portable"}]')
+        self.assertIn(("reviewed-runtime", "flag-off", "info"), keys)
+        self.assertNotIn("required", {severity for _, _, severity in keys})
+
+    def test_a_scheduled_dead_legacy_lane_is_required_and_fails_the_summary(self):
+        keys, rows, environ = self.explain(
+            REVIEWED_RUNTIME="false", NATIVE_READY="false", RETAINED_NODE_JS="false",
+            PRODUCT_MATRIX='[{"lane":"portable"},{"lane":"node-js"},{"lane":"android"}]',
+            DESKTOP_MATRIX='[{"lane":"desktop-macos-arm64"}]')
+        required = [row for row in rows if row["severity"] == "required"]
+        self.assertEqual([("reviewed-runtime", "dead-legacy-lane"), ("retained-node", "dead-legacy-lane")],
+                         [(row["route"], row["reason"]) for row in required])
+        self.assertIn("cause=flag-off lanes=desktop-macos-arm64,portable", required[0]["line"])
+        self.assertIn("cause=flag-off lanes=node-js", required[1]["line"])
+        with quiet():
+            self.assertEqual(routes.REQUIRED_EXIT, routes.summarize_job(environ=environ, fail_on_required=True))
+
+    def test_an_enabled_route_or_no_dead_lane_is_never_required(self):
+        for changes in ({}, {"REVIEWED_RUNTIME": "false", "NATIVE_READY": "false",
+                             "PRODUCT_MATRIX": '[{"lane":"android"}]'},
+                        {"PRODUCT_MATRIX": '[{"lane":"portable"}]'}):
+            with self.subTest(changes=changes):
+                keys, _, _ = self.explain(**changes)
+                self.assertNotIn("required", {severity for _, _, severity in keys})
+
+    def test_the_dead_lane_set_is_pinned_until_9_5_1(self):
+        self.assertEqual(("portable", "node-js", "node-wasm"), routes.DEAD_LEGACY_LANES)
+        self.assertEqual("desktop-", routes.DEAD_LEGACY_PREFIX)
+        self.assertEqual(["desktop-linux-x64", "node-wasm", "portable"],
+                         routes.dead_legacy_lanes(["android", "portable", "desktop-linux-x64", "node-wasm",
+                                                   "contracts", "portable"]))
+
+    def test_an_explainer_failure_is_info_and_changes_nothing(self):
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        (Path(temporary) / "build/ci").mkdir(parents=True)
+        (Path(temporary) / "build/ci/impact-plan.json").write_text("{not json")
+        environ = {**sinks(temporary), **self.MERGE, "REVIEWED_RUNTIME": "false"}
+        with quiet():
+            self.assertEqual(0, routes.explain_plan(environ, root=temporary))
+        rows = routes.summarize(environ["ROUTE_REASONS_PATH"])["rows"]
+        self.assertIn(("reviewed-runtime", "selection-error", "info"),
+                      [(row["route"], row["reason"], row["severity"]) for row in rows])
+
+
+class RetainedExplainerDifferentialTest(unittest.TestCase):
+    """S12/S13 (FU-08): explainers return None for exactly the lanes the FROZEN selectors reuse."""
+
+    def setUp(self):
+        if str(ROOT / "ci") not in sys.path:
+            sys.path.insert(0, str(ROOT / "ci"))
+        import sdk_android_evidence_capture as capture
+        self.capture = capture
+        self.fixture = GitFixture(self)
+        self.files = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        base = {"gradlew": "w\n", "ci/product_reuse.py": "one\n", "ci/reuse_qualification.py": "q\n",
+                ".github/workflows/sdk-consumer-validation.yml": "consumer\n",
+                ".github/workflows/desktop-runtime-evidence.yml": "desktop\n",
+                ".github/workflows/apple-runtime-evidence.yml": "apple\n"}
+        self.old, self.old_tree = self.fixture.commit(base)
+        # The 9.5.0 FROZEN edit: product_reuse.py is in both retained recipes.
+        self.new, self.new_tree = self.fixture.commit({"ci/product_reuse.py": "two\n"})
+
+    def installed(self, native_pin):
+        policy = {"schemaVersion": 1, "kind": "completed-installed-consumers", "sdkCompletion": _pin(1),
+                  "originals": {"consumer-common": _original(self.old_tree, self.old, 1),
+                                "consumer-android": _original(self.new_tree, self.new, 2)}}
+        policy_path = _canonical_file(self.files, "installed.json", policy)
+        native_path = _canonical_file(self.files, "native.json", {"schemaVersion": 1, "kind": "completed-frozen-reuse",
+                                                                  "sdkCompletion": native_pin})
+        lanes = ("consumer-android", "consumer-common", "consumer-desktop")
+        selected, _ = self.capture._installed_reuse_selection(self.fixture.root, self.new, self.new, lanes,
+                                                              policy_path, native_path)
+        explained = routes.explain_installed_miss(lanes, root=self.fixture.root, revision=self.new,
+                                                  workflow_sha=self.new, policy_path=policy_path,
+                                                  native_policy_path=native_path)
+        return sorted(selected), explained
+
+    def test_installed_consumers_match_the_frozen_selector(self):
+        selected, explained = self.installed(_pin(1))
+        self.assertEqual(["consumer-android"], selected)
+        self.assertEqual(selected, sorted(lane for lane, value in explained.items() if value is None))
+        self.assertEqual({"consumer-android": None, "consumer-common": "recipe-differs:ci/product_reuse.py",
+                          "consumer-desktop": "no-original"}, explained)
+        selected, explained = self.installed(_pin(9))
+        self.assertEqual([], selected)
+        self.assertEqual({"pin-stale"}, set(explained.values()))
+
+    def source(self, sdk_pin):
+        runtime = _pin(5)
+        native = {"schemaVersion": 1, "kind": "completed-frozen-reuse", "sdkCompletion": _pin(1), **runtime}
+        policy = {"schemaVersion": 1, "kind": "completed-source-validations", "runtimeCompletion": runtime,
+                  "sdkCompletion": sdk_pin,
+                  "originals": {"desktop-linux-x64": _original(self.old_tree, self.old, 1),
+                                "desktop-macos-x64": _original(self.new_tree, self.new, 2),
+                                "ios-swift-build": _original(self.new_tree, self.new, 3)}}
+        from products.inventory import canonical_json_bytes
+        publisher, _ = self.fixture.commit({
+            ".reuse/completed-source-validations.json": canonical_json_bytes(policy).decode(),
+            ".reuse/completed-reuse.json": canonical_json_bytes({"policy": native}).decode()})
+        native_path = _canonical_file(self.files, "source-native.json", native)
+        lanes = ("desktop-linux-x64", "desktop-macos-x64", "desktop-windows-x64", "ios-swift-build")
+        with patch("reuse_qualification.validate_completed_reuse_policy"):
+            selected, _ = self.capture._source_reuse_selection(self.fixture.root, publisher, publisher, lanes,
+                                                               None, native_path)
+        explained = routes.explain_source_miss(lanes, root=self.fixture.root, revision=publisher,
+                                               workflow_sha=publisher, native_policy_path=native_path)
+        return sorted(selected), explained
+
+    def test_source_validations_match_the_frozen_selector(self):
+        selected, explained = self.source(_pin(1))
+        self.assertEqual(["desktop-macos-x64", "ios-swift-build"], selected)
+        self.assertEqual(selected, sorted(lane for lane, value in explained.items() if value is None))
+        self.assertEqual("recipe-differs:ci/product_reuse.py", explained["desktop-linux-x64"])
+        self.assertEqual("no-original", explained["desktop-windows-x64"])
+
+    def test_a_stale_sdk_pin_is_named_for_ios_swift_build(self):
+        # The q2-pin case: ios-swift-build ran fresh on a stale SDK pin.
+        selected, explained = self.source(_pin(4))
+        self.assertEqual(["desktop-macos-x64"], selected)
+        self.assertEqual("pin-stale", explained["ios-swift-build"])
+        self.assertEqual(selected, sorted(lane for lane, value in explained.items() if value is None))
+
+    def test_an_absent_source_policy_is_named(self):
+        explained = routes.explain_source_miss(["desktop-linux-x64"], root=self.fixture.root, revision=self.new,
+                                               workflow_sha=self.new, native_policy_path=None)
+        self.assertEqual({"desktop-linux-x64": "policy-absent"}, explained)
+
+    def test_explained_misses_become_cost_rows_with_lane_and_paths(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            environ = sinks(temporary)
+            with quiet():
+                routes._emit_misses(environ, "installed-consumers",
+                                    {"consumer-common": "recipe-differs:ci/product_reuse.py,gradlew",
+                                     "consumer-android": None, "consumer-desktop": "no-original"}, "fresh")
+            lines = [row["line"] for row in routes.summarize(environ["ROUTE_REASONS_PATH"])["rows"]]
+            self.assertEqual(["[route:installed-consumers:recipe-differs] fresh "
+                              "(lane=consumer-common paths=ci/product_reuse.py,gradlew)",
+                              "[route:installed-consumers:no-original] fresh (lane=consumer-desktop)"], lines)
+
+
+class SamePullRequestCatalogPreflightTest(unittest.TestCase):
+    """FU-04: the preflight names a failed-run catalog; the FROZEN gate still decides."""
+
+    def setUp(self):
+        if str(ROOT / "ci") not in sys.path:
+            sys.path.insert(0, str(ROOT / "ci"))
+        import product_reuse
+        self.products = product_reuse
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.root / "build/ci").mkdir(parents=True)
+        (self.root / "build/ci/impact-plan.json").write_text(json.dumps(
+            {"pullRequest": 37, "repository": "codex-agent-labs/codex-agent", "validationCommit": "a" * 40}))
+
+    def preflight(self, runs):
+        prefix = self.products._CATALOG_PREFIX + "pull-request-37-"
+        listing = [{"id": 11, "name": prefix + "x", "expired": False, "workflow_run": {"id": 45264669881}},
+                   {"id": 12, "name": prefix + "y", "expired": False, "workflow_run": {"id": 46121652979}},
+                   {"id": 13, "name": "unrelated", "expired": False, "workflow_run": {"id": 1}}]
+        environ = {**sinks(self.root), "GITHUB_TOKEN": "token-value-not-logged", "GITHUB_API_URL": "https://api.x"}
+        calls = []
+
+        def api(url, token):
+            calls.append(url)
+            return runs[int(url.rsplit("/", 1)[1])]
+        with patch.object(self.products, "_catalog_artifacts", return_value=listing), \
+                patch.object(self.products, "_versions", return_value={"contract": "1", "runtime-release": "2",
+                                                                       "sdk": "3"}), \
+                patch.object(self.products, "api_json", side_effect=api), quiet():
+            self.assertEqual(0, routes.same_pr_catalog_preflight(environ, self.root))
+        return routes.summarize(environ["ROUTE_REASONS_PATH"])["rows"], calls
+
+    def test_a_catalog_from_a_failed_run_is_named_with_its_artifact_and_run(self):
+        rows, calls = self.preflight({
+            45264669881: {"status": "completed", "conclusion": "failure", "run_attempt": 1},
+            46121652979: {"status": "completed", "conclusion": "success", "run_attempt": 1}})
+        self.assertEqual(2, len(calls))
+        self.assertEqual(1, len(rows))
+        self.assertEqual(("same-pr-catalog", "failed-run-catalog", "required"),
+                         (rows[0]["route"], rows[0]["reason"], rows[0]["severity"]))
+        for fact in ("artifact=11", "run=45264669881", "conclusion=failure", "delete the artifact"):
+            self.assertIn(fact, rows[0]["line"])
+        self.assertNotIn("token-value-not-logged", rows[0]["line"])
+
+    def test_successful_runs_emit_nothing_and_a_rerun_attempt_is_cost_only(self):
+        rows, _ = self.preflight({45264669881: {"status": "completed", "conclusion": "success", "run_attempt": 1},
+                                  46121652979: {"status": "in_progress", "conclusion": None, "run_attempt": 1}})
+        self.assertEqual([], rows)
+        rows, _ = self.preflight({45264669881: {"status": "completed", "conclusion": "failure", "run_attempt": 2},
+                                  46121652979: {"status": "completed", "conclusion": "success", "run_attempt": 1}})
+        self.assertEqual(["cost"], [row["severity"] for row in rows])
+
+    def test_an_unavailable_listing_is_info_only(self):
+        environ = sinks(self.root)
+        with patch.object(self.products, "_catalog_artifacts", side_effect=OSError("down")), quiet():
+            self.assertEqual(0, routes.same_pr_catalog_preflight(environ, self.root))
+        rows = routes.summarize(environ["ROUTE_REASONS_PATH"])["rows"]
+        self.assertEqual([("preflight-unavailable", "info")], [(row["reason"], row["severity"]) for row in rows])
+
+    def test_the_frozen_gate_still_rejects_the_failed_run(self):
+        artifact = {"workflow_run": {"id": 45264669881, "head_sha": "b" * 40}}
+        run = {"id": 45264669881, "status": "completed", "conclusion": "failure", "event": "pull_request",
+               "path": ".github/workflows/ci.yml", "head_sha": "b" * 40, "run_attempt": 1}
+        with patch.object(self.products, "api_json", return_value=run), \
+                self.assertRaisesRegex(ValueError, "did not come from an allowed successful CI run"):
+            self.products._same_pr_run(artifact, "https://api.x", "codex-agent-labs/codex-agent", 37, "t",
+                                       "c" * 40, "d" * 40, expected_attempt=1)
+
+
+class PlanWorkflowRouteTest(unittest.TestCase):
+    def test_plan_route_steps_are_diagnostic_and_ordered(self):
+        plan = job("plan")
+        steps = plan.split("\n      - ")
+        ids = [step.split("\n", 1)[0].removeprefix("id: ") for step in steps[1:]]
+        self.assertEqual("route-summary", ids[-1])
+        self.assertLess(ids.index("same-pr-catalog-preflight"), ids.index("product-reuse"))
+        self.assertLess(ids.index("reviewed-runtime-selection"), ids.index("route-explain"))
+        explain = next(step for step in steps if step.startswith("id: route-explain"))
+        preflight = next(step for step in steps if step.startswith("id: same-pr-catalog-preflight"))
+        for step in (explain, preflight):
+            self.assertIn("\n        continue-on-error: true\n", step)
+        self.assertIn("\n        if: always()\n", explain)
+        summary = next(step for step in steps if step.startswith("id: route-summary"))
+        self.assertIn("\n        if: always()\n", summary)
+        self.assertIn('if [ "$rc" = 3 ]; then exit 1; fi', summary)
+        self.assertIn("      route_reasons: ${{ steps.route-summary.outputs.route_reasons }}\n", plan)
+        # No decision step reads a route reason.
+        for step in steps[1:]:
+            if not step.startswith(("id: route-", "id: same-pr-catalog-preflight")):
+                code = "\n".join(line for line in step.splitlines() if not line.lstrip().startswith("#"))
+                self.assertNotIn("route_reasons", code)
+                self.assertNotIn("route-summary", code)
+
+    def test_explain_step_mirrors_the_selection_flag_expressions(self):
+        plan = job("plan")
+        explain = plan.split("      - id: route-explain\n", 1)[1].split("\n      - ", 1)[0]
+        selection = plan.split("      - id: reviewed-runtime-selection\n", 1)[1].split("\n      - ", 1)[0]
+        apple = plan.split("      - id: retained-apple-selection\n", 1)[1].split("\n      - ", 1)[0]
+        consumers = plan.split("      - id: retained-consumer-selection\n", 1)[1].split("\n      - ", 1)[0]
+
+        def value(text, name):
+            return text.split(f"\n          {name}: ", 1)[1].split("\n", 1)[0]
+        for name in ("ORDINARY_MODE", "AUTHORIZED", "VALIDATION_REUSED", "NATIVE_READY", "NATIVE_FULL_REUSE",
+                     "TRUSTED_WORKFLOW_SHA", "TOOLING_MISS"):
+            self.assertEqual(value(selection, name), value(explain, name), name)
+        self.assertEqual(value(selection, "CANONICAL_CALLBACK"), value(explain, "REVIEWED_CALLBACK"))
+        self.assertEqual(value(apple, "CANONICAL_CALLBACK"), value(explain, "APPLE_CALLBACK"))
+        self.assertEqual(value(consumers, "CONSUMER_MODE"), value(explain, "CONSUMER_MODE"))
 
 
 class HermeticTest(unittest.TestCase):

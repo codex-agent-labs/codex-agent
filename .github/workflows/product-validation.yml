@@ -996,6 +996,8 @@ jobs:
       tooling_artifact_id: ${{ steps.product-reuse.outputs.tooling_artifact_id }}
       tooling_artifact_sha256: ${{ steps.product-reuse.outputs.tooling_artifact_sha256 }}
       tooling_transport_producer: ${{ steps.product-reuse.outputs.tooling_transport_producer }}
+      # Diagnostic only: read by the merge-gate summary, never by a decision.
+      route_reasons: ${{ steps.route-summary.outputs.route_reasons }}
     steps:
       - id: publication
         uses: codex-agent-labs/codex-agent/.github/actions/resolve-product-publication@reuse-authority
@@ -1097,6 +1099,15 @@ jobs:
           authority-read-token: ${{ secrets.REUSE_AUTHORITY_READ_TOKEN }}
           checkpoint-owner: ${{ inputs.sdkCheckpoints && 'true' || 'false' }}
           installed-consumers: ${{ steps.impact.outputs.consumer_matrix != '[]' && !inputs.runtimeRecoveryOnly && !inputs.fullReuseAcceptanceOnly && 'true' || 'false' }}
+      # Diagnostic only (FU-04): names a same-PR catalog from an unsuccessful run
+      # before product-reuse's unchanged gate rejects it.
+      - id: same-pr-catalog-preflight
+        if: steps.event-authorization.outputs.authorized == 'true' && steps.impact.outputs.remote_build_authorized == 'true' && steps.validation-reuse.outputs.reused != 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -B .github/actions/run-ci-lane/route_reasons.py same-pr-catalogs --plan build/ci/impact-plan.json
       - id: product-reuse
         if: steps.event-authorization.outputs.authorized == 'true' && steps.impact.outputs.remote_build_authorized == 'true' && steps.validation-reuse.outputs.reused != 'true'
         env:
@@ -1404,6 +1415,33 @@ jobs:
               'any_desktop': any_desktop, 'linux_arm64': linux,
               'android': str('android' in selected).lower(), 'contracts': str('contracts' in selected).lower()})
           PYCODE
+      # Diagnostic only: explains every route above that does not apply. It reads
+      # the decisions' outputs as data and writes none of them.
+      - id: route-explain
+        if: always()
+        continue-on-error: true
+        env:
+          ORDINARY_MODE: ${{ !inputs.fullReuseAcceptanceOnly && !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && !inputs.toolingOnly }}
+          CONSUMER_MODE: ${{ !inputs.fullReuseAcceptanceOnly && !inputs.runtimeRecoveryOnly && !inputs.toolingOnly }}
+          AUTHORIZED: ${{ steps.event-authorization.outputs.authorized == 'true' && steps.impact.outputs.remote_build_authorized == 'true' }}
+          VALIDATION_REUSED: ${{ steps.validation-reuse.outputs.reused }}
+          NATIVE_READY: ${{ steps.product-reuse.outputs.native_resume_ready }}
+          NATIVE_FULL_REUSE: ${{ steps.product-reuse.outputs.native_resume_full_reuse }}
+          REVIEWED_CALLBACK: ${{ steps.retained-native-source-selection.outputs.enabled == 'true' || (steps.impact.outputs.lane_android == 'true' && (steps.impact.outputs.lane_android_test == 'true' || steps.impact.outputs.lane_android_metadata == 'true')) || steps.product-selection.outputs.retained_node_js == 'true' || steps.retained-consumer-selection.outputs.enabled == 'true' }}
+          APPLE_CALLBACK: ${{ (steps.impact.outputs.lane_android == 'true' && (steps.impact.outputs.lane_android_test == 'true' || steps.impact.outputs.lane_android_metadata == 'true')) || steps.product-selection.outputs.retained_node_js == 'true' || steps.retained-consumer-selection.outputs.enabled == 'true' }}
+          TRUSTED_WORKFLOW_SHA: ${{ steps.publication.outputs.publisher-sha }}
+          TOOLING_MISS: ${{ steps.product-reuse.outputs.tooling_miss }}
+          REVIEWED_RUNTIME: ${{ steps.reviewed-runtime-selection.outputs.enabled }}
+          RETAINED_NODE_JS: ${{ steps.product-selection.outputs.retained_node_js }}
+          RETAINED_NATIVE_SOURCE: ${{ steps.retained-native-source-selection.outputs.enabled }}
+          RETAINED_CONSUMERS: ${{ steps.retained-consumer-selection.outputs.enabled }}
+          RETAINED_APPLE: ${{ steps.retained-apple-selection.outputs.enabled }}
+          PRODUCT_MATRIX: ${{ steps.reviewed-runtime-selection.outputs.product_matrix }}
+          DESKTOP_MATRIX: ${{ steps.reviewed-runtime-selection.outputs.desktop_matrix }}
+          CONSUMER_MISSES: ${{ steps.retained-consumer-selection.outputs.matrix }}
+          SOURCE_MISSES: ${{ steps.source-validation-originals.outputs.matrix }}
+          SWIFT_MISS: ${{ steps.source-validation-originals.outputs.swift_miss }}
+        run: python3 -B .github/actions/run-ci-lane/route_reasons.py explain-plan
 
       - name: Require unchanged Contract ownership before SDK continuation
         if: (inputs.sdkRecoveryOnly || inputs.fullReuseAcceptanceOnly) && steps.product-reuse.outcome == 'success'
@@ -1529,6 +1567,16 @@ jobs:
               supervisor_key=os.environ['SUPERVISOR_KEY'])
           github_output(Path(os.environ['GITHUB_OUTPUT']), result)
           PYTHON
+      # Folds every route reason of this job into the versioned route_reasons
+      # output. It fails the plan only for a required reason (exit 3): a
+      # scheduled dead legacy lane or a same-PR catalog the reuse gate rejects.
+      - id: route-summary
+        if: always()
+        run: |
+          rc=0
+          python3 -B .github/actions/run-ci-lane/route_reasons.py summarize --title 'Plan route summary' \
+            --fail-on-required || rc=$?
+          if [ "$rc" = 3 ]; then exit 1; fi
 
   product:
     name: product-${{ matrix.lane }}

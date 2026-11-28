@@ -29,6 +29,7 @@ job's own summary or output files.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -43,6 +44,10 @@ SEVERITIES = {"info": "notice", "cost": "warning", "required": "error"}
 SUMMARY_MARKER = "<!-- codex-agent-route-reasons -->"
 SUMMARY_HEADER = "| route | severity | reason | detail |\n| --- | --- | --- | --- |\n"
 JSONL_NAME = "codex-agent-route-reasons.jsonl"
+# summarize exits with this code only for a required reason, so a crash of the
+# diagnostic itself (exit 1) never fails the job.
+REQUIRED_EXIT = 3
+MAX_OUTPUT_BYTES = 24 * 1024
 
 REASONS = {
     "source-reuse": frozenset({
@@ -225,7 +230,13 @@ def summarize_job(*, environ=None, title="Route summary", fail_on_required=False
     """Export ``route_reasons``, write the job table and fail only on a required reason."""
     environ = _environ(environ)
     document = summarize(_jsonl_path(environ))
-    _write_output(environ.get("GITHUB_OUTPUT"), "route_reasons", _canonical(document))
+    exported = dict(document, rows=list(document["rows"]))
+    # The plan's outputs travel whole into reusable workflows (planOutputs) and
+    # environment strings: keep this diagnostic output small.
+    while exported["rows"] and len(_canonical(exported).encode()) > MAX_OUTPUT_BYTES:
+        exported["rows"].pop()
+        exported["capped"] = True
+    _write_output(environ.get("GITHUB_OUTPUT"), "route_reasons", _canonical(exported))
     table = render_table(document, title)
     print(table, file=sys.stderr, flush=True)
     if environ.get("GITHUB_STEP_SUMMARY"):
@@ -234,7 +245,301 @@ def summarize_job(*, environ=None, title="Route summary", fail_on_required=False
     required = [row for row in document["rows"] if row["severity"] == "required"]
     for row in required:
         print(_annotation("required", row["line"]), file=sys.stderr, flush=True)
-    return 1 if fail_on_required and required else 0
+    return REQUIRED_EXIT if fail_on_required and required else 0
+
+
+# --------------------------------------------------------------------------
+# Read-only explainers for the FROZEN retained selectors (FU-08). They repeat
+# only the selectors' read steps and never feed selection; the differential
+# test pins them to return None for exactly the lanes the selector reuses.
+
+_CI = Path(__file__).resolve().parents[3] / "ci"
+
+
+def _ci_path():
+    if str(_CI) not in sys.path:
+        sys.path.insert(0, str(_CI))
+
+
+def _changed_paths(current: str, original: str, limit=5) -> list[str]:
+    left, right = set(current.splitlines()), set(original.splitlines())
+    paths = sorted({line.split("\t", 3)[-1] for line in left ^ right if line})
+    return paths[:limit] + (["..."] if len(paths) > limit else [])
+
+
+def _recipe_reason(current, original) -> str | None:
+    if current == original:
+        return None
+    paths = [path for side in range(len(current))
+             for path in _changed_paths(current[side], original[side])]
+    return "recipe-differs:" + ",".join(paths[:5] + (["..."] if len(paths) > 5 else []))
+
+
+def explain_installed_miss(lanes, *, root, revision, workflow_sha, policy_path, native_policy_path) -> dict:
+    """Per lane: pin-stale, no-original, recipe-differs:<paths> or None (the selector reuses it)."""
+    _ci_path()
+    import sdk_android_evidence_capture as capture
+    from products.inventory import git_inventory, load_canonical_json_bytes, read_regular_file_bytes
+    lanes = list(lanes)
+    if policy_path is None or native_policy_path is None:
+        return {lane: "policy-unavailable" for lane in lanes}
+    root = Path(root).resolve(strict=True)
+    policy = capture.validate_installed_consumer_policy(read_regular_file_bytes(
+        Path(policy_path), max_bytes=capture._INSTALLED_POLICY_LIMIT))
+    native = load_canonical_json_bytes(read_regular_file_bytes(Path(native_policy_path), max_bytes=16 * 1024 * 1024))
+    if type(native) is not dict or native.get("sdkCompletion") != policy["sdkCompletion"]:
+        return {lane: "pin-stale" for lane in lanes}
+    current = (git_inventory(root, revision, capture._INSTALLED_RECIPE),
+               git_inventory(root, workflow_sha, (capture._INSTALLED_WORKFLOW,)))
+    result = {}
+    for lane in lanes:
+        row = policy["originals"].get(lane)
+        if row is None:
+            result[lane] = "no-original"
+            continue
+        original = (git_inventory(root, row["producer"]["tree"], capture._INSTALLED_RECIPE),
+                    git_inventory(root, row["workflowSha"], (capture._INSTALLED_WORKFLOW,)))
+        result[lane] = _recipe_reason(current, original)
+    return result
+
+
+def explain_source_miss(lanes, *, root, revision, workflow_sha, native_policy_path) -> dict:
+    """Per lane: policy-absent, pin-stale, no-original, recipe-differs:<paths> or None."""
+    _ci_path()
+    import sdk_android_evidence_capture as capture
+    from products.inventory import (git_inventory, git_regular_blob_bytes, load_canonical_json_bytes,
+                                    read_regular_file_bytes, run_git)
+    lanes = list(lanes)
+    root = Path(root).resolve(strict=True)
+    if not run_git(root, "ls-tree", "-z", workflow_sha, "--", capture._SOURCE_POLICY, binary=True):
+        return {lane: "policy-absent" for lane in lanes}
+    policy = capture.validate_source_validation_policy(git_regular_blob_bytes(
+        root, workflow_sha, capture._SOURCE_POLICY, max_bytes=capture._INSTALLED_POLICY_LIMIT))
+    native = load_canonical_json_bytes(read_regular_file_bytes(Path(native_policy_path), max_bytes=16 * 1024 * 1024))
+    native = native if type(native) is dict else {}
+    runtime_pin = {field: native.get(field) for field in policy["runtimeCompletion"]}
+
+    def recipe(tree, workflow, swift):
+        return (git_inventory(root, tree, capture._SOURCE_SWIFT_RECIPE if swift else capture._SOURCE_NATIVE_RECIPE),
+                git_inventory(root, workflow, (capture._SOURCE_WORKFLOWS[
+                    "ios-swift-build" if swift else "desktop-linux-x64"],)))
+
+    result = {}
+    for lane in lanes:
+        swift = lane == "ios-swift-build"
+        if (policy["sdkCompletion"] != native.get("sdkCompletion") if swift
+                else policy["runtimeCompletion"] != runtime_pin):
+            result[lane] = "pin-stale"
+            continue
+        row = policy["originals"].get(lane)
+        if row is None:
+            result[lane] = "no-original"
+            continue
+        result[lane] = _recipe_reason(recipe(revision, workflow_sha, swift),
+                                      recipe(row["producer"]["tree"], row["workflowSha"], swift))
+    return result
+
+
+# --------------------------------------------------------------------------
+# Plan routes (S7-S13) and the required dead-legacy-lane rule.
+
+_REVIEWED_FLAGS = ("ORDINARY_MODE", "AUTHORIZED", "VALIDATION_REUSED", "NATIVE_READY", "NATIVE_FULL_REUSE",
+                   "REVIEWED_CALLBACK")
+_NATIVE_FLAGS = ("ORDINARY_MODE", "AUTHORIZED", "VALIDATION_REUSED", "NATIVE_READY", "NATIVE_FULL_REUSE")
+_CONSUMER_FLAGS = ("CONSUMER_MODE", "AUTHORIZED", "VALIDATION_REUSED", "NATIVE_READY", "NATIVE_FULL_REUSE")
+_APPLE_FLAGS = ("ORDINARY_MODE", "AUTHORIZED", "VALIDATION_REUSED", "NATIVE_READY", "NATIVE_FULL_REUSE",
+                "APPLE_CALLBACK")
+
+
+def _expected(names):
+    return ["false" if name == "VALIDATION_REUSED" else "true" for name in names]
+
+
+def _off_flags(environ, names) -> list[str]:
+    return [f"{name.lower()}={environ.get(name) or '-'}" for name, want in zip(names, _expected(names))
+            if environ.get(name, "") != want]
+
+
+def _lanes(raw) -> list[str]:
+    try:
+        rows = json.loads(raw or "[]")
+    except ValueError:
+        return []
+    rows = rows.get("include", []) if isinstance(rows, dict) else rows
+    return [row["lane"] for row in rows if isinstance(row, dict) and isinstance(row.get("lane"), str)]
+
+
+def dead_legacy_lanes(lanes) -> list[str]:
+    return sorted(lane for lane in set(lanes)
+                  if lane in DEAD_LEGACY_LANES or lane.startswith(DEAD_LEGACY_PREFIX))
+
+
+def _merge_mode(environ) -> bool:
+    return (environ.get("ORDINARY_MODE") == "true" and environ.get("AUTHORIZED") == "true"
+            and environ.get("VALIDATION_REUSED") == "false")
+
+
+def _guarded(environ, route, reason, function):
+    try:
+        return function()
+    except Exception as error:  # noqa: BLE001 - diagnostics never fail or decide anything.
+        emit(route, reason, "info", "The route explainer could not run; the decision above is unchanged",
+             environ=environ, error=type(error).__name__)
+        return None
+
+
+def _flag_route(environ, route, enabled_name, names, *, detail):
+    """Emit why a flag-vector route is off; return its off-cause (None when on)."""
+    if environ.get(enabled_name) == "true":
+        return None
+    off = _off_flags(environ, names)
+    severity = "cost" if _merge_mode(environ) else "info"
+    if off:
+        emit(route, "flag-off", severity, detail, environ=environ, off=off)
+        return "flag-off"
+    emit(route, "no-lane-selected", "info", "Every flag holds but the plan selects no lane for this route",
+         environ=environ)
+    return "no-lane-selected"
+
+
+def explain_reviewed_runtime(environ, root, plan) -> str | None:
+    if environ.get("REVIEWED_RUNTIME") == "true":
+        return None
+    off = _off_flags(environ, _REVIEWED_FLAGS)
+    if off:
+        emit("reviewed-runtime", "flag-off", "cost" if _merge_mode(environ) else "info",
+             "Reviewed Runtime routing is off; selected legacy Runtime lanes stay scheduled",
+             environ=environ, off=off)
+        return "flag-off"
+    if plan is None:
+        raise ValueError("The impact plan is unavailable")
+    spec = importlib.util.spec_from_file_location(
+        "runtime_reviewed_explainer", Path(__file__).resolve().with_name("runtime_reviewed_validation.py"))
+    reader = importlib.util.module_from_spec(spec)
+    _ci_path()
+    spec.loader.exec_module(reader)
+    reasons = []
+    reader.select_reviewed_runtime_routing(plan, root=Path(root), trusted_workflow_sha=environ.get(
+        "TRUSTED_WORKFLOW_SHA", ""), enabled=True, tooling_miss=environ.get("TOOLING_MISS") != "false",
+        reasons=reasons)
+    details = {"disabled": "Reviewed Runtime routing is disabled",
+               "no-lane-selected": "The plan selects no reviewed Runtime lane",
+               "contracts-tooling-miss": "Only the Contract lane was selected and release tooling missed",
+               "policy-stale": "The protected reviewed Runtime policy no longer matches the current sources"}
+    for reason, facts in reasons:
+        severity = "info" if reason == "no-lane-selected" else "cost"
+        emit("reviewed-runtime", reason, severity, details[reason], environ=environ, **facts)
+    return reasons[0][0] if reasons else None
+
+
+def explain_plan(environ=None, root=None) -> int:
+    """Emit one reason per plan route that does not apply. Never fails, never decides."""
+    environ = _environ(environ)
+    root = Path.cwd() if root is None else Path(root)
+    plan_path = root / "build/ci/impact-plan.json"
+    plan = _guarded(environ, "reviewed-runtime", "selection-error",
+                    lambda: json.loads(plan_path.read_text(encoding="utf-8"))) if plan_path.exists() else None
+    reviewed = _guarded(environ, "reviewed-runtime", "selection-error",
+                        lambda: explain_reviewed_runtime(environ, root, plan))
+    # node-js is never a reviewed lane, so the final matrix keeps it exactly
+    # when retained Node-JS left it in the product selection.
+    selected = _lanes(environ.get("PRODUCT_MATRIX"))
+    node = None
+    if environ.get("RETAINED_NODE_JS") != "true":
+        if "node-js" not in selected:
+            emit("retained-node", "no-node-lane", "info", "The plan schedules no Node-JS product lane",
+                 environ=environ)
+        else:
+            node = "flag-off"
+            emit("retained-node", "flag-off", "cost" if _merge_mode(environ) else "info",
+                 "Retained Node-JS is off; the legacy node-js lane stays scheduled", environ=environ,
+                 off=_off_flags(environ, _NATIVE_FLAGS) or ["node-lane-actions"])
+    _flag_route(environ, "retained-native-source", "RETAINED_NATIVE_SOURCE", _NATIVE_FLAGS,
+                detail="Retained native source tests are off; desktop source tests run on the legacy matrix")
+    _flag_route(environ, "retained-consumers", "RETAINED_CONSUMERS", _CONSUMER_FLAGS,
+                detail="Retained installed consumers are off; consumer lanes run fresh")
+    _flag_route(environ, "retained-apple", "RETAINED_APPLE", _APPLE_FLAGS,
+                detail="Retained Apple validation is off; Apple lanes run fresh")
+    sha = environ.get("TRUSTED_WORKFLOW_SHA", "")
+    if plan is not None and environ.get("RETAINED_CONSUMERS") == "true":
+        missed = _lanes(environ.get("CONSUMER_MISSES"))
+        if missed:
+            explained = _guarded(environ, "installed-consumers", "explainer-failed", lambda: explain_installed_miss(
+                missed, root=root, revision=plan["validationCommit"], workflow_sha=sha,
+                policy_path=environ.get("CODEX_AGENT_COMPLETED_INSTALLED_CONSUMERS_POLICY") or None,
+                native_policy_path=environ.get("CODEX_AGENT_COMPLETED_REUSE_POLICY") or None)) or {}
+            _emit_misses(environ, "installed-consumers", explained,
+                         "Installed consumer lane runs fresh: no completed original applies")
+    if plan is not None:
+        missed = _lanes(environ.get("SOURCE_MISSES")) + (["ios-swift-build"] if environ.get("SWIFT_MISS") == "true"
+                                                         else [])
+        if missed and environ.get("CODEX_AGENT_COMPLETED_REUSE_POLICY"):
+            explained = _guarded(environ, "source-validations", "explainer-failed", lambda: explain_source_miss(
+                missed, root=root, revision=plan["validationCommit"], workflow_sha=sha,
+                native_policy_path=environ["CODEX_AGENT_COMPLETED_REUSE_POLICY"])) or {}
+            _emit_misses(environ, "source-validations", explained,
+                         "Source validation lane runs fresh: no completed original applies")
+    if _merge_mode(environ):
+        product, desktop = _lanes(environ.get("PRODUCT_MATRIX")), _lanes(environ.get("DESKTOP_MATRIX"))
+        dead = [lane for lane in dead_legacy_lanes(product + desktop) if lane != "node-js"]
+        if environ.get("REVIEWED_RUNTIME") != "true" and dead:
+            emit("reviewed-runtime", "dead-legacy-lane", "required",
+                 "Reviewed Runtime is off and a legacy lane that cannot run since 1a805028 is scheduled; "
+                 "the merge gate would fail later", environ=environ, lanes=dead, cause=reviewed or "unknown")
+        if environ.get("RETAINED_NODE_JS") != "true" and "node-js" in product:
+            emit("retained-node", "dead-legacy-lane", "required",
+                 "Retained Node-JS is off and the legacy node-js lane that cannot run since 1a805028 is "
+                 "scheduled; the merge gate would fail later", environ=environ, lanes=["node-js"],
+                 cause=node or "unknown")
+    return 0
+
+
+def _emit_misses(environ, route, explained, detail):
+    for lane in sorted(explained):
+        value = explained[lane]
+        if value is None:
+            continue  # Selected, eligible and still fresh: nothing to explain.
+        reason, _, paths = value.partition(":")
+        facts = {"lane": lane}
+        if paths:
+            facts["paths"] = paths
+        emit(route, reason, "cost", detail, environ=environ, **facts)
+
+
+# --------------------------------------------------------------------------
+# FU-04: a same-PR catalog from an unsuccessful run blocks the plan. The FROZEN
+# product_reuse gate still decides; this preflight only names it up front.
+
+
+def same_pr_catalog_preflight(environ=None, root=None, *, plan_path="build/ci/impact-plan.json") -> int:
+    environ = _environ(environ)
+    root = Path.cwd() if root is None else Path(root)
+
+    def run():
+        _ci_path()
+        import product_reuse as products
+        plan = json.loads((root / plan_path).read_text(encoding="utf-8"))
+        pull_request = plan.get("pullRequest")
+        if pull_request is None:
+            return
+        api, token = environ.get("GITHUB_API_URL", "https://api.github.com"), environ.get("GITHUB_TOKEN", "")
+        repository = plan["repository"]
+        artifacts = products._catalog_artifacts(f"{api}/repos/{repository}/actions/artifacts", token)
+        versions = products._versions(root, plan["validationCommit"])
+        for artifact in products._candidate_artifacts(artifacts, "same-pr", pull_request, versions):
+            run_id = (artifact.get("workflow_run") or {}).get("id")
+            observed = products.api_json(f"{api}/repos/{repository}/actions/runs/{run_id}", token)
+            if observed.get("status") == "completed" and observed.get("conclusion") != "success":
+                # A single-attempt run is certainly the catalog's own failed attempt.
+                severity = "required" if observed.get("run_attempt") == 1 else "cost"
+                emit("same-pr-catalog", "failed-run-catalog", severity,
+                     "A same-PR product catalog comes from a run that did not succeed; product-reuse rejects "
+                     "it. Remedy: delete the artifact (standing approval) or rerun",
+                     environ=environ, artifact=artifact.get("id"), name=artifact.get("name"), run=run_id,
+                     conclusion=observed.get("conclusion") or "-", attempt=observed.get("run_attempt") or "-")
+
+    _guarded(environ, "same-pr-catalog", "preflight-unavailable", run)
+    return 0
 
 
 def _facts(values) -> dict:
@@ -259,12 +564,19 @@ def main(argv=None, *, environ=None) -> int:
     folded = commands.add_parser("summarize")
     folded.add_argument("--title", default="Route summary")
     folded.add_argument("--fail-on-required", action="store_true")
+    commands.add_parser("explain-plan")
+    preflight = commands.add_parser("same-pr-catalogs")
+    preflight.add_argument("--plan", default="build/ci/impact-plan.json")
     arguments = parser.parse_args(argv)
     environ = _environ(environ)
     if arguments.command == "emit":
         emit(arguments.route, arguments.reason, arguments.severity, arguments.detail, environ=environ,
              **_facts(arguments.facts))
         return 0
+    if arguments.command == "explain-plan":
+        return explain_plan(environ)
+    if arguments.command == "same-pr-catalogs":
+        return same_pr_catalog_preflight(environ, plan_path=arguments.plan)
     return summarize_job(environ=environ, title=arguments.title, fail_on_required=arguments.fail_on_required)
 
 
