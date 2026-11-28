@@ -37,11 +37,17 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-      # A retained-path merge group is re-verified with gh attestation verify (--signer-digest needs
-      # the pinned gh 2.102.0). An install failure only fails that path closed.
+      # Retained-path (A') promotions, including a retained predecessor, are re-verified with
+      # gh attestation verify, which must be the pinned, SHA-256-checked gh 2.102.0: no fallback.
       - id: native-gh
-        continue-on-error: true
         run: bash .github/actions/restore-reuse-qualification/install-gh.sh
+      - name: Require the pinned gh
+        env:
+          SUPPORTED: ${{ steps.native-gh.outputs.supported }}
+        run: |
+          test "$SUPPORTED" = true
+          version="$(gh --version)"
+          [[ "${version%%$'\n'*}" == 'gh version 2.102.0 '* ]]
       - id: discover
         env:
           GITHUB_TOKEN: ${{ github.token }}

@@ -32,6 +32,7 @@ from promote import (  # noqa: E402
     validate_native_wrapper_packages,
     validate_plan,
     validate_source_artifacts,
+    verified_retained_promotion,
     wait_for_predecessor_promotion,
 )
 from receipt import INPUT_NAMES, aggregate, create_receipt, required_lanes, safe_extract  # noqa: E402
@@ -461,6 +462,7 @@ class PromotionTest(unittest.TestCase):
         self.assertEqual(predecessor, wait.call_args.args[2])
         self.assertEqual(self.final_commit, wait.call_args.args[3])
         self.assertEqual(absent, wait.call_args.args[5])
+        self.assertEqual(self.root.resolve(), wait.call_args.kwargs["repository_root"])
         self.assertEqual(
             M11_VALIDATION_FILES,
             {
@@ -544,6 +546,64 @@ class PromotionTest(unittest.TestCase):
                 poll_seconds=5,
             )
         sleep.assert_not_called()
+
+    def wait_past(self, retained_commits: set[str], parents: dict[str, str | None],
+                  publishing: dict[str, dict[str, object]], **kwargs: object):
+        log = io.StringIO()
+        with (
+            patch("promote.predecessor_promotion_sources",
+                  side_effect=lambda _api, _repo, commit, *_rest: publishing.get(commit)) as source,
+            patch("promote.verified_retained_promotion",
+                  side_effect=lambda _api, _repo, commit, _token, _root: commit in retained_commits) as verified,
+            patch("promote.immediate_first_parent",
+                  side_effect=lambda _api, _repo, commit, _token: parents[commit]) as parent,
+            patch("promote.time.monotonic", side_effect=[100.0, 100.0]),
+            patch("promote.time.sleep"),
+            contextlib.redirect_stderr(log),
+        ):
+            try:
+                return wait_for_predecessor_promotion(
+                    API_URL, REPOSITORY, "b" * 40, "c" * 40, self.plan_path, {"android"}, "token",
+                    timeout_seconds=0, poll_seconds=5, repository_root=CI_ROOT.parent, **kwargs,
+                ), source, verified, parent, log.getvalue()
+            finally:
+                self.walk_log = log.getvalue()
+
+    def test_verified_retained_predecessor_is_walked_past_to_the_nearest_publishing_promotion(self) -> None:
+        carried = {"android": {"sourceKind": "promotion", "sourcePromotionCommit": "a" * 40}}
+        result, source, verified, parent, log = self.wait_past(
+            {"b" * 40}, {"b" * 40: "a" * 40}, {"a" * 40: carried})
+        self.assertEqual(carried, result)
+        self.assertEqual(["b" * 40, "a" * 40], [call.args[2] for call in source.call_args_list])
+        # The carried lanes still pass every predecessor check against the commit they come from.
+        self.assertEqual(("c" * 40, self.plan_path, {"android"}), source.call_args_list[1].args[3:6])
+        verified.assert_called_once_with(API_URL, REPOSITORY, "b" * 40, "token", CI_ROOT.parent)
+        parent.assert_called_once_with(API_URL, REPOSITORY, "b" * 40, "token")
+        self.assertTrue(log.startswith("[route:promote:predecessor-retained] "), log)
+
+    def test_unverified_predecessor_is_never_walked_past(self) -> None:
+        with self.assertRaisesRegex(TimeoutError, "immediate first parent b{40}; required"):
+            self.wait_past(set(), {"b" * 40: "a" * 40}, {"a" * 40: {"android": {}}})
+        self.assertEqual("", self.walk_log)
+
+    def test_retained_walk_is_bounded_and_needs_a_predecessor(self) -> None:
+        chain = [f"{index:x}" * 40 for index in range(10)]
+        parents = {commit: parent for commit, parent in zip(["b" * 40, *chain], chain)}
+        with self.assertRaisesRegex(ValueError, "More than 8 consecutive retained promotions"):
+            self.wait_past({"b" * 40, *chain}, parents, {chain[-1]: {"android": {}}})
+        with self.assertRaisesRegex(ValueError, "has no predecessor promotion.*full merge-group validation"):
+            self.wait_past({"b" * 40}, {"b" * 40: None}, {})
+
+    def test_walk_is_off_without_a_repository_root(self) -> None:
+        with (
+            patch("promote.predecessor_promotion_sources", return_value=None),
+            patch("promote.verified_retained_promotion") as verified,
+            patch("promote.time.monotonic", side_effect=[100.0, 100.0]),
+            self.assertRaises(TimeoutError),
+        ):
+            wait_for_predecessor_promotion(API_URL, REPOSITORY, "b" * 40, "c" * 40, self.plan_path,
+                                           {"android"}, "token", timeout_seconds=0, poll_seconds=5)
+        verified.assert_not_called()
 
     def test_schema1_path_is_unchanged_when_its_aggregate_exists(self) -> None:
         artifacts = self.source_artifacts()
@@ -1035,6 +1095,86 @@ class RetainedPromotionTest(unittest.TestCase):
         self.attempt["head_branch"] = f"gh-readonly-queue/main/pr-38-{retained.QUEUE}"
         self.assertRouted("consumer")
 
+    def reverify(self, artifacts: dict[str, dict[str, object]] | None = None,
+                 promote_runs: list[dict[str, object]] | None = None) -> bool:
+        """``verified_retained_promotion`` of FINAL_COMMIT, read through the same fixture."""
+        if artifacts is None:
+            artifact = self.artifact()
+            artifacts = {str(artifact["name"]): artifact}
+        if promote_runs is None:
+            promote_runs = [{"id": 77, "run_attempt": 1, "event": "push", "conclusion": "success",
+                             "path": ".github/workflows/promote.yml", "head_branch": "main",
+                             "head_sha": FINAL_COMMIT}]
+
+        def api_json(url: str, _token: str) -> object:
+            if url in (f"{API_URL}/repos/{REPOSITORY}/git/commits/{FINAL_COMMIT}",
+                       f"{API_URL}/repos/{REPOSITORY}/git/commits/{retained.QUEUE}"):
+                return {"tree": {"sha": self.tree}}
+            if url == f"{API_URL}/repos/{REPOSITORY}/actions/runs/{MERGE_GROUP_RUN}/attempts/{MERGE_GROUP_ATTEMPT}":
+                return json.loads(json.dumps(self.attempt))
+            raise AssertionError(f"unexpected read {url}")
+
+        verifier = self.verifier
+
+        def verify_attestation(_reads, subject, bundle, *, signer_digest, source_digest):
+            return verifier.verify_attestation(subject, bundle, signer_digest=signer_digest,
+                                               source_digest=source_digest)
+
+        log = io.StringIO()
+        try:
+            with (
+                patch("promote.workflow_runs", side_effect=lambda *arguments:
+                      [dict(run) for run in promote_runs] if arguments[2] == "promote.yml" else [dict(self.run)]),
+                patch("promote.api_json", side_effect=api_json),
+                patch("promote.api_items", side_effect=lambda *_arguments: json.loads(json.dumps(self.jobs))),
+                patch("promote.artifacts_for_run", return_value=artifacts),
+                patch("reuse.api_request", side_effect=lambda _url, _token: self.archive()),
+                patch.object(scope.GitHubReads, "verify_attestation", new=verify_attestation),
+                contextlib.redirect_stderr(log),
+            ):
+                return verified_retained_promotion(API_URL, REPOSITORY, FINAL_COMMIT, "token", retained.ROOT)
+        finally:
+            self.log = log.getvalue()
+
+    def test_retained_predecessor_is_recognised_only_by_the_same_attested_reverification(self) -> None:
+        self.assertTrue(self.reverify())
+        self.assertEqual([(retained.TRUSTED, retained.MERGE)] * 2, self.verifier.verified)
+        self.assertEqual("", self.log)
+
+    def test_retained_predecessor_needs_its_successful_main_promotion(self) -> None:
+        for runs in ([], [{"id": 77, "run_attempt": 1, "event": "push", "conclusion": "failure",
+                           "path": ".github/workflows/promote.yml", "head_branch": "main",
+                           "head_sha": FINAL_COMMIT}]):
+            with self.subTest(runs=runs):
+                self.assertFalse(self.reverify(promote_runs=runs))
+        self.assertEqual([], self.verifier.verified)
+
+    def test_schema1_or_marker_only_predecessor_is_not_retained(self) -> None:
+        artifact = self.artifact()
+        aggregate = {"id": 5, "name": f"codex-agent-ci-validation-{self.tree}"}
+        handoff = {"id": 6, "name": f"codex-agent-promotion-handoff-{FINAL_COMMIT}-77"}
+        for artifacts in ({str(artifact["name"]): artifact, aggregate["name"]: aggregate},
+                          {handoff["name"]: handoff}):
+            with self.subTest(artifacts=sorted(artifacts)), \
+                    patch("promote.verify_retained_run", side_effect=AssertionError("re-verified")):
+                self.assertFalse(self.reverify(artifacts=artifacts))
+
+    def test_retained_predecessor_that_fails_reverification_fails_closed(self) -> None:
+        def refuse(*_arguments: object, **_pins: object) -> object:
+            raise ValueError("gh attestation verify exited 1: no matching attestation")
+
+        self.verifier.verify_attestation = refuse
+        with self.assertRaisesRegex(ValueError, "does not re-verify \\(attestation\\).*full merge-group"):
+            self.reverify()
+        self.assertTrue(self.log.startswith("[route:promote:predecessor-attestation] "), self.log)
+        self.verifier = retained.FakeAPI()
+        self.attempt["referenced_workflows"][0]["sha"] = "8" * 40
+        with self.assertRaisesRegex(ValueError, "\\(bundle\\)"):
+            self.reverify()
+        earlier = self.artifact(attempt=1)
+        with self.assertRaisesRegex(ValueError, "\\(attempt\\)"):
+            self.reverify(artifacts={str(earlier["name"]): earlier})
+
     def test_route_lines_cannot_inject(self) -> None:
         from promote import route_line
         line = route_line("bad\nreason", "detail\n::error::x\u2028")
@@ -1049,10 +1189,21 @@ class PromotionWorkflowTest(unittest.TestCase):
         self.assertIn("permissions:\n  actions: read\n  contents: read\n\njobs:", text)
         discover_job = text.split("\n  discover:\n", 1)[1].split("\n  lanes:\n", 1)[0]
         self.assertNotIn("permissions", discover_job)
-        install = ("      - id: native-gh\n        continue-on-error: true\n"
+        install = ("      - id: native-gh\n"
                    "        run: bash .github/actions/restore-reuse-qualification/install-gh.sh\n")
         self.assertIn(install, discover_job)
-        self.assertLess(discover_job.index(install), discover_job.index("      - id: discover\n"))
+        # The pinned gh is mandatory: no continue-on-error anywhere in discover, and the job fails
+        # unless the supported install put exactly gh 2.102.0 first on PATH.
+        self.assertNotIn("continue-on-error", discover_job)
+        require = ("      - name: Require the pinned gh\n        env:\n"
+                   "          SUPPORTED: ${{ steps.native-gh.outputs.supported }}\n        run: |\n"
+                   "          test \"$SUPPORTED\" = true\n          version=\"$(gh --version)\"\n"
+                   "          [[ \"${version%%$'\\n'*}\" == 'gh version 2.102.0 '* ]]\n")
+        self.assertIn(require, discover_job)
+        self.assertLess(discover_job.index(install), discover_job.index(require))
+        self.assertLess(discover_job.index(require), discover_job.index("      - id: discover\n"))
+        for line in discover_job.splitlines():
+            self.assertFalse(line.strip().startswith("if:") and "native-gh" in line, line)
         self.assertIn("validation_kind: ${{ steps.discover.outputs.validation_kind }}", discover_job)
         for job in ("cache-seeds", "aggregate"):
             section = text.split(f"\n  {job}:\n", 1)[1].split("\n    needs:", 1)[0]
@@ -1061,6 +1212,8 @@ class PromotionWorkflowTest(unittest.TestCase):
         self.assertIn("needs.discover.outputs.has_lanes == 'true'", lanes)
         script = (CI_ROOT.parent / ".github/actions/restore-reuse-qualification/install-gh.sh").read_text()
         self.assertIn("gh_2.102.0_linux_amd64.tar.gz", script)
+        self.assertIn("set -euo pipefail", script)
+        self.assertIn("bb766f710eef8ede859c18578c72c327597cd4c8a85b06001b1f3843c6019386", script)
 
 
 if __name__ == "__main__":
