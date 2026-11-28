@@ -31,11 +31,17 @@ jobs:
       matrix: ${{ steps.discover.outputs.matrix }}
       validation_run_id: ${{ steps.discover.outputs.validation_run_id }}
       promoted_aggregate: ${{ steps.discover.outputs.promoted_aggregate }}
+      validation_kind: ${{ steps.discover.outputs.validation_kind }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
+      # A retained-path merge group is re-verified with gh attestation verify (--signer-digest needs
+      # the pinned gh 2.102.0). An install failure only fails that path closed.
+      - id: native-gh
+        continue-on-error: true
+        run: bash .github/actions/restore-reuse-qualification/install-gh.sh
       - id: discover
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -97,7 +103,7 @@ jobs:
           retention-days: 90
 
   cache-seeds:
-    if: needs.discover.outputs.already_promoted != 'true'
+    if: needs.discover.outputs.already_promoted != 'true' && needs.discover.outputs.validation_kind != 'retained'
     needs: discover
     continue-on-error: true
     strategy:
@@ -191,6 +197,7 @@ jobs:
     if: >-
       always() && needs.discover.result == 'success' &&
       needs.discover.outputs.already_promoted != 'true' &&
+      needs.discover.outputs.validation_kind != 'retained' &&
       (needs.lanes.result == 'success' || needs.lanes.result == 'skipped')
     needs: [discover, lanes]
     runs-on: ubuntu-24.04

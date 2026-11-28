@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -87,6 +88,8 @@ SOURCE_VALIDATION_FILES = {"impact-plan.json", "validation-receipt.json"}
 PROMOTED_VALIDATION_FILES = SOURCE_VALIDATION_FILES | {"promotion-receipt.json"} | M11_VALIDATION_FILES
 M11_OWNER_LANES = M8_OWNER_LANES | frozenset(NATIVE_WRAPPER_LANES)
 NATIVE_WRAPPER_LANGUAGES = {"python", "csharp", "rust", "cpp", "dart"}
+RETAINED_VALIDATION_PREFIX = "codex-agent-merge-group-retained-validation-"
+RETAINED_PROMOTION_FILE = "retained-promotion.json"
 
 
 def file_sha256(path: Path) -> str:
@@ -691,6 +694,184 @@ def wait_for_predecessor_promotion(
         time.sleep(min(poll_seconds, remaining))
 
 
+def route_line(reason: object, detail: object) -> str:
+    """One ``[route:promote:<reason>]`` line that can carry no workflow command or extra line."""
+    reason = reason if isinstance(reason, str) and re.fullmatch(r"[a-z][a-z-]{0,39}", reason) else "error"
+    text = "".join(character if " " <= character <= "~" else "?" for character in str(detail))[:300]
+    return f"[route:promote:{reason}] {text}"
+
+
+def discover_retained(
+    arguments: argparse.Namespace,
+    api_url: str,
+    token: str,
+    root: Path,
+    final_commit: str,
+    final_tree: str,
+    run: dict[str, object],
+    artifacts: dict[str, dict[str, object]],
+) -> dict[str, object]:
+    """Accept a retained-path merge-group run only through the merge gate's own re-verifier.
+
+    The run published no schema-1 aggregate; it uploaded the bundle the merge gate
+    re-verified. That bundle is re-verified here by ``producer_scope.verify_retained_bundle``
+    (exact bytes, plan pair, contributions, native ``gh attestation verify``), bound to this
+    run's final attempt, the merged tree and the attempt's reviewed product workflow SHA.
+    Any doubt fails closed with one ``[route:promote:<reason>]`` line.
+    """
+    run_id = positive_int(run["id"], "validation run ID")
+    run_attempt = positive_int(run["run_attempt"], "validation run attempt")
+    validated_commit = require_oid(run["head_sha"], "validated commit")
+    name = f"{RETAINED_VALIDATION_PREFIX}{final_tree}-attempt-{run_attempt}"
+    try:
+        from producer_scope import (
+            _BUNDLE_FILES,
+            _require_window,
+            _strict_json,
+            GITHUB_API,
+            PRODUCT_VALIDATION_REFERENCE,
+            REPOSITORY,
+            RETAINED_GATE_JOB,
+            REUSE_AUTHORITY_REF,
+            GitHubReads,
+            RetainedReuseRejected,
+            ScopeRejected,
+            merge_group_scope,
+            verify_retained_bundle,
+        )
+
+        if arguments.repository != REPOSITORY:
+            raise RetainedReuseRejected("consumer", "Retained promotion is for the canonical repository only")
+        artifact = artifacts.get(name)
+        if artifact is None:
+            raise RetainedReuseRejected("attempt", f"No {name} for the final attempt")
+        base = f"{api_url}/repos/{arguments.repository}/actions/runs/{run_id}/attempts/{run_attempt}"
+        attempt = api_json(base, token)
+        if (
+            not isinstance(attempt, dict)
+            or attempt.get("id") != run_id
+            or attempt.get("run_attempt") != run_attempt
+            or attempt.get("head_sha") != validated_commit
+            or attempt.get("path") != CI_WORKFLOW
+            or attempt.get("event") != "merge_group"
+            or attempt.get("status") != "completed"
+            or attempt.get("conclusion") != "success"
+        ):
+            raise RetainedReuseRejected("attempt", "Final attempt is not this successful merge-group attempt")
+        try:
+            merge_group_scope(attempt)
+        except ScopeRejected as error:
+            raise RetainedReuseRejected("consumer", str(error)) from error
+        references = attempt.get("referenced_workflows")
+        selected = [
+            value for value in references
+            if isinstance(value, dict) and value.get("path") == PRODUCT_VALIDATION_REFERENCE
+        ] if isinstance(references, list) else []
+        if (
+            len(selected) != 1
+            or selected[0].get("ref") != REUSE_AUTHORITY_REF
+            or not isinstance(selected[0].get("sha"), str)
+            or not OID.fullmatch(selected[0]["sha"])
+        ):
+            raise RetainedReuseRejected("workflow", "Final attempt names no exact reviewed product workflow")
+        trusted_workflow_sha = selected[0]["sha"]
+        gates = [job for job in api_items(f"{base}/jobs", "jobs", token) if job.get("name") == RETAINED_GATE_JOB]
+        if (
+            len(gates) != 1
+            or gates[0].get("run_id") != run_id
+            or gates[0].get("run_attempt") != run_attempt
+            or gates[0].get("head_sha") != validated_commit
+            or gates[0].get("status") != "completed"
+            or gates[0].get("conclusion") != "success"
+        ):
+            raise RetainedReuseRejected("jobs", f"{RETAINED_GATE_JOB} did not succeed once in the final attempt")
+        transport = artifact.get("workflow_run")
+        if (
+            not isinstance(transport, dict)
+            or transport.get("id") != run_id
+            or transport.get("head_sha") != validated_commit
+        ):
+            raise RetainedReuseRejected("artifact-identity", f"{name} belongs to another run")
+        _require_window(gates[0], artifact, "Merge-group retained validation", "merge-group merge gate")
+        with tempfile.TemporaryDirectory() as temporary:
+            bundle = Path(temporary) / "retained"
+            try:
+                extract_artifact(artifact, token, bundle)
+            except (OSError, ValueError) as error:
+                raise RetainedReuseRejected("artifact-content", f"{name} is not an exact safe archive: {error}") from error
+            entries = list(bundle.iterdir())
+            if (
+                {entry.name for entry in entries} != set(_BUNDLE_FILES) | {"impact-plan.json"}
+                or len(entries) != len(_BUNDLE_FILES) + 1
+                or any(entry.is_symlink() or not entry.is_file() for entry in entries)
+            ):
+                raise RetainedReuseRejected("artifact-content", f"{name} has an unexpected file set")
+            current_plan = Path(temporary) / "current" / "impact-plan.json"
+            current_plan.parent.mkdir()
+            (bundle / "impact-plan.json").rename(current_plan)
+            current = _strict_json(current_plan.read_bytes(), "Merge-group impact plan", "bundle")
+            if current.get("validationTree") != final_tree or current.get("validationCommit") != validated_commit:
+                raise RetainedReuseRejected("tree", "Merge-group impact plan names another commit or tree")
+            # The runner scope the merge gate had, rebuilt from GitHub's record of this attempt.
+            environ = {
+                "GITHUB_REPOSITORY": REPOSITORY,
+                "GITHUB_EVENT_NAME": "merge_group",
+                "GITHUB_REF": f"refs/heads/{attempt['head_branch']}",
+                "GITHUB_SHA": validated_commit,
+            }
+            pointer = verify_retained_bundle(
+                bundle,
+                current_plan,
+                repository_root=root,
+                environ=environ,
+                trusted_workflow_sha=trusted_workflow_sha,
+                verifier=GitHubReads(token, GITHUB_API),
+            )
+            output = arguments.output.resolve()
+            if output.exists() and any(output.iterdir()):
+                raise ValueError(f"Promotion output must be empty: {output}")
+            staged = output / "retained-validation"
+            staged.mkdir(parents=True)
+            for entry in sorted(_BUNDLE_FILES):
+                shutil.copyfile(bundle / entry, staged / entry)
+            shutil.copyfile(current_plan, staged / "impact-plan.json")
+            write_json(output / RETAINED_PROMOTION_FILE, {
+                "schemaVersion": SCHEMA_VERSION,
+                "kind": "retained-promotion",
+                "repository": arguments.repository,
+                "finalCommit": final_commit,
+                "finalTree": final_tree,
+                "validatedCommit": validated_commit,
+                "validatedTree": final_tree,
+                "validationRunId": run_id,
+                "validationRunAttempt": run_attempt,
+                "retainedArtifactName": name,
+                "retainedArtifactDigest": artifact["digest"],
+                "trustedWorkflowSha": trusted_workflow_sha,
+                "pullRequest": pointer["pullRequest"],
+                "sourceRunId": pointer["runId"],
+                "sourceRunAttempt": pointer["runAttempt"],
+                "sourceContributionsArtifactName": pointer["contributions"]["artifactName"],
+            })
+    except Exception as error:
+        reason = getattr(error, "reason", "error")
+        print(route_line(reason, f"run {run_id} attempt {run_attempt}: {type(error).__name__}: {error}"),
+              file=sys.stderr, flush=True)
+        raise ValueError(f"Retained merge-group validation of run {run_id} was not accepted ({reason})") from error
+    print(route_line("applied", f"run {run_id} attempt {run_attempt} {name} source run "
+                                f"{pointer['runId']} attempt {pointer['runAttempt']}"), file=sys.stderr, flush=True)
+    result: dict[str, object] = {
+        "already_promoted": False,
+        "has_lanes": False,
+        "matrix": json.dumps({"include": []}, separators=(",", ":")),
+        "validation_run_id": run_id,
+        "promoted_aggregate": "",
+        "validation_kind": "retained",
+    }
+    github_output(arguments.github_output, result)
+    return result
+
+
 def discover(arguments: argparse.Namespace) -> dict[str, object]:
     token = arguments.token or os.environ.get("GITHUB_TOKEN", "")
     if not token:
@@ -720,6 +901,14 @@ def discover(arguments: argparse.Namespace) -> dict[str, object]:
     plan_name = f"codex-agent-ci-plan-{final_tree}"
     aggregate_name = f"codex-agent-ci-validation-{final_tree}"
     missing = [name for name in (plan_name, aggregate_name) if name not in artifacts]
+    if aggregate_name not in artifacts:
+        # The A' retained path publishes no schema-1 aggregate, only its re-verified bundle.
+        if any(name.startswith(f"{RETAINED_VALIDATION_PREFIX}{final_tree}-attempt-") for name in artifacts):
+            return discover_retained(
+                arguments, api_url, token, root, final_commit, final_tree, run, artifacts
+            )
+        print(route_line("artifact-missing", f"run {run_id}: no {aggregate_name} and no retained validation"),
+              file=sys.stderr, flush=True)
     if missing:
         raise ValueError(f"Validation run {run_id} is missing artifacts: {missing}")
 
