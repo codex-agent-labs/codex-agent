@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import shutil
 import subprocess
@@ -15,6 +17,7 @@ from unittest.mock import patch
 
 CI_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CI_ROOT))
+sys.path.insert(0, str(CI_ROOT / "tests"))
 
 from impact import LANES, _legacy_lane_states  # noqa: E402
 from promote import (  # noqa: E402
@@ -32,6 +35,8 @@ from promote import (  # noqa: E402
     wait_for_predecessor_promotion,
 )
 from receipt import INPUT_NAMES, aggregate, create_receipt, required_lanes, safe_extract  # noqa: E402
+import producer_scope as scope  # noqa: E402
+import test_merge_group_retained_reuse as retained  # noqa: E402
 
 
 REPOSITORY = "codex-agent-labs/codex-agent"
@@ -540,6 +545,33 @@ class PromotionTest(unittest.TestCase):
             )
         sleep.assert_not_called()
 
+    def test_schema1_path_is_unchanged_when_its_aggregate_exists(self) -> None:
+        artifacts = self.source_artifacts()
+        artifacts[f"codex-agent-merge-group-retained-validation-{self.final_tree}-attempt-3"] = {
+            "id": 99, "name": f"codex-agent-merge-group-retained-validation-{self.final_tree}-attempt-3",
+            "archive_download_url": "https://example.invalid/never.zip", "digest": "sha256:" + "0" * 64,
+        }
+        log = io.StringIO()
+        with (
+            patch("promote.workflow_runs", side_effect=lambda *_: [] if _[2] == "promote.yml" else [self.run]),
+            patch("promote.api_json", return_value={"tree": {"sha": self.final_tree}}),
+            patch("promote.artifacts_for_run", return_value=artifacts),
+            patch("reuse.api_request", side_effect=self.download),
+            patch("producer_scope.verify_retained_bundle", side_effect=AssertionError("retained path used")),
+            contextlib.redirect_stderr(log),
+        ):
+            result = discover(Namespace(
+                token="token", repo=self.root, final_commit=self.final_commit, api_url=API_URL,
+                repository=REPOSITORY, output=self.root / "promotion", github_output=None,
+            ))
+        self.assertEqual(
+            {"already_promoted", "has_lanes", "matrix", "validation_run_id", "promoted_aggregate"}, set(result))
+        self.assertEqual(f"codex-agent-promoted-validation-{self.final_commit}", result["promoted_aggregate"])
+        self.assertEqual("", log.getvalue())
+        self.assertTrue((self.root / "promotion/promotion-plan.json").is_file())
+        self.assertFalse((self.root / "promotion/retained-promotion.json").exists())
+
+
     def test_tree_mismatch_and_missing_lane_artifact_fail_closed(self) -> None:
         with (
             patch("promote.workflow_runs", return_value=[self.run]),
@@ -826,6 +858,209 @@ class PromotionTest(unittest.TestCase):
                 {"consumer-common"},
                 "token",
             )
+
+
+MERGE_GROUP_RUN, MERGE_GROUP_ATTEMPT = 46300000009, 2
+FINAL_COMMIT = "d" * 40
+GATE_STARTED, GATE_COMPLETED, UPLOADED = "2026-11-28T12:00:00Z", "2026-11-28T12:09:00Z", "2026-11-28T12:08:00Z"
+
+
+class RetainedPromotionTest(unittest.TestCase):
+    """Promote of a retained-path (A') merge group: the merge gate's own re-verifier, or fail closed."""
+
+    def setUp(self) -> None:
+        self.scratch = Path(tempfile.mkdtemp(prefix="retained-promotion-test-"))
+        self.addCleanup(shutil.rmtree, self.scratch, True)
+        plan = self.scratch / "impact-plan.json"
+        plan.write_bytes(retained.raw(retained.current_plan()))
+        reused = self.scratch / "reused-retained-validation"
+        outputs = scope.discover_retained_pr_validation(
+            plan, reused, environ=dict(retained.ENVIRON), repository_root=retained.ROOT,
+            trusted_workflow_sha=retained.TRUSTED, api=retained.FakeAPI(), log=lambda _line: None)
+        self.assertEqual("true", outputs["reused"])
+        staged = self.scratch / "merge-group-retained-validation"
+        scope.stage_merge_group_retained_validation(
+            reused, plan, staged, repository_root=retained.ROOT, environ=retained.ENVIRON,
+            trusted_workflow_sha=retained.TRUSTED, source_run_id=retained.RUN,
+            source_run_attempt=retained.ATTEMPT, verifier=retained.FakeAPI())
+        self.members = {path.name: path.read_bytes() for path in staged.iterdir()}
+        self.tree = retained.TREE
+        self.verifier = retained.FakeAPI()
+        self.run = {
+            "id": MERGE_GROUP_RUN, "run_attempt": MERGE_GROUP_ATTEMPT, "event": "merge_group",
+            "status": "completed", "conclusion": "success", "path": ".github/workflows/ci.yml",
+            "head_sha": retained.QUEUE, "head_branch": f"gh-readonly-queue/main/pr-{retained.PR}-{retained.QUEUE}",
+        }
+        self.attempt = {**self.run, "referenced_workflows": [
+            {"path": scope.PRODUCT_VALIDATION_REFERENCE, "ref": scope.REUSE_AUTHORITY_REF, "sha": retained.TRUSTED}]}
+        self.jobs = [
+            {"id": 1, "name": "product-validation / plan", "run_id": MERGE_GROUP_RUN,
+             "run_attempt": MERGE_GROUP_ATTEMPT, "head_sha": retained.QUEUE, "status": "completed",
+             "conclusion": "success", "started_at": "2026-11-28T11:00:00Z", "completed_at": "2026-11-28T11:10:00Z"},
+            {"id": 2, "name": scope.RETAINED_GATE_JOB, "run_id": MERGE_GROUP_RUN,
+             "run_attempt": MERGE_GROUP_ATTEMPT, "head_sha": retained.QUEUE, "status": "completed",
+             "conclusion": "success", "started_at": GATE_STARTED, "completed_at": GATE_COMPLETED},
+        ]
+        self.output = self.scratch / "promotion"
+        self.log = ""
+
+    def archive(self) -> bytes:
+        return retained.archive(self.members)
+
+    def artifact(self, attempt: int = MERGE_GROUP_ATTEMPT, tree: str | None = None) -> dict[str, object]:
+        data = self.archive()
+        name = f"codex-agent-merge-group-retained-validation-{tree or self.tree}-attempt-{attempt}"
+        return {"id": 9001, "name": name, "expired": False, "size_in_bytes": len(data),
+                "digest": retained.digest(data), "created_at": UPLOADED,
+                "archive_download_url": "https://example.invalid/retained.zip",
+                "workflow_run": {"id": MERGE_GROUP_RUN, "head_sha": retained.QUEUE}}
+
+    def discover(self, artifacts: dict[str, dict[str, object]] | None = None,
+                 final_tree: str | None = None) -> dict[str, object]:
+        final_tree = final_tree or self.tree
+        if artifacts is None:
+            artifact = self.artifact(tree=final_tree)
+            artifacts = {str(artifact["name"]): artifact}
+
+        def api_json(url: str, _token: str) -> object:
+            if url == f"{API_URL}/repos/{REPOSITORY}/git/commits/{retained.QUEUE}":
+                return {"tree": {"sha": final_tree}}
+            if url == f"{API_URL}/repos/{REPOSITORY}/actions/runs/{MERGE_GROUP_RUN}/attempts/{MERGE_GROUP_ATTEMPT}":
+                return json.loads(json.dumps(self.attempt))
+            raise AssertionError(f"unexpected read {url}")
+
+        def api_items(url: str, key: str, _token: str) -> list[dict[str, object]]:
+            self.assertEqual(
+                (f"{API_URL}/repos/{REPOSITORY}/actions/runs/{MERGE_GROUP_RUN}/attempts/{MERGE_GROUP_ATTEMPT}/jobs",
+                 "jobs"), (url, key))
+            return json.loads(json.dumps(self.jobs))
+
+        verifier = self.verifier
+
+        def verify_attestation(_reads, subject, bundle, *, signer_digest, source_digest):
+            return verifier.verify_attestation(subject, bundle, signer_digest=signer_digest,
+                                               source_digest=source_digest)
+
+        log = io.StringIO()
+        try:
+            with (
+                patch("promote.git_oid", side_effect=lambda _root, _revision, kind:
+                      FINAL_COMMIT if kind == "commit" else final_tree),
+                patch("promote.workflow_runs", side_effect=lambda *arguments:
+                      [] if arguments[2] == "promote.yml" else [dict(self.run)]),
+                patch("promote.api_json", side_effect=api_json),
+                patch("promote.api_items", side_effect=api_items),
+                patch("promote.artifacts_for_run", return_value=artifacts),
+                patch("reuse.api_request", side_effect=lambda _url, _token: self.archive()),
+                patch.object(scope.GitHubReads, "verify_attestation", new=verify_attestation),
+                contextlib.redirect_stderr(log),
+            ):
+                return discover(Namespace(
+                    token="token", repo=retained.ROOT, final_commit=FINAL_COMMIT, api_url=API_URL,
+                    repository=REPOSITORY, output=self.output, github_output=None,
+                ))
+        finally:
+            self.log = log.getvalue()
+
+    def assertRouted(self, reason: str, **kwargs: object) -> None:
+        with self.assertRaises(ValueError):
+            self.discover(**kwargs)
+        lines = self.log.splitlines()
+        self.assertTrue(any(line.startswith(f"[route:promote:{reason}] ") for line in lines), lines)
+        self.assertFalse(any(line.startswith("[route:promote:applied]") for line in lines), lines)
+        self.assertFalse(self.output.exists() and any(self.output.iterdir()))
+
+    def test_retained_record_is_accepted_only_after_the_same_reverification(self) -> None:
+        result = self.discover()
+        self.assertEqual({"already_promoted": False, "has_lanes": False, "matrix": '{"include":[]}',
+                          "validation_run_id": MERGE_GROUP_RUN, "promoted_aggregate": "",
+                          "validation_kind": "retained"}, result)
+        self.assertTrue(self.log.splitlines()[-1].startswith("[route:promote:applied] "))
+        # Both subjects natively verified, pinned to the attempt's reviewed workflow and the tested commit.
+        self.assertEqual([(retained.TRUSTED, retained.MERGE)] * 2, self.verifier.verified)
+        record = json.loads((self.output / "retained-promotion.json").read_text())
+        self.assertEqual((FINAL_COMMIT, self.tree, retained.QUEUE, MERGE_GROUP_RUN, MERGE_GROUP_ATTEMPT,
+                          retained.TRUSTED, retained.PR, retained.RUN, retained.ATTEMPT),
+                         (record["finalCommit"], record["finalTree"], record["validatedCommit"],
+                          record["validationRunId"], record["validationRunAttempt"], record["trustedWorkflowSha"],
+                          record["pullRequest"], record["sourceRunId"], record["sourceRunAttempt"]))
+        self.assertEqual(set(self.members), {path.name for path in (self.output / "retained-validation").iterdir()})
+        self.assertFalse((self.output / "promotion-plan.json").exists())
+
+    def test_missing_retained_or_schema1_artifact_fails_closed(self) -> None:
+        with self.assertRaisesRegex(ValueError, "is missing artifacts"):
+            self.discover(artifacts={})
+        self.assertTrue(self.log.startswith("[route:promote:artifact-missing] "), self.log)
+        del self.members["current-validation-contributions.bundle.jsonl"]
+        self.assertRouted("artifact-content")
+
+    def test_failed_attestation_fails_closed(self) -> None:
+        def refuse(*_arguments: object, **_pins: object) -> object:
+            raise ValueError("gh attestation verify exited 1: no matching attestation")
+
+        self.verifier.verify_attestation = refuse
+        self.assertRouted("attestation")
+
+    def test_bundle_signed_over_other_bytes_fails_its_attestation(self) -> None:
+        name = "current-validation-contributions.bundle.jsonl"
+        forged = retained.signed_bundle(retained.CONTRIBUTIONS_NAME, b"other bytes")
+        self.members[name] = forged
+        pointer = json.loads(self.members["source.json"])
+        pointer["contributions"]["bundleSha256"] = retained.digest(forged)
+        self.members["source.json"] = retained.raw(pointer)
+        self.assertRouted("attestation")
+
+    def test_wrong_tree_fails_closed(self) -> None:
+        self.assertRouted("tree", final_tree="2" * 40)
+
+    def test_wrong_attempt_fails_closed(self) -> None:
+        earlier = self.artifact(attempt=1)
+        self.assertRouted("attempt", artifacts={str(earlier["name"]): earlier})
+        self.attempt["run_attempt"] = 1
+        self.assertRouted("attempt")
+        self.attempt["run_attempt"] = MERGE_GROUP_ATTEMPT
+        self.jobs[1]["run_attempt"] = 1
+        self.assertRouted("jobs")
+        self.jobs[1]["run_attempt"] = MERGE_GROUP_ATTEMPT
+        self.jobs[1]["completed_at"] = "2026-11-28T12:07:00Z"
+        self.assertRouted("artifact-window")
+
+    def test_attempt_publisher_and_scope_must_match_the_reverified_record(self) -> None:
+        self.attempt["referenced_workflows"][0]["sha"] = "8" * 40
+        self.assertRouted("bundle")
+        self.attempt["referenced_workflows"] = []
+        self.assertRouted("workflow")
+        self.attempt["referenced_workflows"] = [
+            {"path": scope.PRODUCT_VALIDATION_REFERENCE, "ref": scope.REUSE_AUTHORITY_REF, "sha": retained.TRUSTED}]
+        self.attempt["head_branch"] = f"gh-readonly-queue/main/pr-38-{retained.QUEUE}"
+        self.assertRouted("consumer")
+
+    def test_route_lines_cannot_inject(self) -> None:
+        from promote import route_line
+        line = route_line("bad\nreason", "detail\n::error::x\u2028")
+        self.assertTrue(line.startswith("[route:promote:error] "))
+        self.assertNotIn("\n", line)
+        self.assertNotIn("\u2028", line)
+
+
+class PromotionWorkflowTest(unittest.TestCase):
+    def test_retained_promotion_installs_pinned_gh_and_skips_schema1_jobs(self) -> None:
+        text = (CI_ROOT.parent / ".github/workflows/promote.yml").read_text(encoding="utf-8")
+        self.assertIn("permissions:\n  actions: read\n  contents: read\n\njobs:", text)
+        discover_job = text.split("\n  discover:\n", 1)[1].split("\n  lanes:\n", 1)[0]
+        self.assertNotIn("permissions", discover_job)
+        install = ("      - id: native-gh\n        continue-on-error: true\n"
+                   "        run: bash .github/actions/restore-reuse-qualification/install-gh.sh\n")
+        self.assertIn(install, discover_job)
+        self.assertLess(discover_job.index(install), discover_job.index("      - id: discover\n"))
+        self.assertIn("validation_kind: ${{ steps.discover.outputs.validation_kind }}", discover_job)
+        for job in ("cache-seeds", "aggregate"):
+            section = text.split(f"\n  {job}:\n", 1)[1].split("\n    needs:", 1)[0]
+            self.assertIn("needs.discover.outputs.validation_kind != 'retained'", section)
+        lanes = text.split("\n  lanes:\n", 1)[1].split("\n    needs:", 1)[0]
+        self.assertIn("needs.discover.outputs.has_lanes == 'true'", lanes)
+        script = (CI_ROOT.parent / ".github/actions/restore-reuse-qualification/install-gh.sh").read_text()
+        self.assertIn("gh_2.102.0_linux_amd64.tar.gz", script)
 
 
 if __name__ == "__main__":
