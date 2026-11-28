@@ -131,14 +131,15 @@ class SourceCheckWorkflowTest(unittest.TestCase):
                       '[ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$FORK" = false ]'):
             self.assertIn(guard, publication)
         script = textwrap.dedent(publication.split("        run: |\n", 1)[1])
-        good = {"PLAN_RESULT": "success", "PUBLISHER_SHA": "a" * 40, "NATIVE_WORKFLOW_SHA": "a" * 40,
+        good = {"PUBLISHER_SHA": "a" * 40, "NATIVE_WORKFLOW_SHA": "a" * 40,
                 "NATIVE_WORKFLOW_REPOSITORY": "codex-agent-labs/codex-agent",
                 "NATIVE_WORKFLOW_PATH": ".github/workflows/product-validation.yml",
                 "GITHUB_REPOSITORY": "codex-agent-labs/codex-agent", "GITHUB_EVENT_NAME": "pull_request",
                 "FORK": "false"}
         cases = [({}, True), ({"GITHUB_EVENT_NAME": "merge_group", "FORK": ""}, True),
                  ({"FORK": "true"}, False), ({"FORK": ""}, False), ({"GITHUB_EVENT_NAME": "workflow_dispatch"}, False),
-                 ({"NATIVE_WORKFLOW_SHA": "b" * 40}, False), ({"PLAN_RESULT": "failure"}, False),
+                 # FU-05: plan success is no longer a proxy for the resolved publisher.
+                 ({"NATIVE_WORKFLOW_SHA": "b" * 40}, False), ({"PLAN_RESULT": "failure"}, True),
                  ({"PUBLISHER_SHA": ""}, False), ({"NATIVE_WORKFLOW_PATH": ".github/workflows/ci.yml"}, False),
                  ({"GITHUB_REPOSITORY": "fork/codex-agent"}, False)]
         for change, expected in cases:
@@ -157,14 +158,51 @@ class SourceCheckWorkflowTest(unittest.TestCase):
         reuse = job("workflow-source-reuse")
         step = reuse.split("      - id: reuse\n", 1)[1]
         script = textwrap.dedent(step.split("        run: |\n", 1)[1])
-        for change in ({"PLAN_RESULT": "failure"}, {"NATIVE_GH": "false"}, {"PUBLISHER_SHA": ""}):
+        for change in ({"NATIVE_GH": "false"}, {"PUBLISHER_SHA": ""}, {"PUBLISHER_SHA": "A" * 40},
+                       {"NATIVE_WORKFLOW_SHA": "b" * 40}, {"NATIVE_WORKFLOW_SHA": ""}):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as temporary:
                 output = Path(temporary) / "output"
-                env = {**os.environ, "PLAN_RESULT": "success", "NATIVE_GH": "true", "PUBLISHER_SHA": "a" * 40,
-                       "GITHUB_OUTPUT": str(output), **change}
+                env = {**os.environ, "NATIVE_GH": "true", "PUBLISHER_SHA": "a" * 40,
+                       "NATIVE_WORKFLOW_SHA": "a" * 40, "GITHUB_OUTPUT": str(output), **change}
                 subprocess.run(["bash", "-c", script], check=True, env=env)
                 self.assertEqual("reused=false\n", output.read_text())
         self.assertIn("continue-on-error: true\n        run: bash .github/actions/restore-reuse-qualification", reuse)
+
+    def test_fu05_source_chain_gates_on_the_resolved_native_publisher_not_plan_success(self):
+        chain = [job(name) for name in ("workflow-source-reuse", "workflow-source-shards",
+                                        "workflow-source-checks", "workflow-source-record")]
+        for text in chain:
+            self.assertNotIn("PLAN_RESULT", text)
+            self.assertNotIn("needs.plan.result == 'success'", text)
+        record = job("workflow-source-record")
+        guard = record.split("    needs:", 1)[0]
+        for conjunct in ("always()", "!cancelled()", "!inputs.toolingOnly", "!inputs.runtimeRecoveryOnly",
+                         "!inputs.sdkRecoveryOnly", "needs.plan.outputs.publisher_sha != ''",
+                         "needs.workflow-source-checks.result == 'success'",
+                         "needs.workflow-source-checks.outputs.reused == 'false'"):
+            self.assertIn(conjunct, guard)
+        self.assertIn("    needs: [plan, workflow-source-checks]\n", record)
+        # Discovery additionally requires the executing workflow to be the resolved publisher.
+        reuse = job("workflow-source-reuse").split("      - id: reuse\n", 1)[1]
+        self.assertIn("NATIVE_WORKFLOW_SHA: ${{ fromJSON(toJSON(job)).workflow_sha }}", reuse)
+        self.assertIn('[ "$NATIVE_WORKFLOW_SHA" != "$PUBLISHER_SHA" ]', reuse)
+        self.assertIn('! [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]]', reuse)
+        self.assertIn('[ "$NATIVE_GH" != true ]', reuse)
+        # Every other publication conjunct is retained in both publication steps.
+        for name in ("workflow-source-checks", "workflow-source-record"):
+            publication = job(name).split("      - id: publication\n", 1)[1].split("\n      - ", 1)[0]
+            for conjunct in ('[[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]]',
+                             '[ "$NATIVE_WORKFLOW_SHA" = "$PUBLISHER_SHA" ]',
+                             '[ "$NATIVE_WORKFLOW_REPOSITORY" = codex-agent-labs/codex-agent ]',
+                             '[ "$NATIVE_WORKFLOW_PATH" = .github/workflows/product-validation.yml ]',
+                             '[ "$GITHUB_REPOSITORY" = codex-agent-labs/codex-agent ]',
+                             '[ "$GITHUB_EVENT_NAME" = merge_group ]',
+                             '[ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$FORK" = false ]'):
+                with self.subTest(job=name, conjunct=conjunct):
+                    self.assertIn(conjunct, publication)
+        # The protected re-derivation and signing identity are unchanged.
+        self.assertIn("python3 -I -B protected-source/ci/tests/source_checks.py accept --source tested-tree", record)
+        self.assertIn("      id-token: write\n      attestations: write\n", record)
 
     def test_remote_final_alone_arms_a_full_campaign_but_keeps_the_privileged_event_gate(self):
         expression = ("FORCE_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') || "

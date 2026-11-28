@@ -295,13 +295,15 @@ jobs:
         name: Authenticate an attested pass for the exact source-check fingerprint
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PLAN_RESULT: ${{ needs.plan.result }}
           PUBLISHER_SHA: ${{ needs.plan.outputs.publisher_sha }}
+          NATIVE_WORKFLOW_SHA: ${{ fromJSON(toJSON(job)).workflow_sha }}
           NATIVE_GH: ${{ steps.native-gh.outcome == 'success' && steps.native-gh.outputs.supported == 'true' }}
         run: |
           set -euo pipefail
-          # Any miss, error or unsupported verifier runs the complete suite.
-          if [ "$PLAN_RESULT" != success ] || [ "$NATIVE_GH" != true ] || ! [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+          # Any miss, error or unsupported verifier runs the complete suite. The
+          # resolved protected publisher, not plan success, gates discovery.
+          if [ "$NATIVE_GH" != true ] || ! [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+             [ "$NATIVE_WORKFLOW_SHA" != "$PUBLISHER_SHA" ]; then
             echo 'reused=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -405,7 +407,6 @@ jobs:
       - id: publication
         if: steps.mode.outputs.reused == 'false'
         env:
-          PLAN_RESULT: ${{ needs.plan.result }}
           PUBLISHER_SHA: ${{ needs.plan.outputs.publisher_sha }}
           NATIVE_WORKFLOW_SHA: ${{ fromJSON(toJSON(job)).workflow_sha }}
           NATIVE_WORKFLOW_REPOSITORY: ${{ fromJSON(toJSON(job)).workflow_repository }}
@@ -416,7 +417,7 @@ jobs:
           # Only an exact protected publisher of a same-repository PR or merge
           # group signs a reusable record; every other fresh pass is not published.
           publish=false
-          if [ "$PLAN_RESULT" = success ] && [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+          if [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]] &&
              [ "$NATIVE_WORKFLOW_SHA" = "$PUBLISHER_SHA" ] &&
              [ "$NATIVE_WORKFLOW_REPOSITORY" = codex-agent-labs/codex-agent ] &&
              [ "$NATIVE_WORKFLOW_PATH" = .github/workflows/product-validation.yml ] &&
@@ -449,7 +450,7 @@ jobs:
     # is re-derived from the shard reports by the protected publisher's code.
     if: >-
       always() && !cancelled() && !inputs.toolingOnly && !inputs.runtimeRecoveryOnly &&
-      !inputs.sdkRecoveryOnly && needs.plan.result == 'success' &&
+      !inputs.sdkRecoveryOnly && needs.plan.outputs.publisher_sha != '' &&
       needs.workflow-source-checks.result == 'success' &&
       needs.workflow-source-checks.outputs.reused == 'false'
     needs: [plan, workflow-source-checks]
@@ -462,7 +463,6 @@ jobs:
     steps:
       - id: publication
         env:
-          PLAN_RESULT: ${{ needs.plan.result }}
           PUBLISHER_SHA: ${{ needs.plan.outputs.publisher_sha }}
           NATIVE_WORKFLOW_SHA: ${{ fromJSON(toJSON(job)).workflow_sha }}
           NATIVE_WORKFLOW_REPOSITORY: ${{ fromJSON(toJSON(job)).workflow_repository }}
@@ -473,7 +473,7 @@ jobs:
           # Only an exact protected publisher of a same-repository PR or merge
           # group signs a reusable record; every other fresh pass is not published.
           publish=false
-          if [ "$PLAN_RESULT" = success ] && [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+          if [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]] &&
              [ "$NATIVE_WORKFLOW_SHA" = "$PUBLISHER_SHA" ] &&
              [ "$NATIVE_WORKFLOW_REPOSITORY" = codex-agent-labs/codex-agent ] &&
              [ "$NATIVE_WORKFLOW_PATH" = .github/workflows/product-validation.yml ] &&

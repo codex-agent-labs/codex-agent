@@ -378,7 +378,8 @@ jobs:
             for event in _EVENTS:
                 context = _context(mode, event)
                 own = _Evaluator(checks["if"], context).evaluate()
-                ready = {**context, "needs.plan.result": "success", "needs.workflow-source-checks.result": "success",
+                ready = {**context, "needs.plan.outputs.publisher_sha": "a" * 40,
+                         "needs.workflow-source-checks.result": "success",
                          "needs.workflow-source-checks.outputs.reused": "false"}
                 signed = _Evaluator(record["if"], ready).evaluate()
                 with self.subTest(mode=mode_name, event=event):
@@ -389,7 +390,12 @@ jobs:
                         # Only cancellation (unknown here) can still skip the join.
                         self.assertIs(_UNKNOWN, own)
                         self.assertIs(_UNKNOWN, signed)
-                    for field, values in (("needs.plan.result", ("failure", "skipped", "cancelled")),
+                    # FU-05: the resolved publisher, not plan success, gates signing.
+                    if mode_name not in {"toolingOnly", "runtimeRecoveryOnly", "sdkRecoveryOnly"}:
+                        for plan_result in ("failure", "success"):
+                            self.assertIs(_UNKNOWN, _Evaluator(record["if"], {
+                                **ready, "needs.plan.result": plan_result}).evaluate(), plan_result)
+                    for field, values in (("needs.plan.outputs.publisher_sha", ("",)),
                                           ("needs.workflow-source-checks.result", ("failure", "skipped", "cancelled")),
                                           ("needs.workflow-source-checks.outputs.reused", ("true", ""))):
                         for value in values:
