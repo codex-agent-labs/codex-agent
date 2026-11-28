@@ -110,31 +110,58 @@ def require_oid(value, label):
     return value
 
 
+def _one_line(text) -> str:
+    text = " ".join("".join(ch if ch.isprintable() else " " for ch in str(text)).split())
+    return "_" + text if text.startswith("::") else text
+
+
+def _redact(text: str, environ) -> str:
+    text = re.sub(r"(https?://)[^/\s@?#()]+@", r"\1<redacted>@", text)
+    text = re.sub(r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})", "***",
+                  re.sub(r"(https?://[^\s?#()]+)\?[^\s()]*", r"\1?<redacted>", text))
+    for name, value in environ.items():
+        if not (re.search(r"TOKEN|SECRET|PASS(?!ED)|PRIVATE|CREDENTIAL|AUTH(?!ORI[SZ])|(?:^|_)PAT(?:_|$)|KEY",
+                          name, re.I) and isinstance(value, str) and value.strip()):
+            continue
+        bare = value.strip()
+        if bare.lower() in {"true", "false", "0", "1", "null", "none", "success", "failure", "skipped",
+                            "cancelled"} or (bare.isdigit() and len(bare) <= 3):
+            continue
+        for candidate in {value, bare, _one_line(value)} - {""}:
+            if len(candidate) >= 8:
+                text = text.replace(candidate, "***")
+            else:
+                text = re.sub(rf"(?<![A-Za-z0-9]){re.escape(candidate)}(?![A-Za-z0-9])", "***", text)
+    return text
+
+
 def _route(route, reason, severity, detail, environ=None, **facts) -> str:
     """Diagnostic only, never a decision: the exact line of run-ci-lane/route_reasons.emit.
 
-    Kept local (stdlib only) because this file runs isolated (-I) before discovery.
+    Kept local (stdlib only) because this file runs isolated (-I) before discovery. A failure
+    here never changes the decision around it (9.5.3 N4): the reason is then only lost.
     """
     environ = os.environ if environ is None else environ
-    parts = " ".join(f"{key}={'_'.join(str(value).split()) or '-'}" for key, value in sorted(facts.items()))
-    line = " ".join(f"[route:{route}:{reason}] {detail}".split()) + (f" ({parts})" if parts else "")
-    line = re.sub(r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})", "***",
-                  re.sub(r"(https?://[^\s?#()]+)\?[^\s()]*", r"\1?<redacted>", line))
-    for name, value in environ.items():
-        if re.search(r"TOKEN|SECRET|PASSWORD|PASSPHRASE|PRIVATE|CREDENTIAL|(?:^|_)KEY$", name, re.I) \
-                and isinstance(value, str) and len(value) >= 8:
-            line = line.replace(value, "***")
-    line = line if len(line) <= 400 else line[:397] + "..."
-    level = {"info": "notice", "cost": "warning", "required": "error"}[severity]
-    print(f"::{level}::" + line.replace("%", "%25"), file=sys.stderr, flush=True)
-    if environ.get("GITHUB_STEP_SUMMARY"):
-        summary = Path(environ["GITHUB_STEP_SUMMARY"])
-        marker = "<!-- codex-agent-route-reasons -->"
-        header = "" if summary.exists() and marker in summary.read_text(encoding="utf-8") else (
-            f"\n{marker}\n| route | severity | reason | detail |\n| --- | --- | --- | --- |\n")
-        with summary.open("a", encoding="utf-8") as output:
-            output.write(header + f"| `{route}` | {severity} | `{reason}` | {line.replace('|', chr(92) + '|')} |\n")
-    return line
+    try:
+        detail = _redact(str(detail), environ)
+        facts = {key: _redact(str(value), environ) for key, value in facts.items()}
+        parts = " ".join(f"{key}={'_'.join(_one_line(value).split()) or '-'}" for key, value in sorted(facts.items()))
+        line = _one_line(f"[route:{route}:{reason}] {detail}") + (f" ({parts})" if parts else "")
+        line = _redact(line, environ)
+        line = line if len(line) <= 400 else line[:397] + "..."
+        level = {"info": "notice", "cost": "warning", "required": "error"}[severity]
+        print(f"::{level}::" + _one_line(line).replace("%", "%25"), file=sys.stderr, flush=True)
+        if environ.get("GITHUB_STEP_SUMMARY"):
+            summary = Path(environ["GITHUB_STEP_SUMMARY"])
+            marker = "<!-- codex-agent-route-reasons -->"
+            header = "" if summary.exists() and marker in summary.read_text(encoding="utf-8") else (
+                f"\n{marker}\n| route | severity | reason | detail |\n| --- | --- | --- | --- |\n")
+            cell = lambda value: _one_line(value).replace("|", chr(92) + "|")
+            with summary.open("a", encoding="utf-8") as output:
+                output.write(header + f"| `{cell(route)}` | {cell(severity)} | `{cell(reason)}` | {cell(line)} |\n")
+        return line
+    except Exception:  # noqa: BLE001 - diagnostics must never fail the decision step.
+        return ""
 
 
 # --------------------------------------------------------------------------
@@ -717,7 +744,10 @@ def main(argv=None) -> int:
             value = {"reused": False, "fingerprint": "", "reason": f"discovery-unavailable:{type(error).__name__}"}
         if not value["reused"]:
             value["failure_count"] = len(value.get("failures", ()))
-            _report_reuse_miss(value)
+            try:
+                _report_reuse_miss(value)
+            except Exception:  # noqa: BLE001 - diagnostic only (9.5.3 N4); the miss stands.
+                pass
         _github_output(arguments.github_output, value)
         print(json.dumps(value, indent=2, sort_keys=True))
         return 0

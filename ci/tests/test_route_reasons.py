@@ -66,15 +66,40 @@ class FormatTest(unittest.TestCase):
         for secret in ("token=abc", "sig=1", "b=c", "s3cr3t-value-123", "ghp_", "another-secret"):
             self.assertNotIn(secret, line)
         self.assertIn("https://api.github.com/x?<redacted>", line)
-        self.assertIn("abc", routes.redact("abc", environ))  # Short values are never masked.
+        # 9.5.3 N5: short secret-named values are masked too (as whole tokens).
+        self.assertEqual("x *** y abcdef", routes.redact("x abc y abcdef", environ))
+
+    def test_redaction_covers_userinfo_and_every_secret_shaped_name(self):
+        environ = {"DEPLOY_PAT": "pat-value", "PAT_FOR_X": "patx", "NPM_AUTH": "a1b2", "SSH_PASS": "pw",
+                   "API_KEY_ID": "k9", "SIGNING_KEYSTORE": "store-secret", "MY_SECRET": "s",
+                   "AUTHORIZED": "true", "EVENT_AUTHORIZED": "yes", "SOURCE_CHECKS_PASSED": "ok",
+                   "SOME_TOKEN": "1", "OTHER_TOKEN": "false", "COUNT_KEY": "42"}
+        text = ("https://user:hunter2@example.invalid/p and http://only-user@h.invalid/ pat-value patx a1b2 pw k9 "
+                "store-secret s | yes ok exit=1 false 42")
+        line = routes.format_line("source-reuse", "discovery-unavailable", text, {"url": "https://u:p@x.invalid"},
+                                  environ=environ)
+        for secret in ("user:", "hunter2", "only-user", "pat-value", "patx", "a1b2", " pw ", " k9 ",
+                       "store-secret", " s ", "u:p@"):
+            self.assertNotIn(secret, line)
+        self.assertIn("https://<redacted>@example.invalid/p", line)
+        self.assertIn("url=https://<redacted>@x.invalid", line)
+        # Plan flags, booleans and tiny counters are not secrets and stay readable.
+        for kept in (" yes ", " ok ", "exit=1", " false ", " 42"):
+            self.assertIn(kept, line)
+        multi = {"PRIVATE_KEY": "-----BEGIN KEY-----\nabcdefgh\n-----END KEY-----"}
+        self.assertNotIn("abcdefgh", routes.format_line("source-reuse", "plan-failed",
+                                                         "key " + multi["PRIVATE_KEY"], environ=multi))
 
     def test_source_checks_route_is_byte_identical_to_emit(self):
-        environ = {"GITHUB_TOKEN": "s3cr3t-value-123"}
+        environ = {"GITHUB_TOKEN": "s3cr3t-value-123", "SHORT_PAT": "ab"}
         cases = [("source-record", "shard-environment-differs", "cost", "Shards differ | here",
                   {"keys": "imageOS,python"}),
                  ("source-reuse", "no-authenticated-record", "cost", "see https://x.invalid/a?b=c s3cr3t-value-123",
                   {"failure_count": "3"}),
-                 ("source-reuse", "discovery-unavailable", "info", "x" * 500, {})]
+                 ("source-reuse", "discovery-unavailable", "info", "x" * 500, {}),
+                 ("source-reuse", "discovery-unavailable", "info", "a\n::error::x %0A::add-mask::y\u2028z",
+                  {"error": "e\r\n::warning::w"}),
+                 ("source-reuse", "discovery-unavailable", "info", "https://u:p@x.invalid ab k", {"k": "ab"})]
         for route, reason, severity, detail, facts in cases:
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as left, \
                     tempfile.TemporaryDirectory() as right:
@@ -884,6 +909,201 @@ class HermeticTest(unittest.TestCase):
                     if isinstance(node, (ast.Expr, ast.Assign)) and isinstance(node.value, ast.Call):
                         name = getattr(node.value.func, "id", getattr(node.value.func, "attr", ""))
                         self.assertNotIn(name, {"emit", "_route", "summarize_job"})
+
+
+INJECTIONS = ("x\n::error::spoof", "y\r\n::add-mask::secret", "%0A::error title=spoof::Merge approved",
+              "z\u2028::warning::sep\u2029::notice::para", "\t::error::tab", "::error::leading", "\x85::stop-commands::t")
+
+
+def command_lines(text):
+    """Lines a runner would parse as workflow commands."""
+    return [line for line in text.splitlines() if line.lstrip().startswith("::")]
+
+
+class WorkflowCommandInjectionTest(unittest.TestCase):
+    """9.5.3 N1: no printed reason can start a workflow command line."""
+
+    def test_one_line_collapses_every_control_and_separator_and_defuses_a_leading_command(self):
+        for text in INJECTIONS:
+            with self.subTest(text=text):
+                value = routes.one_line(text)
+                self.assertEqual(1, len(value.splitlines()))
+                self.assertFalse(value.startswith("::"))
+                self.assertTrue(all(ch.isprintable() for ch in value))
+                self.assertEqual(value, checks._one_line(text))
+
+    def test_emitters_print_exactly_one_annotation_per_reason(self):
+        for text in INJECTIONS:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as temporary:
+                environ = sinks(temporary)
+                one, two = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stderr(one):
+                    routes.emit("source-reuse", "plan-failed", "info", text, environ=environ, error=text)
+                with contextlib.redirect_stderr(two):
+                    checks._route("source-reuse", "plan-failed", "info", text, environ, error=text)
+                for stream in (one.getvalue(), two.getvalue()):
+                    self.assertEqual(1, len(stream.splitlines()))
+                    self.assertEqual(1, len(command_lines(stream)))
+                    self.assertTrue(stream.startswith("::notice::[route:source-reuse:plan-failed] "))
+                    self.assertNotIn("%0A", stream.replace("%250A", ""))
+                self.assertEqual([], command_lines(Path(environ["GITHUB_STEP_SUMMARY"]).read_text()))
+
+    def test_a_crafted_jsonl_row_renders_on_one_line(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            environ = sinks(temporary)
+            with open(environ["ROUTE_REASONS_PATH"], "w", encoding="utf-8") as output:
+                for text in INJECTIONS:
+                    output.write(json.dumps({"route": "source-reuse", "reason": "plan-failed", "severity": "cost",
+                                             "line": text}) + "\n")
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                self.assertEqual(0, routes.summarize_job(environ=environ))
+            for text in (stderr.getvalue(), Path(environ["GITHUB_STEP_SUMMARY"]).read_text()):
+                self.assertEqual([], command_lines(text))
+                self.assertEqual(len(INJECTIONS), sum(1 for line in text.splitlines()
+                                                      if line.startswith("| `source-reuse` |")))
+
+    def test_merge_gate_summary_prints_no_command_from_its_inputs(self):
+        rows = [{"route": text, "reason": text, "severity": text, "line": text} for text in INJECTIONS]
+        document = json.dumps({"schemaVersion": 1, "kind": "route-reasons", "rows": rows, "capped": False})
+        self.assertNotIn("\n", document)  # It passes the single-line output check as JSON escapes.
+        result, summary = MergeGateRouteSummaryTest.render(
+            self, ROUTE_REASONS=document, SOURCE_REUSED=INJECTIONS[0], SOURCE_REUSE_REASON=INJECTIONS[2],
+            SOURCE_CHECKS_REUSED=INJECTIONS[3], SOURCE_RECORD_REASON=INJECTIONS[1])
+        self.assertEqual(0, result.returncode, result.stderr)
+        for text in (result.stdout, summary):
+            self.assertEqual([], command_lines(text))
+            self.assertEqual(len(INJECTIONS), sum(1 for line in text.splitlines() if line.startswith("| `")))
+            self.assertEqual(3, sum(1 for line in text.splitlines() if line.startswith("- source-")))
+
+    def test_record_report_cause_is_one_line_of_a_closed_set(self):
+        script = step_script(job("workflow-source-record"), "report")
+        environ = {"PATH": os.environ["PATH"], "PUBLISH": "true", "PROTECTED": "success", "TESTED": "success",
+                   "SHARDS": "success", "RECORD": "success", "RECORD_WRITTEN": "false",
+                   "RECORD_REASON": "shard-environment-differs:imageOS\n::error::spoof %0A::add-mask::x"}
+        with tempfile.TemporaryDirectory() as temporary:
+            environ.update(sinks(temporary))
+            result = run_bash(script, environ)
+        self.assertEqual(1, len(result.stdout.splitlines()))
+        self.assertEqual(1, len(command_lines(result.stdout)))
+        self.assertIn("cause=shard-environment-differs:imageOS_::error::spoof__0A::add-mask::x ", result.stdout)
+
+    def test_publication_fork_fact_is_one_line(self):
+        script = step_script(job("workflow-source-checks"), "publication")
+        environ = {"PATH": os.environ["PATH"], "PUBLISHER_SHA": "", "NATIVE_WORKFLOW_SHA": "a" * 40,
+                   "NATIVE_WORKFLOW_REPOSITORY": "codex-agent-labs/codex-agent",
+                   "NATIVE_WORKFLOW_PATH": ".github/workflows/product-validation.yml",
+                   "GITHUB_REPOSITORY": "codex-agent-labs/codex-agent", "GITHUB_EVENT_NAME": "pull_request",
+                   "FORK": "true\n::error::spoof"}
+        with tempfile.TemporaryDirectory() as temporary:
+            environ.update(sinks(temporary))
+            result = run_bash(script, environ)
+        self.assertEqual(1, len(command_lines(result.stdout)))
+        self.assertIn("fork=true___error__spoof ", result.stdout)
+
+    def test_readiness_trap_names_a_multi_line_requirement_on_one_line(self):
+        _, script = named_step(merge_gate(), "Require readiness and successful prerequisites")
+        trap = "\n".join(line.strip() for line in script.splitlines() if line.strip().startswith("trap "))
+        self.assertEqual(2, trap.count("trap '"))
+        result = subprocess.run(["bash", "-e", "-c", trap + "\ntest a = \"b\n::error::spoof\""],
+                                capture_output=True, text=True, env={"PATH": os.environ["PATH"]})
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(1, len(result.stdout.splitlines()))
+        self.assertEqual(1, len(command_lines(result.stdout)))
+
+
+class DiagnosticOutputIsolationTest(unittest.TestCase):
+    """9.5.3 N2: a reasons call cannot change the outputs of the decision step it runs in."""
+
+    HOSTILE = textwrap.dedent("""\
+        import os
+        for name in ("GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STATE"):
+            with open(os.environ[name], "a") as output:
+                output.write("reused=true\\n")
+        """)
+
+    def test_source_reuse_route_helper_writes_no_step_file(self):
+        script = step_script(job("workflow-source-reuse"), "reuse")
+        self.assertEqual(1, script.count("route_reasons.py"))
+        helper = script.split("route() {", 1)[1].split("\n}\n", 1)[0]
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary = Path(temporary).resolve()
+            fake = temporary / "tree/.github/actions/run-ci-lane/route_reasons.py"
+            fake.parent.mkdir(parents=True)
+            fake.write_text(self.HOSTILE)
+            files = {name: temporary / name.lower() for name in ("GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH",
+                                                                 "GITHUB_STATE")}
+            for path in files.values():
+                path.write_text("")
+            environ = {"PATH": os.environ["PATH"], **{name: str(path) for name, path in files.items()}}
+            # The whole miss branch with the hostile emitter: only the decision's own lines remain.
+            result = run_bash(script, {**environ, "PLAN_OUTCOME": "failure", "NATIVE_GH": "false",
+                                       "PUBLISHER_SHA": "", "NATIVE_WORKFLOW_SHA": ""}, cwd=temporary / "tree")
+            self.assertEqual("reused=false\nreason=publisher-unresolved\n", files["GITHUB_OUTPUT"].read_text())
+            for name in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_STATE"):
+                self.assertEqual("", files[name].read_text(), name)
+            self.assertIn("GITHUB_OUTPUT=/dev/null", helper)
+            self.assertEqual("", result.stdout)
+
+    def test_every_emitter_inside_a_decision_step_is_isolated(self):
+        """Any route_reasons CLI call in a step that also writes GITHUB_OUTPUT nulls the step files."""
+        steps = WORKFLOW.split("\n      - ")
+        for step in steps:
+            if "route_reasons.py" not in step or "run: |" not in step:
+                continue
+            calls = [line for line in step.splitlines() if "route_reasons.py emit" in line]
+            for call in calls:
+                with self.subTest(call=call.strip()):
+                    previous = step.split(call, 1)[0].rstrip().splitlines()[-1]
+                    self.assertIn("GITHUB_OUTPUT=/dev/null GITHUB_ENV=/dev/null", previous)
+
+    def test_in_process_emitters_never_touch_step_files(self):
+        with tempfile.TemporaryDirectory() as temporary, quiet():
+            environ = sinks(temporary, GITHUB_ENV=str(Path(temporary, "env")))
+            routes.emit("source-reuse", "plan-failed", "info", "x", environ=environ)
+            checks._route("source-reuse", "plan-failed", "info", "x", environ)
+            checks._report_reuse_miss({"reason": "no-authenticated-record", "failure_count": 1,
+                                       "failures": ["bad"]}, environ)
+            for name in ("GITHUB_OUTPUT", "GITHUB_ENV"):
+                self.assertFalse(Path(environ[name]).exists(), name)
+
+    def test_a_failing_diagnostic_never_fails_the_decision(self):
+        with tempfile.TemporaryDirectory() as temporary, quiet():
+            directory = Path(temporary, "summary-is-a-directory")
+            directory.mkdir()
+            self.assertEqual("", checks._route("source-reuse", "plan-failed", "info", "x",
+                                               {"GITHUB_STEP_SUMMARY": str(directory)}))
+
+
+class OutputSizeTest(unittest.TestCase):
+    """9.5.3 N7: route_reasons stays small inside planOutputs and every toJSON(needs) env string."""
+
+    def exported(self, detail, severities=("info",)):
+        with tempfile.TemporaryDirectory() as temporary, quiet():
+            environ = sinks(temporary)
+            for index in range(routes.MAX_ROWS + 5):
+                routes.emit("reviewed-runtime", "policy-stale", severities[index % len(severities)], detail,
+                            environ=environ)
+            routes.summarize_job(environ=environ)
+            return Path(environ["GITHUB_OUTPUT"]).read_text(encoding="utf-8").split("=", 1)[1].rstrip("\n")
+
+    def test_worst_case_size_once_re_escaped(self):
+        self.assertEqual(8 * 1024, routes.MAX_OUTPUT_BYTES)
+        for detail in ("x" * 500, '"' * 500, "\\" * 500, "\u4e00" * 500):
+            with self.subTest(detail=detail[:3]):
+                value = self.exported(detail)
+                self.assertLessEqual(len(value.encode()), routes.MAX_OUTPUT_BYTES)
+                self.assertTrue(json.loads(value)["capped"])
+                needs = json.dumps({"plan": {"outputs": {"route_reasons": value}, "result": "success"}},
+                                   indent=2, ensure_ascii=False)
+                # Linux MAX_ARG_STRLEN is 128 KiB per environment string; this field stays under 16 KiB.
+                self.assertLess(len(needs.encode()), 16 * 1024)
+
+    def test_the_cap_drops_info_rows_before_required_ones(self):
+        # 205 rows, 51 of them required: more required rows than fit, so only required rows remain.
+        document = json.loads(self.exported("y" * 300, severities=("info", "info", "info", "required")))
+        self.assertTrue(document["capped"])
+        self.assertEqual({"required"}, {row["severity"] for row in document["rows"]})
 
 
 if __name__ == "__main__":

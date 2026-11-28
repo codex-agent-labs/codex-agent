@@ -302,7 +302,11 @@ jobs:
           PLAN_OUTCOME: ${{ needs.plan.result }}
         run: |
           set -euo pipefail
-          route() { python3 -B .github/actions/run-ci-lane/route_reasons.py emit --route source-reuse "$@" || true; }
+          # Diagnostic only: the emitter cannot write this decision step's outputs, env or path (9.5.3 N2).
+          route() {
+            GITHUB_OUTPUT=/dev/null GITHUB_ENV=/dev/null GITHUB_PATH=/dev/null GITHUB_STATE=/dev/null \
+              python3 -B .github/actions/run-ci-lane/route_reasons.py emit --route source-reuse "$@" || true
+          }
           if [ "$PLAN_OUTCOME" != success ]; then
             route --reason plan-failed --severity info \
               --detail 'The plan did not succeed; discovery still runs on the resolved publisher' "plan_result=$PLAN_OUTCOME"
@@ -447,7 +451,8 @@ jobs:
             if [ "$NATIVE_WORKFLOW_SHA" = "$PUBLISHER_SHA" ]; then native=true; fi
             if [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]]; then reason=not-publishable level=notice; else reason=publisher-unresolved level=warning; fi
             echo "publish_reason=$reason" >> "$GITHUB_OUTPUT"
-            echo "::$level::[route:source-record:$reason] This fresh pass is not published as a reusable record (event=${GITHUB_EVENT_NAME:--} fork=${FORK:--} native_publisher=$native)"
+            fork=$(printf '%s' "${FORK:--}" | tr -c 'a-z-' '_')
+            echo "::$level::[route:source-record:$reason] This fresh pass is not published as a reusable record (event=${GITHUB_EVENT_NAME:--} fork=$fork native_publisher=$native)"
           fi
       - id: accept
         if: steps.mode.outputs.reused == 'false'
@@ -511,7 +516,8 @@ jobs:
             if [ "$NATIVE_WORKFLOW_SHA" = "$PUBLISHER_SHA" ]; then native=true; fi
             if [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]]; then reason=not-publishable level=notice; else reason=publisher-unresolved level=warning; fi
             echo "publish_reason=$reason" >> "$GITHUB_OUTPUT"
-            echo "::$level::[route:source-record:$reason] This fresh pass is not published as a reusable record (event=${GITHUB_EVENT_NAME:--} fork=${FORK:--} native_publisher=$native)"
+            fork=$(printf '%s' "${FORK:--}" | tr -c 'a-z-' '_')
+            echo "::$level::[route:source-record:$reason] This fresh pass is not published as a reusable record (event=${GITHUB_EVENT_NAME:--} fork=$fork native_publisher=$native)"
           fi
       # Publication only enables later reuse; it never decides any result.
       - id: protected
@@ -611,7 +617,9 @@ jobs:
           else published=true reason=published level=notice
           fi
           facts="record_published=$published"
-          if [ -n "$RECORD_REASON" ]; then facts="cause=$RECORD_REASON $facts"; fi
+          # One line of a closed character set: no output can inject a workflow command (9.5.3 N1).
+          cause=$(printf '%s' "${RECORD_REASON-}" | tr -c 'A-Za-z0-9:_,.=-' '_')
+          if [ -n "$cause" ]; then facts="cause=$cause $facts"; fi
           line="[route:source-record:$reason] Source-check record publication finished ($facts)"
           echo "::$level::$line"
           {
@@ -7829,7 +7837,7 @@ jobs:
         run: |
           # Diagnostic only: name the unmet requirement when this step exits non-zero.
           trap 'case "$BASH_COMMAND" in "${route_now-}"|rc=*|trap\ *|route_*) ;; *) route_last=${route_now-}; route_now=$BASH_COMMAND ;; esac' DEBUG
-          trap 'rc=$?; trap - DEBUG; route_c=${route_now-}; case "$route_c" in exit*) route_c=${route_last-} ;; esac; [ "$rc" = 0 ] || echo "::error::[route:merge-gate:requirement-unmet] Merge requirement failed: $route_c (exit=$rc)"' EXIT
+          trap 'rc=$?; trap - DEBUG; route_c=${route_now-}; case "$route_c" in exit*) route_c=${route_last-} ;; esac; route_c=${route_c//[[:cntrl:]]/ }; [ "$rc" = 0 ] || echo "::error::[route:merge-gate:requirement-unmet] Merge requirement failed: $route_c (exit=$rc)"' EXIT
           if [ "$RECOVERY_ONLY" = true ]; then
             echo 'Runtime recovery does not satisfy full-current-head acceptance.' >&2
             exit 1
@@ -7971,6 +7979,10 @@ jobs:
         run: |
           python3 - <<'PY' || true
           import json, os
+          def safe(value):
+              # One line, no control or separator character, no leading '::' (9.5.3 N1).
+              text = ' '.join(''.join(ch if ch.isprintable() else ' ' for ch in str(value)).split())
+              return '_' + text if text.startswith('::') else text
           rows, lines = [], []
           try:
               document = json.loads(os.environ.get('ROUTE_REASONS') or 'null')
@@ -7981,10 +7993,10 @@ jobs:
           except (KeyError, TypeError, ValueError):
               print('::notice::[route:merge-gate:route-summary-unavailable] The plan route summary is unavailable')
           for name, key in (('reused', 'SOURCE_REUSED'), ('reason', 'SOURCE_REUSE_REASON')):
-              lines.append(f"source-reuse {name}={os.environ.get(key) or '-'}")
-          lines.append(f"source-record checks_reused={os.environ.get('SOURCE_CHECKS_REUSED') or '-'} "
-                       f"record_reason={os.environ.get('SOURCE_RECORD_REASON') or '-'}")
-          cell = lambda value: str(value).replace('|', '\\|')
+              lines.append(f"source-reuse {name}={safe(os.environ.get(key) or '-')}")
+          lines.append(f"source-record checks_reused={safe(os.environ.get('SOURCE_CHECKS_REUSED') or '-')} "
+                       f"record_reason={safe(os.environ.get('SOURCE_RECORD_REASON') or '-')}")
+          cell = lambda value: safe(value).replace('|', '\\|')
           table = ['', '### Merge route summary', '', *[f'- {line}' for line in lines], '',
                    f'{len(rows)} plan route reason(s)' + (' (capped)' if rows and document.get('capped') else ''), '']
           if rows:

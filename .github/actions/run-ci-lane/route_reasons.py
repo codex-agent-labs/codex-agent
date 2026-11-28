@@ -47,7 +47,7 @@ JSONL_NAME = "codex-agent-route-reasons.jsonl"
 # summarize exits with this code only for a required reason, so a crash of the
 # diagnostic itself (exit 1) never fails the job.
 REQUIRED_EXIT = 3
-MAX_OUTPUT_BYTES = 24 * 1024
+MAX_OUTPUT_BYTES = 8 * 1024  # 9.5.3 N7: worst case ~14 KiB once re-escaped in toJSON(needs)
 
 REASONS = {
     "source-reuse": frozenset({
@@ -85,20 +85,38 @@ DEAD_LEGACY_PREFIX = "desktop-"
 
 _FACT_KEY = re.compile(r"[a-z][a-z0-9_-]{0,39}")
 _QUERY_URL = re.compile(r"(https?://[^\s?#()]+)\?[^\s()]*")
+_USERINFO = re.compile(r"(https?://)[^/\s@?#()]+@")
 _TOKEN = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})")
-_SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSWORD|PASSPHRASE|PRIVATE|CREDENTIAL|(?:^|_)KEY$", re.I)
+# Secret-shaped variable names (9.5.3 N5). AUTHORIZED / PASSED are plan flags, not secrets.
+_SECRET_NAME = re.compile(r"TOKEN|SECRET|PASS(?!ED)|PRIVATE|CREDENTIAL|AUTH(?!ORI[SZ])|(?:^|_)PAT(?:_|$)|KEY", re.I)
+# Literal flag values that carry no secret; every other non-empty value is masked.
+_NOT_SECRET = frozenset({"true", "false", "0", "1", "null", "none", "success", "failure", "skipped", "cancelled"})
+_SHORT_SECRET = 8  # Shorter values are masked only as whole tokens, so one letter never shreds a line.
 
 
 def _environ(environ):
     return os.environ if environ is None else environ
 
 
+def one_line(text) -> str:
+    """Collapse every whitespace and control character (\\r, \\n, U+2028, ...) and defuse a leading ``::``."""
+    text = " ".join("".join(ch if ch.isprintable() else " " for ch in str(text)).split())
+    return "_" + text if text.startswith("::") else text
+
+
 def redact(text: str, environ=None) -> str:
-    """Mask URL query strings, token-shaped values and secret-named environment values."""
-    text = _TOKEN.sub("***", _QUERY_URL.sub(r"\1?<redacted>", text))
+    """Mask URL userinfo and queries, token-shaped values and secret-named environment values."""
+    text = _TOKEN.sub("***", _QUERY_URL.sub(r"\1?<redacted>", _USERINFO.sub(r"\1<redacted>@", text)))
     for name, value in _environ(environ).items():
-        if _SECRET_NAME.search(name) and isinstance(value, str) and len(value) >= 8:
-            text = text.replace(value, "***")
+        if not (_SECRET_NAME.search(name) and isinstance(value, str) and value.strip()):
+            continue
+        if value.strip().lower() in _NOT_SECRET or (value.strip().isdigit() and len(value.strip()) <= 3):
+            continue
+        for candidate in {value, value.strip(), one_line(value)} - {""}:
+            if len(candidate) >= _SHORT_SECRET:
+                text = text.replace(candidate, "***")
+            else:
+                text = re.sub(rf"(?<![A-Za-z0-9]){re.escape(candidate)}(?![A-Za-z0-9])", "***", text)
     return text
 
 
@@ -107,7 +125,7 @@ def _fact(value) -> str:
         return str(value).lower()
     if isinstance(value, (list, tuple)):
         return ",".join(_fact(item) for item in value) or "-"
-    text = "_".join(str(value).split())
+    text = "_".join(one_line(value).split())
     return text or "-"
 
 
@@ -119,8 +137,12 @@ def format_line(route: str, reason: str, detail: str, facts=None, *, environ=Non
     facts = facts or {}
     if any(type(key) is not str or _FACT_KEY.fullmatch(key) is None for key in facts):
         raise ValueError("Route reason fact keys must be short lowercase identifiers")
+    # Redact the raw values first (a multi-line secret), then the single line.
+    detail = redact(str(detail), environ)
+    facts = {key: value if isinstance(value, (bool, list, tuple)) else redact(str(value), environ)
+             for key, value in facts.items()}
     parts = " ".join(f"{key}={_fact(facts[key])}" for key in sorted(facts))
-    line = " ".join(f"[route:{route}:{reason}] {detail}".split()) + (f" ({parts})" if parts else "")
+    line = one_line(f"[route:{route}:{reason}] {detail}") + (f" ({parts})" if parts else "")
     line = redact(line, environ)
     return line if len(line) <= MAX_LINE else line[:MAX_LINE - 3] + "..."
 
@@ -137,8 +159,8 @@ def _canonical(value) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-def _cell(text: str) -> str:
-    return text.replace("|", "\\|")
+def _cell(text) -> str:
+    return one_line(text).replace("|", "\\|")
 
 
 def _summary_row(environ, route, severity, reason, line) -> None:
@@ -150,11 +172,11 @@ def _summary_row(environ, route, severity, reason, line) -> None:
     with summary.open("a", encoding="utf-8") as output:
         if SUMMARY_MARKER not in existing:
             output.write(f"\n{SUMMARY_MARKER}\n{SUMMARY_HEADER}")
-        output.write(f"| `{route}` | {severity} | `{_cell(reason)}` | {_cell(line)} |\n")
+        output.write(f"| `{_cell(route)}` | {_cell(severity)} | `{_cell(reason)}` | {_cell(line)} |\n")
 
 
 def _annotation(severity, line) -> str:
-    return f"::{SEVERITIES[severity]}::" + line.replace("%", "%25")
+    return f"::{SEVERITIES[severity]}::" + one_line(line).replace("%", "%25")
 
 
 def emit(route: str, reason: str, severity: str, detail: str, *, environ=None, **facts) -> str:
@@ -212,7 +234,7 @@ def render_table(document: dict, title: str) -> str:
             + "\n\n")
     if rows:
         text += SUMMARY_HEADER + "".join(
-            f"| `{row['route']}` | {row['severity']} | `{_cell(row['reason'])}` | {_cell(row['line'])} |\n"
+            f"| `{_cell(row['route'])}` | {_cell(row['severity'])} | `{_cell(row['reason'])}` | {_cell(row['line'])} |\n"
             for row in rows)
     return text
 
@@ -232,9 +254,15 @@ def summarize_job(*, environ=None, title="Route summary", fail_on_required=False
     document = summarize(_jsonl_path(environ))
     exported = dict(document, rows=list(document["rows"]))
     # The plan's outputs travel whole into reusable workflows (planOutputs) and
-    # environment strings: keep this diagnostic output small.
+    # environment strings: keep this diagnostic output small. The cap drops the
+    # latest info rows first, then cost, then required, and keeps emission order.
     while exported["rows"] and len(_canonical(exported).encode()) > MAX_OUTPUT_BYTES:
-        exported["rows"].pop()
+        for severity in ("info", "cost", "required"):
+            index = next((i for i in reversed(range(len(exported["rows"])))
+                          if exported["rows"][i]["severity"] == severity), None)
+            if index is not None:
+                del exported["rows"][index]
+                break
         exported["capped"] = True
     _write_output(environ.get("GITHUB_OUTPUT"), "route_reasons", _canonical(exported))
     table = render_table(document, title)
