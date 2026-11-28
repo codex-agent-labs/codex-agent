@@ -270,7 +270,7 @@ jobs:
       (fromJSON(inputs.planOutputs).contract_next_phase != 'binary' || needs.contract-binary.result == 'success')
     needs: [contract-binary, product-tooling]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 125  # +65 min: survives one GitHub primary-quota reset wait (9.5.0 rate-limit A)
     outputs:
       contract_complete: ${{ steps.select_final_state.outputs.contract_complete }}
       state_artifact: codex-agent-contract-phase-state-${{ fromJSON(inputs.planOutputs).validation_tree }}

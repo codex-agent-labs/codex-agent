@@ -42,7 +42,7 @@ jobs:
   firebase-arm64-runtime:
     environment: ${{ github.event_name == 'workflow_dispatch' && 'product-attestation' || 'merge-validation' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 125  # +65 min: survives one GitHub primary-quota reset wait (9.5.0 rate-limit A)
     outputs:
       trusted_source_commit: ${{ steps.trusted-source.outputs.commit }}
       trusted_source_tree: ${{ steps.trusted-source.outputs.tree }}
@@ -315,7 +315,7 @@ jobs:
   attach-evidence:
     needs: firebase-arm64-runtime
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 85  # +65 min: survives one GitHub primary-quota reset wait (9.5.0 rate-limit A)
     permissions:
       actions: read
       contents: read
