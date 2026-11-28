@@ -695,6 +695,108 @@ class PlanWorkflowRouteTest(unittest.TestCase):
         self.assertEqual(value(consumers, "CONSUMER_MODE"), value(explain, "CONSUMER_MODE"))
 
 
+def merge_gate():
+    return WORKFLOW.split("\n  merge-gate:\n", 1)[1]
+
+
+def named_step(text, name):
+    step = text.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0]
+    return step, textwrap.dedent(step.split("        run: |\n", 1)[1])
+
+
+class MergeGateRouteSummaryTest(unittest.TestCase):
+    def test_route_summary_always_runs_right_after_readiness(self):
+        gate = merge_gate()
+        names = [line.strip() for line in gate.split("    steps:\n", 1)[1].splitlines()
+                 if line.startswith("      - ")]
+        # Readiness stays first (its tests run it as step one); the summary runs even when it fails.
+        self.assertEqual(["- name: Require readiness and successful prerequisites", "- name: Print route summary"],
+                         names[:2])
+        step, _ = named_step(gate, "Print route summary")
+        self.assertIn("        if: always()\n        continue-on-error: true\n", step)
+        self.assertIn("python3 - <<'PY' || true", step)
+        self.assertNotIn("toJSON(needs)", step)
+
+    def render(self, **environ):
+        _, script = named_step(merge_gate(), "Print route summary")
+        with tempfile.TemporaryDirectory() as temporary:
+            summary = Path(temporary, "summary.md")
+            result = subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True,
+                                    env={"PATH": os.environ["PATH"], "GITHUB_STEP_SUMMARY": str(summary), **environ})
+            return result, summary.read_text() if summary.exists() else ""
+
+    def test_summary_renders_plan_rows_and_source_reasons(self):
+        with tempfile.TemporaryDirectory() as temporary, quiet():
+            environ = sinks(temporary)
+            routes.emit("reviewed-runtime", "policy-stale", "cost", "stale | here", environ=environ,
+                        paths=["gradle/build-logic"])
+            routes.summarize_job(environ=environ)
+            document = Path(environ["GITHUB_OUTPUT"]).read_text().split("=", 1)[1].strip()
+        result, summary = self.render(ROUTE_REASONS=document, SOURCE_REUSED="false",
+                                      SOURCE_REUSE_REASON="publisher-unresolved", SOURCE_CHECKS_REUSED="false",
+                                      SOURCE_RECORD_REASON="shard-environment-differs:imageOS")
+        self.assertEqual(0, result.returncode, result.stderr)
+        for text in ("- source-reuse reused=false", "- source-reuse reason=publisher-unresolved",
+                     "record_reason=shard-environment-differs:imageOS", "1 plan route reason(s)",
+                     "| `reviewed-runtime` | cost | `policy-stale` | [route:reviewed-runtime:policy-stale] stale \\| here"
+                     " (paths=gradle/build-logic) |"):
+            self.assertIn(text, summary)
+
+    def test_summary_never_fails_on_missing_or_malformed_input(self):
+        for value in ("", "{", '{"kind":"other"}', '{"schemaVersion":1,"kind":"route-reasons"}', "[]"):
+            with self.subTest(value=value):
+                result, summary = self.render(ROUTE_REASONS=value)
+                self.assertEqual(0, result.returncode)
+                self.assertIn("[route:merge-gate:route-summary-unavailable]", result.stdout)
+                self.assertIn("0 plan route reason(s)", summary)
+
+    def test_an_unmet_readiness_requirement_is_named(self):
+        _, script = named_step(merge_gate(), "Require readiness and successful prerequisites")
+        ready = {"PATH": os.environ["PATH"], "RECOVERY_ONLY": "false", "EVENT_AUTHORIZED": "true",
+                 "REMOTE_BUILD_AUTHORIZED": "true", "MERGE_READY": "true", "RESULTS": "success skipped"}
+        cases = ((({"SOURCE_CHECKS_RESULT": "failure"}), 'test "$SOURCE_CHECKS_RESULT" = success'),
+                 (({"SOURCE_CHECKS_RESULT": "success", "SOURCE_CHECKS_PASSED": ""}),
+                  'test "$SOURCE_CHECKS_PASSED" = true'),
+                 (({"RESULTS": "success failure"}), "grep -Eq 'failure|cancelled' <<< \"$RESULTS\""))
+        for change, requirement in cases:
+            with self.subTest(requirement=requirement):
+                result = subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True,
+                                        env={**ready, **change})
+                self.assertEqual(1, result.returncode)
+                line = routes.format_line("merge-gate", "requirement-unmet",
+                                          f"Merge requirement failed: {requirement}", {"exit": 1}, environ={})
+                self.assertEqual(f"::error::{line}\n", result.stdout)
+
+    def test_reasons_are_read_only_by_diagnostic_steps(self):
+        """T6: no workflow expression outside the summary printers reads a route reason."""
+        allowed = {
+            "steps.route-summary.outputs.route_reasons": 1,  # plan output declaration
+            "needs.plan.outputs.route_reasons": 1,  # merge-gate Print route summary
+            "steps.reuse.outputs.reason": 1,  # workflow-source-reuse output declaration
+            "needs.workflow-source-reuse.outputs.reason": 1,
+            "steps.publication.outputs.publish_reason": 2,  # checks output + record report step
+            "steps.accept.outputs.record_reason": 1,
+            "steps.record.outputs.record_reason": 1,  # record report step
+            "needs.workflow-source-checks.outputs.record_reason": 1,
+        }
+        import re
+        found = {}
+        for match in re.finditer(r"[\w.-]+\.outputs\.(?:route_reasons|reason|publish_reason|record_reason)\b",
+                                 WORKFLOW):
+            found[match.group(0)] = found.get(match.group(0), 0) + 1
+        self.assertEqual(allowed, found)
+        summary, _ = named_step(merge_gate(), "Print route summary")
+        report = job("workflow-source-record").split("      - id: report\n", 1)[1]
+        for name in ("needs.plan.outputs.route_reasons", "needs.workflow-source-reuse.outputs.reason",
+                     "needs.workflow-source-checks.outputs.record_reason"):
+            self.assertIn(name, summary)
+        for name in ("steps.publication.outputs.publish_reason", "steps.record.outputs.record_reason"):
+            self.assertIn(name, report)
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            if path.name != "product-validation.yml":
+                self.assertNotIn("route_reasons", path.read_text(), path.name)
+
+
 class HermeticTest(unittest.TestCase):
     def test_pinned_sinks_keep_a_hosted_summary_untouched(self):
         with tempfile.TemporaryDirectory() as temporary:

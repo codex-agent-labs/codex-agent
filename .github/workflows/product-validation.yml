@@ -7824,6 +7824,9 @@ jobs:
           SDK_PARITY_ARTIFACT_DIGEST: ${{ needs.sdk-parity.outputs.artifact_digest }}
           SDK_PARITY_ARTIFACT_RUN_ID: ${{ needs.sdk-parity.outputs.artifact_run_id }}
         run: |
+          # Diagnostic only: name the unmet requirement when this step exits non-zero.
+          trap 'case "$BASH_COMMAND" in "${route_now-}"|rc=*|trap\ *|route_*) ;; *) route_last=${route_now-}; route_now=$BASH_COMMAND ;; esac' DEBUG
+          trap 'rc=$?; trap - DEBUG; route_c=${route_now-}; case "$route_c" in exit*) route_c=${route_last-} ;; esac; [ "$rc" = 0 ] || echo "::error::[route:merge-gate:requirement-unmet] Merge requirement failed: $route_c (exit=$rc)"' EXIT
           if [ "$RECOVERY_ONLY" = true ]; then
             echo 'Runtime recovery does not satisfy full-current-head acceptance.' >&2
             exit 1
@@ -7951,6 +7954,45 @@ jobs:
             [[ "$PRODUCT_RESUME_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || exit 1
             [[ "$PRODUCT_RESUME_ARTIFACT_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
           fi
+      - name: Print route summary
+        # Diagnostic only: prints the plan's route reasons and the source-check
+        # reuse/record reasons. It reads no decision input and never fails.
+        if: always()
+        continue-on-error: true
+        env:
+          ROUTE_REASONS: ${{ needs.plan.outputs.route_reasons }}
+          SOURCE_REUSED: ${{ needs.workflow-source-reuse.outputs.reused }}
+          SOURCE_REUSE_REASON: ${{ needs.workflow-source-reuse.outputs.reason }}
+          SOURCE_CHECKS_REUSED: ${{ needs.workflow-source-checks.outputs.reused }}
+          SOURCE_RECORD_REASON: ${{ needs.workflow-source-checks.outputs.record_reason }}
+        run: |
+          python3 - <<'PY' || true
+          import json, os
+          rows, lines = [], []
+          try:
+              document = json.loads(os.environ.get('ROUTE_REASONS') or 'null')
+              if (type(document) is not dict or document.get('schemaVersion') != 1
+                      or document.get('kind') != 'route-reasons'):
+                  raise ValueError(document)
+              rows = [row for row in document['rows'] if type(row) is dict]
+          except (KeyError, TypeError, ValueError):
+              print('::notice::[route:merge-gate:route-summary-unavailable] The plan route summary is unavailable')
+          for name, key in (('reused', 'SOURCE_REUSED'), ('reason', 'SOURCE_REUSE_REASON')):
+              lines.append(f"source-reuse {name}={os.environ.get(key) or '-'}")
+          lines.append(f"source-record checks_reused={os.environ.get('SOURCE_CHECKS_REUSED') or '-'} "
+                       f"record_reason={os.environ.get('SOURCE_RECORD_REASON') or '-'}")
+          cell = lambda value: str(value).replace('|', '\\|')
+          table = ['', '### Merge route summary', '', *[f'- {line}' for line in lines], '',
+                   f'{len(rows)} plan route reason(s)' + (' (capped)' if rows and document.get('capped') else ''), '']
+          if rows:
+              table += ['| route | severity | reason | detail |', '| --- | --- | --- | --- |']
+              table += [f"| `{cell(row.get('route'))}` | {cell(row.get('severity'))} | `{cell(row.get('reason'))}` | "
+                        f"{cell(row.get('line'))} |" for row in rows]
+          print('\n'.join(table))
+          if os.environ.get('GITHUB_STEP_SUMMARY'):
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as output:
+                  output.write('\n'.join(table) + '\n')
+          PY
       - name: Require a consistent merge-group retained reuse decision
         env:
           REUSED: ${{ needs.plan.outputs.validation_reused }}
