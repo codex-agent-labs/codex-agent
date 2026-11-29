@@ -87,7 +87,9 @@ jobs:
           force-build: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' }}
           contract-tooling-only: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' && fromJSON(inputs.planOutputs).contract_next_phase != 'binary' }}
           tooling-purpose: ${{ inputs.toolingPurpose }}
-          reuse-disabled: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' }}
+          # S33 (46314669358): a binary election must emit this run's phase shard, which a production reuse from
+          # another run (e.g. the tooling refresh on the same tree) skips. Build it here.
+          reuse-disabled: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' || fromJSON(inputs.planOutputs).contract_next_phase == 'binary' }}
           plan-artifact: ${{ fromJSON(inputs.planOutputs).plan_artifact }}
           validation-commit: ${{ fromJSON(inputs.planOutputs).validation_commit }}
           validation-tree: ${{ fromJSON(inputs.planOutputs).validation_tree }}

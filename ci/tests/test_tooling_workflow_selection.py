@@ -166,7 +166,8 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
         contract = child.split("\n  contract-binary:\n", 1)[1].split("\n  tooling-attestation:\n", 1)[0]
         self.assertIn("name: product-contracts", contract)
         self.assertIn("force-build: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' }}", contract)
-        self.assertIn("reuse-disabled: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' }}", contract)
+        self.assertIn("reuse-disabled: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' || "
+                      "fromJSON(inputs.planOutputs).contract_next_phase == 'binary' }}", contract)
         self.assertIn("needs: [contract-binary]", child)
         self.assertIn("uses: ./.github/workflows/contract-validation.yml", self.source)
 
