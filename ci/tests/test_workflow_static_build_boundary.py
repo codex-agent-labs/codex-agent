@@ -69,7 +69,7 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
     def test_workflow_build_logic_runs_only_the_guarded_standalone_build_logic_tests(self):
         normalized = " ".join(self.job.split())
         self.assertEqual(1, self.job.count("./gradlew"))
-        self.assertIn("run: ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g", self.job)
+        self.assertIn("if ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g", self.job)
         helper = ".github/actions/run-ci-lane/build-logic-tests.py"
         command = (f'python3 -B {helper} --repository-root "$GITHUB_WORKSPACE" '
                    '--tooling-policy "$TEST_TOOLING_POLICY" --policy-revision "$TEST_POLICY_REVISION"')
@@ -99,13 +99,13 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
         self.assertIn("needs: [plan, contract-validation]", self.job)
         steps = guarded.split("      - ")[1:]
         for marker in ("uses: ./.github/actions/setup-kmp", "id: test-tooling",
-                       "run: ./gradlew help", "id: build-logic"):
+                       "if ./gradlew help", "id: build-logic"):
             step, = [step for step in steps if marker in step]
             for guard in ("!inputs.runtimeRecoveryOnly", "!inputs.sdkRecoveryOnly", event, remote):
                 self.assertIn(guard, step.split("\n        run:", 1)[0])
         self.assertNotIn("restore-reuse-qualification@", self.job)
-        self.assertLess(guarded.index("id: test-tooling"), guarded.index("run: ./gradlew help"))
-        self.assertLess(guarded.index("run: ./gradlew help"), guarded.index("id: build-logic"))
+        self.assertLess(guarded.index("id: test-tooling"), guarded.index("if ./gradlew help"))
+        self.assertLess(guarded.index("if ./gradlew help"), guarded.index("id: build-logic"))
         capture, = [step for step in steps if "id: test-tooling" in step]
         for field, output in (("artifact-id", "tooling_artifact_id"),
                               ("artifact-sha256", "tooling_artifact_sha256"),
@@ -121,6 +121,16 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
         self.assertIn("path: gradle/build-logic/build/test-results/test/TEST-*.xml", self.job)
         self.assertIn("if-no-files-found: error", self.job)
         self.assertIn("overwrite: false", self.job)
+
+    def test_plugin_provisioning_retries_the_same_command_at_most_three_times(self):
+        step = self.job.split("      - name: Provision declared plugins for offline build-logic fixtures\n", 1)[1]
+        step = step.split("\n      - name: ", 1)[0]
+        command = "./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g --no-configuration-cache --stacktrace"
+        self.assertEqual(1, step.count(command))
+        self.assertIn("for attempt in 1 2 3; do", step)
+        self.assertIn(f"if {command}; then exit 0; fi", step)
+        self.assertTrue(step.rstrip().endswith("exit 1"))
+        self.assertNotIn("continue-on-error", step)
 
     def test_android_firebase_and_apple_are_guarded_before_job_creation(self):
         for name, selector in (("android", "lane_android"),
