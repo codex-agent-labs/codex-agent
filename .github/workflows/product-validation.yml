@@ -3775,10 +3775,6 @@ jobs:
       resumeOutputs: ${{ toJSON(needs.product-resume.outputs) }}
       trustedWorkflowSha: ${{ needs.plan.outputs.publisher_sha }}
       retainedNativeSource: true
-      linuxArm64: false
-      linuxArm64Build: false
-      linuxArm64Test: false
-      linuxArm64Metadata: false
     secrets:
       authority_read_token: ${{ secrets.REUSE_AUTHORITY_READ_TOKEN }}
 

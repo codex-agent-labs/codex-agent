@@ -32,12 +32,19 @@ class RuntimeSourceSuiteEquivalenceTest(unittest.TestCase):
     plugin = PLUGIN.read_text(encoding="utf-8")
     module = MODULE.read_text(encoding="utf-8")
 
-    def test_the_retired_lanes_ran_exactly_these_runtime_source_suites(self):
+    # The suites the retired lanes ran, as ci/run-lane.sh had them at e2f3bb2a (the last commit with
+    # the lanes). jsNodeTest never ran there (D36). The tests below pin a phase producer for each.
+    RETIRED_SUITE_INVOCATIONS = (
+        "runtime_gradle jvm :codex-agent-runtime-desktop:jvmTest",
+        "runtime_gradle node-wasm :codex-agent-runtime-desktop:wasmJsNodeTest",
+        "./gradlew :build-logic:test --tests '*RuntimeEvidence*'",
+    )
+
+    def test_the_retired_lane_suites_left_the_lane_driver(self):
         lanes = LANES.read_text(encoding="utf-8")
-        self.assertIn("runtime_gradle jvm :codex-agent-runtime-desktop:jvmTest", lanes)
-        self.assertIn("runtime_gradle node-wasm :codex-agent-runtime-desktop:wasmJsNodeTest", lanes)
-        self.assertIn("./gradlew :build-logic:test --tests '*RuntimeEvidence*'", lanes)
-        self.assertNotIn("jsNodeTest", lanes)  # D36: never ran before 9.5.1
+        for invocation in self.RETIRED_SUITE_INVOCATIONS:
+            self.assertNotIn(invocation, lanes)
+        self.assertNotIn("jvmTest", lanes.split("  contracts)", 1)[1].split("  android)", 1)[1])
 
     def test_jvm_binary_staging_requires_the_exact_jvm_suite(self):
         verify = _block(self.plugin, 'tasks.register<VerifyRuntimeSourceTestsTask>("verifyJvmRuntimeSourceTests")')

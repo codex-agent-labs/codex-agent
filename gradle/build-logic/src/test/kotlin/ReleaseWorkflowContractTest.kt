@@ -189,12 +189,12 @@ class ReleaseWorkflowContractTest {
     @Test
     fun `ordinary product and Android lanes gate on explicit lint and plan results`() {
         val ci = workflows.getValue("product-validation.yml")
+        assertFalse("\n  product:\n" in ci)  // 9.5.1 retired the product job with its lanes
         // Implicit success() also covers skipped transitive ancestors such as
         // recovery-controls and dispatch-authorization, which skip in ordinary mode.
         val explicit = "!inputs.fullReuseAcceptanceOnly && (!inputs.runtimeRecoveryOnly && always() && !cancelled() && " +
             "needs.workflow-lint.result == 'success' && needs.plan.result == 'success' && "
         mapOf(
-            "product" to listOf("needs.plan.outputs.product_matrix != '[]'"),
             "android" to listOf(
                 "needs.plan.outputs.reviewed_android != 'true'",
                 "needs.plan.outputs.lane_android == 'true'",
@@ -224,7 +224,7 @@ class ReleaseWorkflowContractTest {
     fun `full Android lane reuse does not suppress trusted evidence`() {
         val job = workflows.getValue("product-validation.yml")
             .substringAfter("\n  android-runtime-evidence:")
-            .substringBefore("\n\n  desktop:")
+            .substringBefore("\n\n  retained-native-source:")
         assertTrue("needs.plan.outputs.validation_reused != 'true'" in job)
         assertTrue("needs.plan.outputs.android_evidence_required == 'true'" in job)
         assertFalse("needs.android.outputs.reused" in job)

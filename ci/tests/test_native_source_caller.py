@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / 'ci'))
 PARENT = (ROOT / '.github/workflows/product-validation.yml').read_text()
 CHILD = (ROOT / '.github/workflows/desktop-runtime-evidence.yml').read_text()
 SELECT = PARENT.split('      - id: retained-native-source-selection\n', 1)[1].split('      - id: retained-consumer-selection\n', 1)[0]
-NATIVE = CHILD.split('  retained-native-source:\n', 1)[1].split('  runtime:\n', 1)[0]
+NATIVE = CHILD.split('  retained-native-source:\n', 1)[1]
 
 
 def code(text):
@@ -125,8 +125,8 @@ class NativeSourceCallerTest(unittest.TestCase):
         self.assertIn("inputs.retainedNativeSource && '-retained-source' || ''", CHILD)
         for forbidden in ('setup-kmp', 'setup-msvc', './gradlew', 'ciProductPhase', 'ci-portable', 'cp -R', 'sdk-completion'):
             self.assertNotIn(forbidden, NATIVE)
-        legacy = CHILD.split("  runtime:\n", 1)[1]
-        self.assertIn("if: ${{ !inputs.retainedNativeSource && inputs.matrix != '[]' }}", legacy)
+        # 9.5.1: the legacy desktop lane jobs are retired; retained-native-source is the only job.
+        self.assertEqual(['retained-native-source'], re.findall(r'(?m)^  ([a-z0-9-]+):\n', CHILD.split('\njobs:\n', 1)[1]))
 
 
 

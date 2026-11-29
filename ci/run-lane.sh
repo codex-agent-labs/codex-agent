@@ -18,70 +18,6 @@ args=(--build-cache --parallel --stacktrace -PcodexAgent.candidateCommit="$commi
 [ -z "${ANDROID_RELEASE_AAR:-}" ] || args+=(-PcodexAgent.importedAndroidReleaseAar="$ANDROID_RELEASE_AAR")
 [ -z "${ANDROID_EVIDENCE:-}" ] || args+=(-PcodexAgent.androidRuntimeEvidenceDirectory="$ANDROID_EVIDENCE")
 
-runtime_gradle() {
-  local target=$1
-  shift
-  ./gradlew -p runtime "$@" "${args[@]}" \
-    -PcodexAgent.contractPayload="${RUNTIME_CONTRACT_PAYLOAD:?standalone Runtime Contract payload is required}" \
-    -PcodexAgent.contractMetadataReceipt="${RUNTIME_CONTRACT_METADATA_RECEIPT:?standalone Runtime Contract metadata receipt is required}" \
-    -PcodexAgent.contractAttestation="${RUNTIME_CONTRACT_ATTESTATION:?standalone Runtime Contract attestation is required}" \
-    -PcodexAgent.contractAttestationSignature="${RUNTIME_CONTRACT_ATTESTATION_SIGNATURE:?standalone Runtime Contract attestation signature is required}" \
-    -PcodexAgent.contractPublicKey="${RUNTIME_CONTRACT_PUBLIC_KEY:?standalone Runtime Contract public key is required}" \
-    -PcodexAgent.contractVersion="${CONTRACT_VERSION:?Contract version is required}" \
-    -PcodexAgent.runtimeVersion="${RUNTIME_VERSION:?Runtime version is required}" \
-    -PcodexAgent.target="$target"
-}
-
-run_desktop() {
-  local target=$1 native_task=$2 jvm_task=$3 node_task=$4 wasm_task=$5 classifier=$6 evidence_task=${7:-}
-  local imported=(codex-agent-runtime-desktop/build/distributions/codex-agent-runtime-desktop-*-${classifier}.zip)
-  local c_abi_classifier package_task c_abi_package_task c_abi_evidence_task runtime_target
-  case "$target" in
-    macosArm64) runtime_target=macos-arm64; package_task=packageMacosArm64AppServer; c_abi_classifier=c-abi-macos-arm64; c_abi_package_task=packageMacosArm64CAbiSdk; c_abi_evidence_task=generateMacosArm64CAbiPackageEvidence ;;
-    macosX64) runtime_target=macos-x64; package_task=packageMacosX64AppServer; c_abi_classifier=c-abi-macos-x64; c_abi_package_task=packageMacosX64CAbiSdk; c_abi_evidence_task=generateMacosX64CAbiPackageEvidence ;;
-    linuxX64) runtime_target=linux-x64; package_task=packageLinuxX64AppServer; c_abi_classifier=c-abi-linux-x64; c_abi_package_task=packageLinuxX64CAbiSdk; c_abi_evidence_task=generateLinuxX64CAbiPackageEvidence ;;
-    mingwX64) runtime_target=windows-x64; package_task=packageMingwX64AppServer; c_abi_classifier=c-abi-windows-x64; c_abi_package_task=packageMingwX64CAbiSdk; c_abi_evidence_task=generateMingwX64CAbiPackageEvidence ;;
-    *) echo "Unsupported direct desktop target: $target" >&2; return 2 ;;
-  esac
-  local imported_c_abi=(codex-agent-runtime-desktop/build/distributions/codex-agent-runtime-desktop-*-${c_abi_classifier}.zip)
-  if [ "${#imported[@]}" -eq 1 ] && [ -f "${imported[0]}" ] && \
-      [ "${#imported_c_abi[@]}" -eq 1 ] && [ -f "${imported_c_abi[0]}" ]; then
-    args+=(-PcodexAgent.desktopClassifierDirectory="$PWD/codex-agent-runtime-desktop/build/distributions")
-  fi
-  if [ "$test_lane" = true ]; then
-    args+=(-PcodexAgent.desktopEvidenceTarget="$target")
-    local native_tasks=(":codex-agent-runtime-desktop:$native_task" ":codex-agent-runtime-desktop:$c_abi_evidence_task")
-    [ -z "$evidence_task" ] || native_tasks+=("$evidence_task")
-    runtime_gradle "$runtime_target" "${native_tasks[@]}"
-  elif [ "$build" = true ]; then
-    runtime_gradle "$runtime_target" ":codex-agent-runtime-desktop:$package_task" \
-      ":codex-agent-runtime-desktop:$c_abi_package_task"
-  fi
-  if [ "$test_lane" = true ]; then
-    local archives=(codex-agent-runtime-desktop/build/distributions/*-"$classifier".zip)
-    local c_abi_archives=(codex-agent-runtime-desktop/build/distributions/*-"$c_abi_classifier".zip)
-    if [ ! -f "${archives[0]}" ]; then
-      runtime_gradle "$runtime_target" ":codex-agent-runtime-desktop:$native_task"
-      archives=(codex-agent-runtime-desktop/build/distributions/*-"$classifier".zip)
-    fi
-    test "${#archives[@]}" -eq 1
-    test "${#c_abi_archives[@]}" -eq 1
-    test -f codex-agent-runtime-desktop/build/distributions/codex-agent-jvm-runtime-evidence-runner.zip
-    test -f codex-agent-runtime-desktop/build/distributions/codex-agent-node-runtime-evidence-runner.zip
-    test -f codex-agent-runtime-desktop/build/distributions/codex-agent-node-wasm-runtime-evidence-runner.zip
-    local tasks=(":codex-agent-runtime-desktop:$jvm_task")
-    [ "${CI_NODE_JS_REQUIRED:-true}" != true ] || tasks+=(":codex-agent-runtime-desktop:$node_task")
-    [ "${CI_NODE_WASM_REQUIRED:-true}" != true ] || tasks+=(":codex-agent-runtime-desktop:$wasm_task")
-    runtime_gradle "$runtime_target" "${tasks[@]}" \
-      -PcodexAgent.jvmClassifierArchive="$PWD/${archives[0]}" \
-      -PcodexAgent.jvmRuntimeEvidenceRunner="$PWD/codex-agent-runtime-desktop/build/distributions/codex-agent-jvm-runtime-evidence-runner.zip" \
-      -PcodexAgent.nodeClassifierArchive="$PWD/${archives[0]}" \
-      -PcodexAgent.nodeRuntimeEvidenceRunnerArchive="$PWD/codex-agent-runtime-desktop/build/distributions/codex-agent-node-runtime-evidence-runner.zip" \
-      -PcodexAgent.nodeWasmRuntimeEvidenceRunnerArchive="$PWD/codex-agent-runtime-desktop/build/distributions/codex-agent-node-wasm-runtime-evidence-runner.zip" \
-      -PcodexAgent.desktopDistributionManifest="$PWD/codex-agent-runtime-desktop/codex-app-server-distributions.json"
-  fi
-}
-
 case "$lane" in
   contracts)
     if [ "$build" = true ] || [ "$test_lane" = true ]; then
@@ -96,17 +32,6 @@ case "$lane" in
       ./gradlew :codex-agent-core:jvmTest :tooling:protocol-generator:test "${args[@]}"
     fi
     ;;
-  portable)
-    if [ "$build" = true ]; then
-      runtime_gradle jvm :codex-agent-runtime-desktop:packageJvmRuntimeEvidenceRunner
-      runtime_gradle node-js :codex-agent-runtime-desktop:packageNodeRuntimeEvidenceRunner
-      runtime_gradle node-wasm :codex-agent-runtime-desktop:packageNodeWasmRuntimeEvidenceRunner
-    fi
-    if [ "$test_lane" = true ]; then
-      runtime_gradle jvm :codex-agent-runtime-desktop:jvmTest
-      ./gradlew :build-logic:test --tests '*RuntimeEvidence*' --parallel --stacktrace
-    fi
-    ;;
   android)
     tasks=()
     if [ "$build" != true ] && [ "${CI_PRODUCTION_REUSED:-false}" != true ]; then build=true; fi
@@ -118,80 +43,6 @@ case "$lane" in
     [ "$test_lane" != true ] || tasks+=(:codex-agent-runtime-android:testDebugUnitTest)
     [ "$metadata" != true ] || tasks+=(:codex-agent-runtime-android:lintRelease)
     ./gradlew "${tasks[@]}" "${args[@]}"
-    ;;
-  node-js)
-    if [ "$build" = true ] || [ "$test_lane" = true ]; then
-      commit=${CI_VALIDATION_COMMIT:?}
-      tree=${CI_VALIDATION_TREE:?}
-      ./gradlew ciProductPhase \
-        -PcodexAgent.product=contract \
-        -PcodexAgent.component=contract \
-        -PcodexAgent.phase=binary \
-        -PcodexAgent.candidateCommit="$commit" \
-        -PcodexAgent.candidateTree="$tree" "${args[@]}"
-      runtime_gradle node-js ciProductPhase \
-        -PcodexAgent.product=runtime \
-        -PcodexAgent.component=node-js \
-        -PcodexAgent.phase=binary \
-        -PcodexAgent.candidateCommit="$commit" \
-        -PcodexAgent.candidateTree="$tree"
-      runtime_binary=$PWD/codex-agent-runtime-desktop/build/product-stage/runtime/node-js/binary
-      runtime_binary_version=$(python3 -c 'from pathlib import Path; from ci.products.inventory import load_canonical_json; import sys; print(load_canonical_json(Path(sys.argv[1]))["productVersion"])' "$runtime_binary/output-manifest.json")
-      runtime_gradle node-js ciProductPhase \
-        -PcodexAgent.product=runtime \
-        -PcodexAgent.component=node-js \
-        -PcodexAgent.phase=package \
-        -PcodexAgent.runtimeBinaryStage="$runtime_binary" \
-        -PcodexAgent.runtimeBinaryVersion="$runtime_binary_version" \
-        -PcodexAgent.candidateCommit="$commit" \
-        -PcodexAgent.candidateTree="$tree"
-      runtime_gradle node-js :codex-agent-runtime-desktop:writeNodeJsBindingValidationOutputManifest \
-        -PcodexAgent.runtimePackageVersion="$RUNTIME_VERSION" \
-        -PcodexAgent.runtimePackageStage="$PWD/codex-agent-runtime-desktop/build/product-stage/runtime/node-js/package"
-    fi
-    ;;
-  node-wasm)
-    [ "$test_lane" != true ] || runtime_gradle node-wasm :codex-agent-runtime-desktop:wasmJsNodeTest
-    ;;
-  desktop-macos-arm64)
-    run_desktop macosArm64 recordMacosArm64DesktopRuntimeEvidence recordJvmRuntimeMacosArm64Evidence \
-      nodeRuntimeMacosArm64Test nodeWasmRuntimeMacosArm64Test app-server-macos-arm64 \
-      :codex-agent-runtime-desktop:generateCodexAgentCAbiBootstrapEvidence
-    ;;
-  desktop-macos-x64)
-    run_desktop macosX64 recordMacosX64DesktopRuntimeEvidence recordJvmRuntimeMacosX64Evidence \
-      nodeRuntimeMacosX64Test nodeWasmRuntimeMacosX64Test app-server-macos-x64
-    ;;
-  desktop-linux-arm64)
-    if [ "$build" = true ]; then
-      test -f codex-agent-runtime-desktop/build/distributions/codex-agent-*-app-server-linux-arm64.zip
-      test -f codex-agent-runtime-desktop/build/distributions/codex-agent-*-c-abi-linux-arm64.zip
-    fi
-    if [ "$test_lane" = true ]; then
-      test -n "${LINUX_ARM64_RUNTIME_BUNDLE:-}"
-      ./gradlew :build-logic:executeLinuxArm64RuntimeEvidenceBundle \
-        -PcodexAgent.candidateCommit="$commit" \
-        -PcodexAgent.candidateTree="$tree" \
-        -PcodexAgent.linuxArm64RuntimeEvidenceBundle="$LINUX_ARM64_RUNTIME_BUNDLE" \
-        -PcodexAgent.desktopEvidenceOutput="$PWD/codex-agent-runtime-desktop/build/reports/desktop-runtime-evidence/desktop-runtime-linuxArm64.json" \
-        -PcodexAgent.jvmEvidenceOutput="$PWD/codex-agent-runtime-desktop/build/reports/jvm-runtime-evidence/jvm-runtime-linuxArm64.json" \
-        -PcodexAgent.nodeEvidenceOutput="$PWD/codex-agent-runtime-desktop/build/reports/node-runtime-evidence/node-runtime-linuxArm64.json" \
-        -PcodexAgent.nodeWasmEvidenceOutput="$PWD/codex-agent-runtime-desktop/build/reports/node-runtime-evidence/node-wasm-runtime-linuxArm64.json" \
-        -PcodexAgent.javaExecutable=java --parallel --stacktrace
-      c_abi_archives=(codex-agent-runtime-desktop/build/distributions/*-c-abi-linux-arm64.zip)
-      test "${#c_abi_archives[@]}" -eq 1
-      runtime_gradle linux-arm64 :codex-agent-runtime-desktop:generateLinuxArm64CAbiPackageEvidence \
-        -PcodexAgent.desktopClassifierDirectory="$PWD/codex-agent-runtime-desktop/build/distributions" \
-        -PcodexAgent.desktopEvidenceTarget=linuxArm64
-    fi
-    ;;
-  desktop-linux-x64)
-    run_desktop linuxX64 recordLinuxX64DesktopRuntimeEvidence recordJvmRuntimeLinuxX64Evidence \
-      nodeRuntimeLinuxX64Test nodeWasmRuntimeLinuxX64Test app-server-linux-x64
-    ;;
-  desktop-windows-x64)
-    run_desktop mingwX64 recordMingwX64DesktopRuntimeEvidence recordJvmRuntimeMingwX64Evidence \
-      nodeRuntimeMingwX64Test nodeWasmRuntimeMingwX64Test app-server-windows-x64
     ;;
   ios-native-tests)
     [ "$test_lane" != true ] || ./gradlew :codex-agent-runtime-ios:exportCodexAgentIosNativeTestsProof "${args[@]}"

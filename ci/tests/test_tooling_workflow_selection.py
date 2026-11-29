@@ -176,7 +176,7 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
         self.assertIn("contract_next_phase == 'binary' ||", job)
         self.assertIn("contract-tooling-only: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' && fromJSON(inputs.planOutputs).contract_next_phase != 'binary' }}", job)
         action = (WORKFLOW.parents[1] / "actions/run-ci-lane/action.yml").read_text()
-        production = action.split("    - id: production-execution\n", 1)[1].split("    - id: portable-runtime-products\n", 1)[0]
+        production = action.split("    - id: production-execution\n", 1)[1].split("    - id: contract-product\n", 1)[0]
         script = production.split("      run: |\n", 1)[1]
         script = textwrap.dedent(script).replace("${{ inputs.contract-tooling-only }}", "true")
         script = script.replace("${{ inputs.tooling-purpose }}", "full")
