@@ -34,6 +34,14 @@ class QualificationIncompatible(ValueError):
     """Authenticated qualification requires ordinary cold authentication instead."""
 
 
+class QualificationInputsChanged(QualificationIncompatible):
+    """The approved completed reuse does not cover the current inputs; build them cold instead.
+
+    Raised only for input drift (trust keys, authorities/versions, Contract evidence). Scope and
+    consumer disagreements stay plain QualificationIncompatible and keep failing loudly.
+    """
+
+
 def configure(session, environment):
     """Caller-owned pins and independent artifact files, never cached authority.
 
@@ -1743,12 +1751,12 @@ def _restrict_completed_reuse(cap, root, revision):
     changed = _changed_inventory_paths(before, after)
     if any(path == "gradle/release/product-signing-keys.json" or path.startswith("gradle/release/keys/")
            for path in changed):
-        raise QualificationIncompatible("Requalification changes public trust")
+        raise QualificationInputsChanged("Requalification changes public trust")
     authorities, unavailable = products._authorities(root, revision, tuple(sorted(phases)))
     expected = _phase_records(spec["request"]["phaseAuthorities"], "Native predecessor authorities")
     if (unavailable or authorities != [expected[instance] for instance in sorted(phases)]
             or products._versions(root, revision) != spec["request"]["versions"]):
-        raise QualificationIncompatible("Requalification changes current authorities or versions")
+        raise QualificationInputsChanged("Requalification changes current authorities or versions")
     eligible = {instance for instance in phases if not phase_inventory_paths(changed, instance)}
     contextual, context_dependencies = frozenset(), frozenset()
     if cap._sdk_context is not None:
@@ -1779,7 +1787,7 @@ def _restrict_completed_reuse(cap, root, revision):
             break
         eligible = retained
     if any(instance.product == "contract" and instance not in eligible for instance in phases):
-        raise QualificationIncompatible("Requalification requires unchanged complete Contract evidence")
+        raise QualificationInputsChanged("Requalification requires unchanged complete Contract evidence")
     cap._eligible = frozenset(eligible)
     cap._revision = revision
     return tuple(sorted(set(phases) - eligible))
@@ -2069,13 +2077,24 @@ def completed_frozen_options(arguments, *, defer=False, _artifact_listing=None):
             cap.check_consumer(products._consumer(plan, os.environ))
             unchanged()
             return cap
+        def admitted():
+            # QualificationInputsChanged: the approved completed reuse does not cover the current inputs (for
+            # example changed Contract evidence). Its contract is "ordinary cold authentication instead": admit
+            # nothing and say so loudly, exactly as if no completed policy had been supplied. Scope or consumer
+            # disagreements are not caught here and still fail the caller.
+            try:
+                return authenticate()
+            except QualificationInputsChanged as error:
+                print(f"::warning::[route:completed-reuse:inputs-changed] reused=false: {error}", file=sys.stderr,
+                      flush=True)
+                return None
         if defer:
             from concurrent.futures import ThreadPoolExecutor
             from contextvars import copy_context
             # Discovery may read independent catalogs/tooling while this runs.
             # Keep custody alive and join even if the caller never asks for it.
             with ThreadPoolExecutor(max_workers=1) as executor:
-                pending = executor.submit(copy_context().run, authenticate)
+                pending = executor.submit(copy_context().run, admitted)
                 try:
                     yield {"completed_frozen_future": pending}
                 finally:
@@ -2084,9 +2103,9 @@ def completed_frozen_options(arguments, *, defer=False, _artifact_listing=None):
                     finally:
                         unchanged()
         else:
-            cap = authenticate()
+            cap = admitted()
             try:
-                yield {"completed_frozen": cap}
+                yield {} if cap is None else {"completed_frozen": cap}
             finally:
                 unchanged()
 

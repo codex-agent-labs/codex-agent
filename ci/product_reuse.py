@@ -11452,6 +11452,8 @@ def discover(
     def native_completion():
         from reuse_qualification import CompletedFrozenReuse
         cap = completed_frozen_future.result()
+        if cap is None:
+            return None  # Not applicable to the current inputs; reported by completed_frozen_options.
         if type(cap) is not CompletedFrozenReuse:
             raise ValueError("Deferred native discovery requires concrete native completion")
         return cap
