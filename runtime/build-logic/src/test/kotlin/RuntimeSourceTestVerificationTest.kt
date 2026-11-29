@@ -78,6 +78,19 @@ class RuntimeSourceTestVerificationTest {
         assertFailsWith<IllegalStateException> { requireExactPassingSuite("suite", emptySet(), emptyList()) }
     }
 
+    @Test fun kotlinMultiplatformTargetIdentitiesAreRequiredExactly() {
+        val js = declared.map { "jsNodeTest.$it[js, node]" }
+        assertEquals(4, requireExactPassingSuite("suite", declared, passed(js), "jsNodeTest.", "[js, node]"))
+        val jvm = declared.map { "$it[jvm]" }
+        assertEquals(4, requireExactPassingSuite("suite", declared, passed(jvm), nameSuffix = "[jvm]"))
+        for (wrong in listOf(passed(declared), passed(jvm), passed(declared.map { "jsNodeTest.$it" }))) {
+            assertFailsWith<IllegalStateException> {
+                requireExactPassingSuite("suite", declared, wrong, "jsNodeTest.", "[js, node]")
+            }
+        }
+        assertFailsWith<IllegalStateException> { requireExactPassingSuite("suite", declared, passed(declared), nameSuffix = "[jvm]") }
+    }
+
     @Test fun theReportIsDeterministicAndSorted() {
         val report = runtimeSourceTestReport("runtime-jvm-source-tests", declared.reversed().toSet())
         assertEquals(report, runtimeSourceTestReport("runtime-jvm-source-tests", declared))
@@ -85,9 +98,16 @@ class RuntimeSourceTestVerificationTest {
         assertTrue(report.endsWith("\"io.example.runtime.host.GammaTest#second\"]}\n"))
     }
 
-    @Test fun theRuntimeDesktopModuleDeclaresTheThirtyThreeJvmTests() {
+    private fun runtimeDesktopTests(vararg sourceSets: String): Set<String> {
         val module = File("../../codex-agent-runtime-desktop/src").canonicalFile
-        val ids = declaredKotlinTestIds(listOf("commonTest", "desktopTest", "jvmTest").map { module.resolve("$it/kotlin") })
-        assertEquals(33, ids.size, ids.joinToString("\n"))
+        return declaredKotlinTestIds(sourceSets.map { module.resolve("$it/kotlin") })
+    }
+
+    @Test fun theRuntimeDesktopModuleDeclaresTheReviewedSuiteSizes() {
+        mapOf(
+            33 to runtimeDesktopTests("commonTest", "desktopTest", "jvmTest"),
+            34 to runtimeDesktopTests("commonTest", "webTest", "jsTest"),
+            21 to runtimeDesktopTests("commonTest", "webTest", "wasmJsTest"),
+        ).forEach { (size, ids) -> assertEquals(size, ids.size, ids.joinToString("\n")) }
     }
 }

@@ -778,6 +778,7 @@ val verifyJvmRuntimeSourceTests = tasks.register<VerifyRuntimeSourceTestsTask>("
     description = "Requires every declared common, desktop and JVM Runtime test to have run and passed on the JVM."
     dependsOn("jvmTest")
     suite.set("runtime-jvm-source-tests")
+    executedNameSuffix.set("[jvm]")
     sourceRoots.from(listOf("commonTest", "desktopTest", "jvmTest").map { layout.projectDirectory.dir("src/$it/kotlin") })
     results.set(layout.buildDirectory.dir("test-results/jvmTest"))
     report.set(layout.buildDirectory.file("reports/runtime-source-tests/jvm.json"))

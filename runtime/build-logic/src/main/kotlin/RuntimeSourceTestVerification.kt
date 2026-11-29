@@ -54,9 +54,23 @@ internal fun declaredKotlinTestIds(sourceRoots: Iterable<File>): Set<String> {
     return ids
 }
 
+/**
+ * The ID a declared `<package>.<Class>#<method>` has in the test task's JUnit XML. Kotlin Multiplatform
+ * appends the target to every method name (`[jvm]`, `[js, node]`, `[wasmJs, node]`, `[macosArm64]`) and
+ * prefixes the class with the test task name on JS, Wasm and native (`jsNodeTest.`); JVM has no prefix.
+ */
+internal fun executedTestId(declared: String, classPrefix: String, nameSuffix: String): String = "$classPrefix$declared$nameSuffix"
+
 /** Requires the executed results to be exactly the declared tests, all passed. Returns the count. */
-internal fun requireExactPassingSuite(suite: String, declared: Set<String>, results: List<CanonicalTestResult>): Int {
-    check(declared.isNotEmpty()) { "$suite declares no tests" }
+internal fun requireExactPassingSuite(
+    suite: String,
+    declaredTests: Set<String>,
+    results: List<CanonicalTestResult>,
+    classPrefix: String = "",
+    nameSuffix: String = "",
+): Int {
+    check(declaredTests.isNotEmpty()) { "$suite declares no tests" }
+    val declared = declaredTests.map { executedTestId(it, classPrefix, nameSuffix) }.toSortedSet()
     val executed = results.map { it.testId }.toSortedSet()
     val missing = declared - executed
     val unexpected = executed - declared
@@ -78,16 +92,25 @@ internal fun runtimeSourceTestReport(suite: String, ids: Set<String>): String = 
 
 @DisableCachingByDefault(because = "Verifies the results of the test task that ran in this build")
 abstract class VerifyRuntimeSourceTestsTask : DefaultTask() {
+    init {
+        executedClassPrefix.convention("")
+    }
+
     @get:Input abstract val suite: Property<String>
     @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val sourceRoots: ConfigurableFileCollection
+    @get:Input abstract val executedClassPrefix: Property<String>
+    @get:Input abstract val executedNameSuffix: Property<String>
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val results: DirectoryProperty
     @get:OutputFile abstract val report: RegularFileProperty
 
     @TaskAction fun verify() {
         val declared = declaredKotlinTestIds(sourceRoots.files)
-        val count = requireExactPassingSuite(suite.get(), declared, readCanonicalTestResults(results.get().asFile))
+        val count = requireExactPassingSuite(
+            suite.get(), declared, readCanonicalTestResults(results.get().asFile),
+            executedClassPrefix.get(), executedNameSuffix.get(),
+        )
         report.get().asFile.apply { parentFile.mkdirs() }.writeText(runtimeSourceTestReport(suite.get(), declared))
         logger.lifecycle("${suite.get()}: $count declared tests ran and passed")
     }
