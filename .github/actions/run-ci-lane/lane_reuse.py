@@ -97,7 +97,13 @@ def _rate_limit_delay(error: urllib.error.HTTPError, now: float) -> float | None
 
 
 def retrying(operation, *, delays=RETRY_DELAYS, sleep=time.sleep, clock=time.time):
-    """Retry transient GitHub GETs; every attempt keeps the caller's full checks."""
+    """Retry transient GitHub GETs; every attempt keeps the caller's full checks.
+
+    ``call.observed`` is diagnostic only (route reasons): the last HTTP status,
+    whether a rate limit was hit and how long this transport waited for it.
+    """
+    observed = {"status": None, "rateLimited": False, "rateLimitExhausted": False, "waitedSeconds": 0.0}
+
     def call(url, *args, **kwargs):
         waited = 0.0
         for attempt in range(len(delays) + 1):
@@ -107,14 +113,19 @@ def retrying(operation, *, delays=RETRY_DELAYS, sleep=time.sleep, clock=time.tim
                 status = error.code
                 delay = _rate_limit_delay(error, clock())
                 transient = status in {500, 502, 503, 504} or delay is not None
+                observed["status"] = status
+                if delay is not None:
+                    observed["rateLimited"] = True
                 _log(f"HTTP {status} for {_redacted(url)} (attempt {attempt + 1})")
                 error.close()
                 if not transient or attempt == len(delays):
                     raise
                 if delay is not None:
                     if waited + delay > MAX_RATE_LIMIT_WAIT:
+                        observed["rateLimitExhausted"] = True
                         raise
                     waited += delay
+                    observed["waitedSeconds"] += delay
                     _log(f"waiting {delay:.0f}s for the GitHub rate limit")
                     sleep(delay)
                 else:
@@ -125,6 +136,7 @@ def retrying(operation, *, delays=RETRY_DELAYS, sleep=time.sleep, clock=time.tim
                     raise
                 sleep(delays[attempt])
         raise AssertionError("unreachable")
+    call.observed = observed
     return call
 
 
@@ -160,11 +172,13 @@ def indexed_candidates(legacy, api_url, repository, workflow, lane, pull_request
             and row["workflow_run"]["id"] != current_run]
     expected_path = workflow if workflow.startswith(".github/workflows/") else ".github/workflows/" + workflow
     accepted, skipped = {}, 0
+    UNOBSERVABLE_RUNS.clear()
     for run_id in sorted({row["workflow_run"]["id"] for row in rows}, reverse=True):
         try:
             run = legacy.api_json(f"{api_url}/repos/{repository}/actions/runs/{run_id}", token)
         except (OSError, ValueError, json.JSONDecodeError) as error:
             skipped += 1
+            UNOBSERVABLE_RUNS.append(run_id)
             _log(f"skipping candidate run {run_id}: {type(error).__name__}"
                  + (f" HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else ""))
             continue
@@ -291,6 +305,41 @@ def prefilter(legacy, arguments, rows, token):
     return kept
 
 
+# Diagnostic only: candidate runs indexed_candidates dropped as unobservable.
+UNOBSERVABLE_RUNS: list[int] = []
+
+
+def report_route(legacy, value, *, environ=None) -> None:
+    """Name a discovery miss: rate-limited vs. unavailable, plus dropped candidates. Never decides."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "lane_reuse_route_reasons", Path(__file__).resolve().with_name("route_reasons.py"))
+        routes = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(routes)
+        observed = getattr(legacy.api_request, "observed", {})
+        reason = str(value.get("reason", ""))
+        lane = getattr(legacy, "_route_lane", None) or "-"
+        if UNOBSERVABLE_RUNS:
+            routes.emit("lane-reuse", "candidates-dropped", "info",
+                        "Candidate runs could not be observed and were skipped (never admitted)",
+                        environ=environ, lane=lane, count=len(UNOBSERVABLE_RUNS),
+                        runs=[str(run) for run in UNOBSERVABLE_RUNS[:5]])
+        if not reason.startswith("discovery-unavailable"):
+            return
+        error = reason.partition(":")[2] or "-"
+        if observed.get("rateLimitExhausted") or observed.get("rateLimited") and observed.get("status") in {403, 429}:
+            routes.emit("lane-reuse", "rate-limited", "cost",
+                        "Lane reuse discovery stopped at the GitHub rate limit; the lane runs fresh",
+                        environ=environ, lane=lane, status=observed.get("status") or "-", error=error,
+                        waited_seconds=int(observed.get("waitedSeconds", 0)))
+        else:
+            routes.emit("lane-reuse", "discovery-unavailable", "cost",
+                        "Lane reuse discovery failed; the lane runs fresh", environ=environ, lane=lane,
+                        status=observed.get("status") or "-", error=error)
+    except Exception as error:  # noqa: BLE001 - diagnostics never fail the lookup.
+        _log(f"route reason unavailable: {type(error).__name__}")
+
+
 def install(legacy, arguments=None):
     """Bind the retrying transport, indexed discovery and (with arguments) the receipt prefilter privately."""
     legacy.api_request = retrying(legacy.api_request)
@@ -315,6 +364,8 @@ def main() -> None:
     install(legacy, arguments)
     value = legacy.restore(arguments)
     legacy.github_output(arguments.github_output, value)
+    legacy._route_lane = arguments.lane
+    report_route(legacy, value)
     print(json.dumps(value, indent=2, sort_keys=True))
 
 

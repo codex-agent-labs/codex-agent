@@ -55,29 +55,41 @@ _EXPECTED = {"androidHost": ("local-test-only-compile-and-run", 21),
              "portableFixtures": ("historical-hosted-full-suite-subset", None)}
 
 class _ReviewedSourceChanged(ValueError):
-    pass
+    def __init__(self, message, paths=()):
+        super().__init__(message)
+        self.paths = tuple(paths)
 
 
-def select_reviewed_runtime_routing(plan, *, root, trusted_workflow_sha, enabled, tooling_miss=True):
-    """Planner hint only. Merge independently verifies the live native envelopes."""
+def select_reviewed_runtime_routing(plan, *, root, trusted_workflow_sha, enabled, tooling_miss=True,
+                                    reasons=None):
+    """Planner hint only. Merge independently verifies the live native envelopes.
+
+    ``reasons`` (a list, diagnostic only) receives one ``(reason, facts)`` pair
+    for each ``{}`` result; it is never read back and changes no result.
+    """
+    def off(reason, **facts):
+        if reasons is not None:
+            reasons.append((reason, facts))
+        return {}
+
     if type(enabled) is not bool:
         raise ValueError("Reviewed Runtime routing must be an explicit boolean")
     if not enabled:
-        return {}
+        return off("disabled")
     if not any(plan["lanes"].get(lane, {}).get(action, False)
                for lane in _LANES for action in ("build", "test", "metadata")):
-        return {}
+        return off("no-lane-selected")
     if type(tooling_miss) is not bool:
         raise ValueError("Reviewed Contract tooling miss must be an explicit boolean")
     selected = selected_reviewed_runtime_lanes(plan, True)
     if tooling_miss:
         selected.pop("contracts", None)
     if not selected:
-        return {}
+        return off("contracts-tooling-miss", lanes="contracts")
     try:
         _policy(Path(root), plan["validationCommit"], trusted_workflow_sha)
-    except _ReviewedSourceChanged:
-        return {}
+    except _ReviewedSourceChanged as error:
+        return off("policy-stale", paths=list(error.paths), lanes=sorted(selected))
     return selected
 
 
@@ -119,7 +131,10 @@ def _policy(root, revision, publisher):
         entries[path] = {"path": path, "mode": mode, "kind": kind, "gitObject": oid}
     expected = [entries.get(path) for path in _SOURCES]
     if value["sourceObjects"] != expected:
-        raise _ReviewedSourceChanged("Reviewed Runtime source or verification scope changed")
+        recorded = value["sourceObjects"] if type(value["sourceObjects"]) is list else []
+        changed = [path for index, path in enumerate(_SOURCES)
+                   if index >= len(recorded) or recorded[index] != expected[index]]
+        raise _ReviewedSourceChanged("Reviewed Runtime source or verification scope changed", changed)
     checks = require_exact_keys(value["checks"], set(_EXPECTED), "Reviewed Runtime checks")
     for name, (origin, count) in _EXPECTED.items():
         check = require_exact_keys(checks[name],
