@@ -91,6 +91,21 @@ class RuntimeSourceTestVerificationTest {
         assertFailsWith<IllegalStateException> { requireExactPassingSuite("suite", declared, passed(declared), nameSuffix = "[jvm]") }
     }
 
+    @Test fun excludedTestsMustBeDeclaredAndEverythingElseMustRun() {
+        val lifecycle = declared.filter { "GammaTest" in it }.toSet()
+        val native = (declared - lifecycle).map { "testImportedX.$it[x]" }
+        assertEquals(3, requireExactPassingSuite("suite", declared, passed(native), "testImportedX.", "[x]", lifecycle))
+        assertFailsWith<IllegalStateException> {
+            requireExactPassingSuite("suite", declared, passed(native), "testImportedX.", "[x]", lifecycle + "p.Absent#m")
+        }
+        assertFailsWith<IllegalStateException> {
+            requireExactPassingSuite("suite", declared, passed(native.drop(1)), "testImportedX.", "[x]", lifecycle)
+        }
+        assertFailsWith<IllegalStateException> {
+            requireExactPassingSuite("suite", declared, passed(native), "testImportedX.", "[x]", emptySet())
+        }
+    }
+
     @Test fun theReportIsDeterministicAndSorted() {
         val report = runtimeSourceTestReport("runtime-jvm-source-tests", declared.reversed().toSet())
         assertEquals(report, runtimeSourceTestReport("runtime-jvm-source-tests", declared))
@@ -108,6 +123,10 @@ class RuntimeSourceTestVerificationTest {
             33 to runtimeDesktopTests("commonTest", "desktopTest", "jvmTest"),
             34 to runtimeDesktopTests("commonTest", "webTest", "jsTest"),
             21 to runtimeDesktopTests("commonTest", "webTest", "wasmJsTest"),
+            244 to runtimeDesktopTests("commonTest", "desktopTest", "nativeTest"),
         ).forEach { (size, ids) -> assertEquals(size, ids.size, ids.joinToString("\n")) }
+        val native = runtimeDesktopTests("commonTest", "desktopTest", "nativeTest")
+        val lifecycle = native.filter { it.startsWith("$DESKTOP_RUNTIME_TEST_CLASS#") }.toSet()
+        assertEquals(desktopRuntimeTestMethods.map { "$DESKTOP_RUNTIME_TEST_CLASS#$it" }.toSet(), lifecycle)
     }
 }

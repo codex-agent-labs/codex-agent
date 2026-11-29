@@ -4,6 +4,7 @@ import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
+import org.gradle.api.provider.SetProperty
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFiles
@@ -68,9 +69,12 @@ internal fun requireExactPassingSuite(
     results: List<CanonicalTestResult>,
     classPrefix: String = "",
     nameSuffix: String = "",
+    excludedTests: Set<String> = emptySet(),
 ): Int {
     check(declaredTests.isNotEmpty()) { "$suite declares no tests" }
-    val declared = declaredTests.map { executedTestId(it, classPrefix, nameSuffix) }.toSortedSet()
+    // Excluded tests run exactly elsewhere; each must be declared, and the rest must run here.
+    check(declaredTests.containsAll(excludedTests)) { "$suite excludes undeclared tests: ${excludedTests - declaredTests}" }
+    val declared = (declaredTests - excludedTests).map { executedTestId(it, classPrefix, nameSuffix) }.toSortedSet()
     val executed = results.map { it.testId }.toSortedSet()
     val missing = declared - executed
     val unexpected = executed - declared
@@ -94,11 +98,13 @@ internal fun runtimeSourceTestReport(suite: String, ids: Set<String>): String = 
 abstract class VerifyRuntimeSourceTestsTask : DefaultTask() {
     init {
         executedClassPrefix.convention("")
+        excludedTests.convention(emptySet())
     }
 
     @get:Input abstract val suite: Property<String>
     @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val sourceRoots: ConfigurableFileCollection
+    @get:Input abstract val excludedTests: SetProperty<String>
     @get:Input abstract val executedClassPrefix: Property<String>
     @get:Input abstract val executedNameSuffix: Property<String>
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE)
@@ -109,9 +115,9 @@ abstract class VerifyRuntimeSourceTestsTask : DefaultTask() {
         val declared = declaredKotlinTestIds(sourceRoots.files)
         val count = requireExactPassingSuite(
             suite.get(), declared, readCanonicalTestResults(results.get().asFile),
-            executedClassPrefix.get(), executedNameSuffix.get(),
+            executedClassPrefix.get(), executedNameSuffix.get(), excludedTests.get(),
         )
-        report.get().asFile.apply { parentFile.mkdirs() }.writeText(runtimeSourceTestReport(suite.get(), declared))
+        report.get().asFile.apply { parentFile.mkdirs() }.writeText(runtimeSourceTestReport(suite.get(), declared - excludedTests.get()))
         logger.lifecycle("${suite.get()}: $count declared tests ran and passed")
     }
 }

@@ -1126,6 +1126,42 @@ desktopManifest.distributions.forEach { distribution ->
         executionFile.set(layout.file(importedNativeExecutionFile))
         testReport.set(importedNativeTestReport)
     }
+    // 9.5.1: the full native source suite (commonTest + desktopTest + nativeTest) runs on this host from the
+    // exact packaged validation runner. The lifecycle class needs the staged App Server and is executed exactly
+    // by importedNativeEvidence above, so it is excluded here and required to be exactly that set.
+    // Runs on every native validation host, linux-arm64 included (ubuntu-24.04-arm, ci/runtime_native_phase.py).
+    val verifyNativeSourceSuite = run {
+        val suiteTask = "testImported${targetTitle}RuntimeSourceSuite"
+        val executableName = if (distribution.target == "mingwX64") "test.exe" else "test.kexe"
+        val prepareSuite = tasks.register<Sync>("prepareImported${targetTitle}RuntimeSourceSuite") {
+            dependsOn(invalidateValidationOutputs, packagePrerequisite)
+            from(validationPackageRoot.map { it.file("outputs/validation-runner/$executableName") })
+            into(layout.buildDirectory.dir("imported-runtime-source-suite/${distribution.target}"))
+            filePermissions { unix("0755") }
+        }
+        val suiteTest = tasks.register<KotlinNativeHostTest>(suiteTask) {
+            dependsOn(prepareSuite)
+            targetName = distribution.target
+            executable(prepareSuite.map { File(it.destinationDir, executableName) })
+            filter.excludeTestsMatching(DESKTOP_RUNTIME_TEST_CLASS)
+            reports.junitXml.outputLocation.set(layout.buildDirectory.dir("test-results/$suiteTask"))
+            reports.html.required.set(false)
+            binaryResultsDirectory.set(layout.buildDirectory.dir("test-results/$suiteTask-binary"))
+            outputs.upToDateWhen { false }
+        }
+        tasks.register<VerifyRuntimeSourceTestsTask>("verify${targetTitle}RuntimeSourceTests") {
+            group = "verification"
+            description = "Requires every declared common, desktop and native Runtime test to have run and passed on $component."
+            dependsOn(suiteTest)
+            suite.set("runtime-$component-source-tests")
+            sourceRoots.from(listOf("commonTest", "desktopTest", "nativeTest").map { layout.projectDirectory.dir("src/$it/kotlin") })
+            excludedTests.set(desktopRuntimeTestMethods.map { "$DESKTOP_RUNTIME_TEST_CLASS#$it" })
+            executedClassPrefix.set("$suiteTask.")
+            executedNameSuffix.set("[${distribution.target}]")
+            results.set(layout.buildDirectory.dir("test-results/$suiteTask"))
+            report.set(layout.buildDirectory.file("reports/runtime-source-tests/$component.json"))
+        }
+    }
     val importedBootstrapTest = if (distribution.target == "macosArm64" && importedCAbiBootstrap) {
         val prepare = tasks.register<PrepareImportedCAbiBootstrapTask>("prepareImportedCAbiBootstrap") {
             dependsOn(invalidateValidationOutputs, packagePrerequisite)
@@ -1164,6 +1200,7 @@ desktopManifest.distributions.forEach { distribution ->
         group = "verification"
         description = "Stages the exact $component Runtime validation evidence once."
         dependsOn(cAbiPackageEvidence, importedNativeEvidence)
+        dependsOn(verifyNativeSourceSuite)
         into(validationPhaseOutputs)
         from(cAbiPackageEvidence.flatMap { it.evidenceFile }) { into("c-abi") }
         from(cAbiReviewedHeader) { into("c-abi-reference/include") }
