@@ -558,5 +558,144 @@ class RetainedSdkTransportTest(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
 
+class OwnerPinnedRetainedSdkTransportTest(RetainedSdkTransportTest):
+    """T4c: a PR-37 consumer of the owner-pinned PR-31 SDK input/Runtime pair (S22 sdk-parity)."""
+
+    # Only the owner-pinned cases run here; the inherited fixture cases run once above.
+    test_immutable_commit_fetch_skips_present_objects_and_keeps_credentials_out_of_command = None
+    test_original_git_requires_exact_tree_and_unchanged_head_even_when_present = None
+    test_legacy_and_reference_bundles_retain_original_plan_with_new_consumer_binding = None
+    test_failed_or_wrong_source_and_runtime_fail_closed = None
+    test_complete_archive_digest_and_original_plan_are_mandatory = None
+
+    def setUp(self):
+        super().setUp()
+        self.runtime_source = dict(artifactId=702, artifactSha256=self.runtime_artifact['digest'],
+            producer=deepcopy(self.producer), workflowSha=self.pin, buildKey=self.key,
+            metadataReceiptSha256=self.digest)
+
+    def capability(self, source=None, runtime=None, spec=None, phases=None):
+        """A native capability; only its spec and SDK proof are stubbed.
+
+        pinned_sdk_input_pairs, check_consumer and the admitted scope are the
+        real CompletedFrozenReuse methods.
+        """
+        import reuse_qualification as qualification
+        cap = object.__new__(qualification.CompletedFrozenReuse)
+        for name in ('_checkpoint', '_consumer_scope', '_eligible'):
+            object.__setattr__(cap, name, None)
+        pinned = dict(source=deepcopy(self.options['sdk_inputs_source']) if source is None else source,
+                      runtimeSource=deepcopy(self.runtime_source) if runtime is None else runtime)
+        self.enterContext(patch.object(qualification.CompletedFrozenReuse, '_values',
+                                       lambda _self: ({} if spec is None else spec, phases or {})))
+        self.enterContext(patch.object(qualification.CompletedFrozenReuse, 'sdk_original',
+                                       lambda _self: {'spec': {'sdkInputs': pinned}}))
+        return cap
+
+    def consume_pinned(self, runner=None, *, event='pull_request', pull_request=37, **changes):
+        from ci.tests.runner_scope import pin_runner_scope
+        pin_runner_scope(self, runner or {'GITHUB_REPOSITORY': self.producer['repository'],
+            'GITHUB_EVENT_NAME': 'pull_request', 'GITHUB_REF': 'refs/pull/37/merge'})
+        self.current_plan = {**self.current_plan, 'event': event, 'pullRequest': pull_request}
+        self.plan_path.write_bytes(canonical_json_bytes(self.current_plan))
+        if 'completed_frozen' not in changes:
+            changes['completed_frozen'] = self.capability()
+        return self.call(**changes)
+
+    def test_pinned_pr31_pair_is_admitted_for_a_pr37_consumer(self):
+        result = self.consume_pinned()
+        self.assertEqual('sdk-inputs', result['inventory']['kind'])
+        self.assertEqual(canonical_json_bytes(self.current_plan),
+            (self.output/'runtime-capture/plan/impact-plan.json').read_bytes())
+        self.assertEqual(canonical_json_bytes(self.old_plan),
+            (self.output/'runtime-capture/sdk-input-origin/impact-plan.json').read_bytes())
+
+    def test_pinned_pr31_pair_is_admitted_for_a_merge_queue_pr37_consumer(self):
+        queue = {'GITHUB_REPOSITORY': self.producer['repository'], 'GITHUB_EVENT_NAME': 'merge_group',
+                 'GITHUB_REF': 'refs/heads/gh-readonly-queue/main/pr-37-' + '0123456789abcdef' * 2 + '01234567'}
+        self.assertEqual('sdk-inputs', self.consume_pinned(queue, event='merge_group')['inventory']['kind'])
+
+    def test_requalified_runtime_and_reviewed_compatible_source_are_pinned_only_as_their_exact_pair(self):
+        from products.registry import PhaseInstanceId
+        historical = {**deepcopy(self.options['sdk_inputs_source']), 'artifactId': 699}
+        signed = {name: self.runtime_source[name] for name in
+                  ('artifactId', 'artifactSha256', 'producer', 'workflowSha')}
+        aggregate = {'buildKey': self.key, 'receiptSha256': self.digest}
+        spec = {'requalification': {'signedSource': signed}}
+        phases = {PhaseInstanceId('runtime', 'runtime-aggregate', 'metadata', 'aggregate'): aggregate}
+        compatible = deepcopy(self.options['sdk_inputs_source'])
+        def reviewed(source, runtime):
+            return compatible if (source, runtime) == (historical, self.runtime_source) else source
+        with patch('sdk_workflow.retained_sdk_input_source', side_effect=reviewed):
+            cap = self.capability(source=historical, runtime={**self.runtime_source, 'artifactId': 650},
+                                  spec=spec, phases=phases)
+            self.assertEqual('sdk-inputs', self.consume_pinned(completed_frozen=cap)['inventory']['kind'])
+            # The reviewed replacement of any other pinned pair is not this source.
+            self.output = self.work / 'unreviewed-output'
+            with self.assertRaisesRegex(ValueError, 'earlier producer for this selection'):
+                self.consume_pinned(completed_frozen=self.capability(
+                    source={**historical, 'artifactId': 698}, runtime={**self.runtime_source, 'artifactId': 650},
+                    spec=spec, phases=phases))
+            self.assertFalse(self.output.exists())
+
+    def test_without_the_capability_the_same_pr_rule_is_unchanged(self):
+        for capability in (None, object()):
+            with self.subTest(capability=capability), \
+                    self.assertRaisesRegex(ValueError, 'earlier producer for this selection'):
+                self.consume_pinned(completed_frozen=capability)
+            self.assertFalse(self.output.exists())
+        # Without a native SDK proof nothing is pinned.
+        import reuse_qualification as qualification
+        cap = self.capability()
+        with patch.object(qualification.CompletedFrozenReuse, 'sdk_original', lambda _self: None), \
+                self.assertRaisesRegex(ValueError, 'earlier producer for this selection'):
+            self.consume_pinned(completed_frozen=cap)
+        self.assertFalse(self.output.exists())
+
+    def test_a_wrong_digest_or_source_is_rejected(self):
+        cases = (
+            dict(runtime={**self.runtime_source, 'metadataReceiptSha256': 'sha256:' + 'd' * 64}),
+            dict(runtime={**self.runtime_source, 'artifactSha256': 'sha256:' + 'd' * 64}),
+            dict(runtime={**self.runtime_source, 'buildKey': 'sha256:' + 'd' * 64}),
+            dict(source={**self.options['sdk_inputs_source'], 'artifactSha256': 'sha256:' + 'd' * 64}),
+            dict(source={**self.options['sdk_inputs_source'], 'workflowSha': 'e' * 40}),
+        )
+        for case in cases:
+            with self.subTest(case=sorted(case)), \
+                    self.assertRaisesRegex(ValueError, 'earlier producer for this selection'):
+                self.consume_pinned(completed_frozen=self.capability(**case))
+            self.assertFalse(self.output.exists())
+        # The caller's own selection differs from the pinned receipt digest.
+        with self.assertRaisesRegex(ValueError, 'earlier producer for this selection'):
+            self.consume_pinned(expected_metadata_receipt_sha256='sha256:' + 'd' * 64)
+        self.assertFalse(self.output.exists())
+
+    def test_a_pinned_pair_matches_only_by_exact_json_types(self):
+        # 702.0 == 702 in Python; the pin is compared as canonical JSON bytes, which forbid floats.
+        with self.assertRaises(ValueError):
+            self.consume_pinned(completed_frozen=self.capability(
+                runtime={**self.runtime_source, 'artifactId': 702.0}))
+        self.assertFalse(self.output.exists())
+
+    def test_a_consumer_or_plan_outside_the_admitted_scope_is_rejected(self):
+        # The runner is PR 37; a plan (and its consumer) for PR 38 is not its admitted scope.
+        with self.assertRaisesRegex(ValueError, r'scope:consumer'):
+            self.consume_pinned(pull_request=38)
+        self.assertFalse(self.output.exists())
+        queue = {'GITHUB_REPOSITORY': self.producer['repository'], 'GITHUB_EVENT_NAME': 'merge_group',
+                 'GITHUB_REF': 'refs/heads/gh-readonly-queue/main/pr-37-' + '0123456789abcdef' * 2 + '01234567'}
+        with self.assertRaisesRegex(ValueError, r'scope:consumer'):
+            self.consume_pinned(queue, event='merge_group', pull_request=38)
+        self.assertFalse(self.output.exists())
+
+    def test_pinned_pair_keeps_repository_and_earlier_run_ordering(self):
+        for environ in ({'GITHUB_RUN_ID': '71', 'GITHUB_RUN_ATTEMPT': '2'},
+                        {'GITHUB_RUN_ID': '70', 'GITHUB_RUN_ATTEMPT': '9'}):
+            with self.subTest(environ=environ), \
+                    self.assertRaisesRegex(ValueError, 'earlier producer for this selection'):
+                self.consume_pinned(environ=environ)
+            self.assertFalse(self.output.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
