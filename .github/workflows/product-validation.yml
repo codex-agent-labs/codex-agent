@@ -295,14 +295,33 @@ jobs:
         name: Authenticate an attested pass for the exact source-check fingerprint
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PLAN_RESULT: ${{ needs.plan.result }}
           PUBLISHER_SHA: ${{ needs.plan.outputs.publisher_sha }}
+          NATIVE_WORKFLOW_SHA: ${{ fromJSON(toJSON(job)).workflow_sha }}
           NATIVE_GH: ${{ steps.native-gh.outcome == 'success' && steps.native-gh.outputs.supported == 'true' }}
+          # Diagnostic only (route reasons); no gate below reads it.
+          PLAN_OUTCOME: ${{ needs.plan.result }}
         run: |
           set -euo pipefail
-          # Any miss, error or unsupported verifier runs the complete suite.
-          if [ "$PLAN_RESULT" != success ] || [ "$NATIVE_GH" != true ] || ! [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+          # Diagnostic only: the emitter cannot write this decision step's outputs, env or path (9.5.3 N2).
+          route() {
+            GITHUB_OUTPUT=/dev/null GITHUB_ENV=/dev/null GITHUB_PATH=/dev/null GITHUB_STATE=/dev/null \
+              python3 -B .github/actions/run-ci-lane/route_reasons.py emit --route source-reuse "$@" || true
+          }
+          if [ "$PLAN_OUTCOME" != success ]; then
+            route --reason plan-failed --severity info \
+              --detail 'The plan did not succeed; discovery still runs on the resolved publisher' "plan_result=$PLAN_OUTCOME"
+          fi
+          # Any miss, error or unsupported verifier runs the complete suite. The
+          # resolved protected publisher, not plan success, gates discovery.
+          if [ "$NATIVE_GH" != true ] || ! [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+             [ "$NATIVE_WORKFLOW_SHA" != "$PUBLISHER_SHA" ]; then
+            if ! [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]]; then reason=publisher-unresolved
+            elif [ "$NATIVE_GH" != true ]; then reason=native-gh-unavailable
+            else reason=publisher-not-native; fi
             echo 'reused=false' >> "$GITHUB_OUTPUT"
+            echo "reason=$reason" >> "$GITHUB_OUTPUT"
+            route --reason "$reason" --severity cost \
+              --detail 'No attested source-check record can be discovered; the 8 shards run' "plan_result=$PLAN_OUTCOME"
             exit 0
           fi
           python3 -B ci/tests/source_checks.py discover-reuse \
@@ -374,6 +393,8 @@ jobs:
       passed: ${{ steps.passed.outputs.passed }}
       reused: ${{ steps.mode.outputs.reused }}
       fingerprint: ${{ steps.mode.outputs.reused == 'true' && needs.workflow-source-reuse.outputs.fingerprint || steps.accept.outputs.fingerprint }}
+      # Diagnostic only: why this fresh pass produced no reusable record.
+      record_reason: ${{ steps.publication.outputs.publish_reason || steps.accept.outputs.record_reason }}
     steps:
       - id: mode
         name: Require a complete fresh or attested source-check result
@@ -405,7 +426,6 @@ jobs:
       - id: publication
         if: steps.mode.outputs.reused == 'false'
         env:
-          PLAN_RESULT: ${{ needs.plan.result }}
           PUBLISHER_SHA: ${{ needs.plan.outputs.publisher_sha }}
           NATIVE_WORKFLOW_SHA: ${{ fromJSON(toJSON(job)).workflow_sha }}
           NATIVE_WORKFLOW_REPOSITORY: ${{ fromJSON(toJSON(job)).workflow_repository }}
@@ -416,7 +436,7 @@ jobs:
           # Only an exact protected publisher of a same-repository PR or merge
           # group signs a reusable record; every other fresh pass is not published.
           publish=false
-          if [ "$PLAN_RESULT" = success ] && [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+          if [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]] &&
              [ "$NATIVE_WORKFLOW_SHA" = "$PUBLISHER_SHA" ] &&
              [ "$NATIVE_WORKFLOW_REPOSITORY" = codex-agent-labs/codex-agent ] &&
              [ "$NATIVE_WORKFLOW_PATH" = .github/workflows/product-validation.yml ] &&
@@ -425,6 +445,15 @@ jobs:
             publish=true
           fi
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          if [ "$publish" != true ]; then
+            # Diagnostic only; the decision above is already written.
+            native=false
+            if [ "$NATIVE_WORKFLOW_SHA" = "$PUBLISHER_SHA" ]; then native=true; fi
+            if [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]]; then reason=not-publishable level=notice; else reason=publisher-unresolved level=warning; fi
+            echo "publish_reason=$reason" >> "$GITHUB_OUTPUT"
+            fork=$(printf '%s' "${FORK:--}" | tr -c 'a-z-' '_')
+            echo "::$level::[route:source-record:$reason] This fresh pass is not published as a reusable record (event=${GITHUB_EVENT_NAME:--} fork=$fork native_publisher=$native)"
+          fi
       - id: accept
         if: steps.mode.outputs.reused == 'false'
         name: Prove every discovered test passed exactly once
@@ -449,7 +478,7 @@ jobs:
     # is re-derived from the shard reports by the protected publisher's code.
     if: >-
       always() && !cancelled() && !inputs.toolingOnly && !inputs.runtimeRecoveryOnly &&
-      !inputs.sdkRecoveryOnly && needs.plan.result == 'success' &&
+      !inputs.sdkRecoveryOnly && needs.plan.outputs.publisher_sha != '' &&
       needs.workflow-source-checks.result == 'success' &&
       needs.workflow-source-checks.outputs.reused == 'false'
     needs: [plan, workflow-source-checks]
@@ -462,7 +491,6 @@ jobs:
     steps:
       - id: publication
         env:
-          PLAN_RESULT: ${{ needs.plan.result }}
           PUBLISHER_SHA: ${{ needs.plan.outputs.publisher_sha }}
           NATIVE_WORKFLOW_SHA: ${{ fromJSON(toJSON(job)).workflow_sha }}
           NATIVE_WORKFLOW_REPOSITORY: ${{ fromJSON(toJSON(job)).workflow_repository }}
@@ -473,7 +501,7 @@ jobs:
           # Only an exact protected publisher of a same-repository PR or merge
           # group signs a reusable record; every other fresh pass is not published.
           publish=false
-          if [ "$PLAN_RESULT" = success ] && [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+          if [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]] &&
              [ "$NATIVE_WORKFLOW_SHA" = "$PUBLISHER_SHA" ] &&
              [ "$NATIVE_WORKFLOW_REPOSITORY" = codex-agent-labs/codex-agent ] &&
              [ "$NATIVE_WORKFLOW_PATH" = .github/workflows/product-validation.yml ] &&
@@ -482,6 +510,15 @@ jobs:
             publish=true
           fi
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          if [ "$publish" != true ]; then
+            # Diagnostic only; the decision above is already written.
+            native=false
+            if [ "$NATIVE_WORKFLOW_SHA" = "$PUBLISHER_SHA" ]; then native=true; fi
+            if [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]]; then reason=not-publishable level=notice; else reason=publisher-unresolved level=warning; fi
+            echo "publish_reason=$reason" >> "$GITHUB_OUTPUT"
+            fork=$(printf '%s' "${FORK:--}" | tr -c 'a-z-' '_')
+            echo "::$level::[route:source-record:$reason] This fresh pass is not published as a reusable record (event=${GITHUB_EVENT_NAME:--} fork=$fork native_publisher=$native)"
+          fi
       # Publication only enables later reuse; it never decides any result.
       - id: protected
         if: steps.publication.outputs.publish == 'true'
@@ -536,7 +573,8 @@ jobs:
         env:
           BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
         run: cp "$BUNDLE_PATH" "$RUNNER_TEMP/source-check-record/bundle.jsonl"
-      - if: steps.record.outcome == 'success' && steps.record.outputs.record == 'true' && steps.bundle.outcome == 'success'
+      - id: upload
+        if: steps.record.outcome == 'success' && steps.record.outputs.record == 'true' && steps.bundle.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -548,6 +586,52 @@ jobs:
           overwrite: false
           compression-level: 0
           retention-days: 30
+      # Diagnostic only (route reasons): never decides or fails anything, and
+      # executes no tested-tree file.
+      - id: report
+        if: always()
+        continue-on-error: true
+        env:
+          PUBLISH: ${{ steps.publication.outputs.publish }}
+          PUBLISH_REASON: ${{ steps.publication.outputs.publish_reason }}
+          PROTECTED: ${{ steps.protected.outcome }}
+          TESTED: ${{ steps.tested.outcome }}
+          SHARDS: ${{ steps.shards.outcome }}
+          RECORD: ${{ steps.record.outcome }}
+          RECORD_WRITTEN: ${{ steps.record.outputs.record }}
+          RECORD_REASON: ${{ steps.record.outputs.record_reason }}
+          ATTEST: ${{ steps.attest.outcome }}
+          BUNDLE: ${{ steps.bundle.outcome }}
+          UPLOAD: ${{ steps.upload.outcome }}
+        run: |
+          published=false level=warning
+          if [ "$PUBLISH" != true ]; then reason=${PUBLISH_REASON:-not-publishable} level=notice
+          elif [ "$PROTECTED" != success ]; then reason=protected-failed
+          elif [ "$TESTED" != success ]; then reason=tested-failed
+          elif [ "$SHARDS" != success ]; then reason=shards-failed
+          elif [ "$RECORD" != success ]; then reason=record-failed
+          elif [ "$RECORD_WRITTEN" != true ]; then reason=record-withheld
+          elif [ "$ATTEST" != success ]; then reason=attest-failed
+          elif [ "$BUNDLE" != success ]; then reason=bundle-failed
+          elif [ "$UPLOAD" != success ]; then reason=upload-failed
+          else published=true reason=published level=notice
+          fi
+          facts="record_published=$published"
+          # One line of a closed character set: no output can inject a workflow command (9.5.3 N1).
+          cause=$(printf '%s' "${RECORD_REASON-}" | tr -c 'A-Za-z0-9:_,.=-' '_')
+          if [ -n "$cause" ]; then facts="cause=$cause $facts"; fi
+          line="[route:source-record:$reason] Source-check record publication finished ($facts)"
+          echo "::$level::$line"
+          {
+            echo "record_published=$published"
+            echo "record_reason=$reason"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo
+            echo "record_published=$published record_reason=$reason"
+            echo
+            echo "$line"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   workflow-build-logic:
     if: >-
@@ -557,6 +641,9 @@ jobs:
       needs.plan.outputs.remote_build_authorized == 'true'
     needs: [plan, contract-validation]
     runs-on: ubuntu-24.04
+    # Normally 13-14 minutes; fail a starved or hung runner fast instead of burning 50+ minutes. The job
+    # bound leaves room for the setup steps, so the 25-minute step timeout fires first and keeps diagnostics.
+    timeout-minutes: 40
     steps:
       - if: ${{ !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -581,9 +668,12 @@ jobs:
           policy-revision: ${{ needs.plan.outputs.validation_commit }}
       - name: Provision declared plugins for offline build-logic fixtures
         if: '!inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && needs.plan.outputs.event_authorized == ''true'' && needs.plan.outputs.remote_build_authorized == ''true'''
-        run: ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g --no-configuration-cache --stacktrace
+        # No daemon: the root build's 6 GiB daemon must not stay resident beside the build-logic tests.
+        run: ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g --no-daemon --no-configuration-cache --stacktrace
       - name: Verify standalone build logic and isolated offline fixtures
         id: build-logic
+        # Normally 10-12 minutes; a step timeout (unlike a lost runner) still preserves diagnostics.
+        timeout-minutes: 25
         if: '!inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && needs.plan.outputs.event_authorized == ''true'' && needs.plan.outputs.remote_build_authorized == ''true'''
         env:
           TEST_TOOLING_POLICY: ${{ steps.test-tooling.outputs.tooling-policy }}
@@ -594,7 +684,7 @@ jobs:
           --tooling-policy "$TEST_TOOLING_POLICY"
           --policy-revision "$TEST_POLICY_REVISION"
       - name: Preserve build-logic test diagnostics
-        if: always() && steps.build-logic.outcome == 'failure' && hashFiles('gradle/build-logic/build/test-results/test/TEST-*.xml') != ''
+        if: always() && steps.build-logic.outcome != 'success' && steps.build-logic.outcome != 'skipped' && hashFiles('gradle/build-logic/build/test-results/test/TEST-*.xml') != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-build-logic-test-results-${{ github.run_id }}-${{ github.run_attempt }}
@@ -920,6 +1010,8 @@ jobs:
       tooling_artifact_id: ${{ steps.product-reuse.outputs.tooling_artifact_id }}
       tooling_artifact_sha256: ${{ steps.product-reuse.outputs.tooling_artifact_sha256 }}
       tooling_transport_producer: ${{ steps.product-reuse.outputs.tooling_transport_producer }}
+      # Diagnostic only: read by the merge-gate summary, never by a decision.
+      route_reasons: ${{ steps.route-summary.outputs.route_reasons }}
     steps:
       - id: publication
         uses: codex-agent-labs/codex-agent/.github/actions/resolve-product-publication@reuse-authority
@@ -992,8 +1084,11 @@ jobs:
               artifacts = paginated_items(
                   os.environ['GITHUB_API_URL'] + '/repos/' + plan['repository'] + '/actions/artifacts?' + urlencode({'name': name}),
                   'artifacts', os.environ['GITHUB_TOKEN'])
-          except (KeyError, OSError, TypeError, ValueError):
+          except (KeyError, OSError, TypeError, ValueError) as error:
               artifacts = []
+              # Diagnostic only (route reason); the miss below is unchanged.
+              print('::warning::[route:validation-reuse:listing-unavailable] The validation artifact listing failed;'
+                    ' validation runs fresh (error=' + type(error).__name__ + ')', file=sys.stderr)
           # Absence is only a miss; presence still runs every original admission gate.
           if any(isinstance(item, dict) and item.get('name') == name and item.get('expired') is False for item in artifacts):
               subprocess.run([sys.executable, 'ci/validation_reuse.py', 'discover', '--plan', 'build/ci/impact-plan.json',
@@ -1021,6 +1116,15 @@ jobs:
           authority-read-token: ${{ secrets.REUSE_AUTHORITY_READ_TOKEN }}
           checkpoint-owner: ${{ inputs.sdkCheckpoints && 'true' || 'false' }}
           installed-consumers: ${{ steps.impact.outputs.consumer_matrix != '[]' && !inputs.runtimeRecoveryOnly && !inputs.fullReuseAcceptanceOnly && 'true' || 'false' }}
+      # Diagnostic only (FU-04): names a same-PR catalog from an unsuccessful run
+      # before product-reuse's unchanged gate rejects it.
+      - id: same-pr-catalog-preflight
+        if: steps.event-authorization.outputs.authorized == 'true' && steps.impact.outputs.remote_build_authorized == 'true' && steps.validation-reuse.outputs.reused != 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -B .github/actions/run-ci-lane/route_reasons.py same-pr-catalogs --plan build/ci/impact-plan.json
       - id: product-reuse
         if: steps.event-authorization.outputs.authorized == 'true' && steps.impact.outputs.remote_build_authorized == 'true' && steps.validation-reuse.outputs.reused != 'true'
         env:
@@ -1328,6 +1432,33 @@ jobs:
               'any_desktop': any_desktop, 'linux_arm64': linux,
               'android': str('android' in selected).lower(), 'contracts': str('contracts' in selected).lower()})
           PYCODE
+      # Diagnostic only: explains every route above that does not apply. It reads
+      # the decisions' outputs as data and writes none of them.
+      - id: route-explain
+        if: always()
+        continue-on-error: true
+        env:
+          ORDINARY_MODE: ${{ !inputs.fullReuseAcceptanceOnly && !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && !inputs.toolingOnly }}
+          CONSUMER_MODE: ${{ !inputs.fullReuseAcceptanceOnly && !inputs.runtimeRecoveryOnly && !inputs.toolingOnly }}
+          AUTHORIZED: ${{ steps.event-authorization.outputs.authorized == 'true' && steps.impact.outputs.remote_build_authorized == 'true' }}
+          VALIDATION_REUSED: ${{ steps.validation-reuse.outputs.reused }}
+          NATIVE_READY: ${{ steps.product-reuse.outputs.native_resume_ready }}
+          NATIVE_FULL_REUSE: ${{ steps.product-reuse.outputs.native_resume_full_reuse }}
+          REVIEWED_CALLBACK: ${{ steps.retained-native-source-selection.outputs.enabled == 'true' || (steps.impact.outputs.lane_android == 'true' && (steps.impact.outputs.lane_android_test == 'true' || steps.impact.outputs.lane_android_metadata == 'true')) || steps.product-selection.outputs.retained_node_js == 'true' || steps.retained-consumer-selection.outputs.enabled == 'true' }}
+          APPLE_CALLBACK: ${{ (steps.impact.outputs.lane_android == 'true' && (steps.impact.outputs.lane_android_test == 'true' || steps.impact.outputs.lane_android_metadata == 'true')) || steps.product-selection.outputs.retained_node_js == 'true' || steps.retained-consumer-selection.outputs.enabled == 'true' }}
+          TRUSTED_WORKFLOW_SHA: ${{ steps.publication.outputs.publisher-sha }}
+          TOOLING_MISS: ${{ steps.product-reuse.outputs.tooling_miss }}
+          REVIEWED_RUNTIME: ${{ steps.reviewed-runtime-selection.outputs.enabled }}
+          RETAINED_NODE_JS: ${{ steps.product-selection.outputs.retained_node_js }}
+          RETAINED_NATIVE_SOURCE: ${{ steps.retained-native-source-selection.outputs.enabled }}
+          RETAINED_CONSUMERS: ${{ steps.retained-consumer-selection.outputs.enabled }}
+          RETAINED_APPLE: ${{ steps.retained-apple-selection.outputs.enabled }}
+          PRODUCT_MATRIX: ${{ steps.reviewed-runtime-selection.outputs.product_matrix }}
+          DESKTOP_MATRIX: ${{ steps.reviewed-runtime-selection.outputs.desktop_matrix }}
+          CONSUMER_MISSES: ${{ steps.retained-consumer-selection.outputs.matrix }}
+          SOURCE_MISSES: ${{ steps.source-validation-originals.outputs.matrix }}
+          SWIFT_MISS: ${{ steps.source-validation-originals.outputs.swift_miss }}
+        run: python3 -B .github/actions/run-ci-lane/route_reasons.py explain-plan
 
       - name: Require unchanged Contract ownership before SDK continuation
         if: (inputs.sdkRecoveryOnly || inputs.fullReuseAcceptanceOnly) && steps.product-reuse.outcome == 'success'
@@ -1453,6 +1584,16 @@ jobs:
               supervisor_key=os.environ['SUPERVISOR_KEY'])
           github_output(Path(os.environ['GITHUB_OUTPUT']), result)
           PYTHON
+      # Folds every route reason of this job into the versioned route_reasons
+      # output. It fails the plan only for a required reason (exit 3): a
+      # scheduled dead legacy lane or a same-PR catalog the reuse gate rejects.
+      - id: route-summary
+        if: always()
+        run: |
+          rc=0
+          python3 -B .github/actions/run-ci-lane/route_reasons.py summarize --title 'Plan route summary' \
+            --fail-on-required || rc=$?
+          if [ "$rc" = 3 ]; then exit 1; fi
 
   product:
     name: product-${{ matrix.lane }}
@@ -7700,6 +7841,9 @@ jobs:
           SDK_PARITY_ARTIFACT_DIGEST: ${{ needs.sdk-parity.outputs.artifact_digest }}
           SDK_PARITY_ARTIFACT_RUN_ID: ${{ needs.sdk-parity.outputs.artifact_run_id }}
         run: |
+          # Diagnostic only: name the unmet requirement when this step exits non-zero.
+          trap 'case "$BASH_COMMAND" in "${route_now-}"|rc=*|trap\ *|route_*) ;; *) route_last=${route_now-}; route_now=$BASH_COMMAND ;; esac' DEBUG
+          trap 'rc=$?; trap - DEBUG; route_c=${route_now-}; case "$route_c" in exit*) route_c=${route_last-} ;; esac; route_c=${route_c//[[:cntrl:]]/ }; [ "$rc" = 0 ] || echo "::error::[route:merge-gate:requirement-unmet] Merge requirement failed: $route_c (exit=$rc)"' EXIT
           if [ "$RECOVERY_ONLY" = true ]; then
             echo 'Runtime recovery does not satisfy full-current-head acceptance.' >&2
             exit 1
@@ -7827,6 +7971,49 @@ jobs:
             [[ "$PRODUCT_RESUME_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || exit 1
             [[ "$PRODUCT_RESUME_ARTIFACT_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
           fi
+      - name: Print route summary
+        # Diagnostic only: prints the plan's route reasons and the source-check
+        # reuse/record reasons. It reads no decision input and never fails.
+        if: always()
+        continue-on-error: true
+        env:
+          ROUTE_REASONS: ${{ needs.plan.outputs.route_reasons }}
+          SOURCE_REUSED: ${{ needs.workflow-source-reuse.outputs.reused }}
+          SOURCE_REUSE_REASON: ${{ needs.workflow-source-reuse.outputs.reason }}
+          SOURCE_CHECKS_REUSED: ${{ needs.workflow-source-checks.outputs.reused }}
+          SOURCE_RECORD_REASON: ${{ needs.workflow-source-checks.outputs.record_reason }}
+        run: |
+          python3 - <<'PY' || true
+          import json, os
+          def safe(value):
+              # One line, no control or separator character, no leading '::' (9.5.3 N1).
+              text = ' '.join(''.join(ch if ch.isprintable() else ' ' for ch in str(value)).split())
+              return '_' + text if text.startswith('::') else text
+          rows, lines = [], []
+          try:
+              document = json.loads(os.environ.get('ROUTE_REASONS') or 'null')
+              if (type(document) is not dict or document.get('schemaVersion') != 1
+                      or document.get('kind') != 'route-reasons'):
+                  raise ValueError(document)
+              rows = [row for row in document['rows'] if type(row) is dict]
+          except (KeyError, TypeError, ValueError):
+              print('::notice::[route:merge-gate:route-summary-unavailable] The plan route summary is unavailable')
+          for name, key in (('reused', 'SOURCE_REUSED'), ('reason', 'SOURCE_REUSE_REASON')):
+              lines.append(f"source-reuse {name}={safe(os.environ.get(key) or '-')}")
+          lines.append(f"source-record checks_reused={safe(os.environ.get('SOURCE_CHECKS_REUSED') or '-')} "
+                       f"record_reason={safe(os.environ.get('SOURCE_RECORD_REASON') or '-')}")
+          cell = lambda value: safe(value).replace('|', '\\|')
+          table = ['', '### Merge route summary', '', *[f'- {line}' for line in lines], '',
+                   f'{len(rows)} plan route reason(s)' + (' (capped)' if rows and document.get('capped') else ''), '']
+          if rows:
+              table += ['| route | severity | reason | detail |', '| --- | --- | --- | --- |']
+              table += [f"| `{cell(row.get('route'))}` | {cell(row.get('severity'))} | `{cell(row.get('reason'))}` | "
+                        f"{cell(row.get('line'))} |" for row in rows]
+          print('\n'.join(table))
+          if os.environ.get('GITHUB_STEP_SUMMARY'):
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as output:
+                  output.write('\n'.join(table) + '\n')
+          PY
       - name: Require a consistent merge-group retained reuse decision
         env:
           REUSED: ${{ needs.plan.outputs.validation_reused }}

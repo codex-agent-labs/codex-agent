@@ -110,6 +110,60 @@ def require_oid(value, label):
     return value
 
 
+def _one_line(text) -> str:
+    text = " ".join("".join(ch if ch.isprintable() else " " for ch in str(text)).split())
+    return "_" + text if text.startswith("::") else text
+
+
+def _redact(text: str, environ) -> str:
+    text = re.sub(r"(https?://)[^/\s@?#()]+@", r"\1<redacted>@", text)
+    text = re.sub(r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})", "***",
+                  re.sub(r"(https?://[^\s?#()]+)\?[^\s()]*", r"\1?<redacted>", text))
+    for name, value in environ.items():
+        if not (re.search(r"TOKEN|SECRET|PASS(?!ED)|PRIVATE|CREDENTIAL|AUTH(?!ORI[SZ])|(?:^|_)PAT(?:_|$)|KEY",
+                          name, re.I) and isinstance(value, str) and value.strip()):
+            continue
+        bare = value.strip()
+        if bare.lower() in {"true", "false", "0", "1", "null", "none", "success", "failure", "skipped",
+                            "cancelled"} or (bare.isdigit() and len(bare) <= 3):
+            continue
+        for candidate in {value, bare, _one_line(value)} - {""}:
+            if len(candidate) >= 8:
+                text = text.replace(candidate, "***")
+            else:
+                text = re.sub(rf"(?<![A-Za-z0-9]){re.escape(candidate)}(?![A-Za-z0-9])", "***", text)
+    return text
+
+
+def _route(route, reason, severity, detail, environ=None, **facts) -> str:
+    """Diagnostic only, never a decision: the exact line of run-ci-lane/route_reasons.emit.
+
+    Kept local (stdlib only) because this file runs isolated (-I) before discovery. A failure
+    here never changes the decision around it (9.5.3 N4): the reason is then only lost.
+    """
+    environ = os.environ if environ is None else environ
+    try:
+        detail = _redact(str(detail), environ)
+        facts = {key: _redact(str(value), environ) for key, value in facts.items()}
+        parts = " ".join(f"{key}={'_'.join(_one_line(value).split()) or '-'}" for key, value in sorted(facts.items()))
+        line = _one_line(f"[route:{route}:{reason}] {detail}") + (f" ({parts})" if parts else "")
+        line = _redact(line, environ)
+        line = line if len(line) <= 400 else line[:397] + "..."
+        level = {"info": "notice", "cost": "warning", "required": "error"}[severity]
+        print(f"::{level}::" + _one_line(line).replace("%", "%25"), file=sys.stderr, flush=True)
+        if environ.get("GITHUB_STEP_SUMMARY"):
+            summary = Path(environ["GITHUB_STEP_SUMMARY"])
+            marker = "<!-- codex-agent-route-reasons -->"
+            header = "" if summary.exists() and marker in summary.read_text(encoding="utf-8") else (
+                f"\n{marker}\n| route | severity | reason | detail |\n| --- | --- | --- | --- |\n")
+            cell = lambda value: _one_line(value).replace("|", chr(92) + "|")
+            with summary.open("a", encoding="utf-8") as output:
+                output.write(header + f"| `{cell(route)}` | {cell(severity)} | `{cell(reason)}` | {cell(line)} |\n")
+        return line
+    except Exception:  # noqa: BLE001 - diagnostics must never fail the decision step.
+        return ""
+
+
 # --------------------------------------------------------------------------
 # Suite inventory and deterministic partitioning.
 
@@ -379,6 +433,12 @@ def join_reports(directory: Path, shards: int, *, commit: str, tree: str) -> tup
     The environment is None when shards ran on different runner images: the
     pass still counts, but it is not a single fingerprint and is never published.
     """
+    suite, env, _ = _join_reports(directory, shards, commit=commit, tree=tree)
+    return suite, env
+
+
+def _join_reports(directory: Path, shards: int, *, commit: str, tree: str) -> tuple[dict, dict | None, list]:
+    """join_reports plus the sorted environment keys that differ (names only, never values)."""
     reports = [exact(load_canonical(path.read_bytes()), _SHARD_KEYS, "Source-check shard report")
                for path in latest_reports(directory, shards)]
     if sorted(report["shard"] for report in reports) != list(range(shards)):
@@ -403,7 +463,9 @@ def join_reports(directory: Path, shards: int, *, commit: str, tree: str) -> tup
     if first["suite"]["count"] < 1:
         raise ValueError("Source-check suite is empty")
     uniform = all(report["environment"] == first["environment"] for report in reports)
-    return first["suite"], first["environment"] if uniform else None
+    differing = sorted({key for report in reports for key in set(report["environment"]) | set(first["environment"])
+                        if report["environment"].get(key) != first["environment"].get(key)})
+    return first["suite"], first["environment"] if uniform else None, differing
 
 
 def producer_from_environment(environ, *, commit: str, tree: str) -> dict:
@@ -434,8 +496,14 @@ def accept(directory: Path, shards: int, *, publisher_sha: str | None, record: P
     """
     environ = os.environ if environ is None else environ
     commit, tree = clean_checkout(root if source is None else source)
-    suite, env = join_reports(directory, shards, commit=commit, tree=tree)
+    suite, env, differing = _join_reports(directory, shards, commit=commit, tree=tree)
     result = {"suite": suite}
+    if record is not None and env is None:
+        # Diagnostic only: the pass still counts; the record is withheld exactly as before.
+        result["recordReason"] = "shard-environment-differs:" + ",".join(differing)
+        _route("source-record", "shard-environment-differs", "cost",
+               "Shards ran on different runner environments: the pass counts, but no reusable record is written",
+               environ, keys=",".join(differing) or "-")
     if record is not None and env is not None:
         value_inputs = inputs(tree=tree, blob=executor_blob(root, publisher_sha), env=env, suite=suite)
         value = {"schemaVersion": 1, "kind": "codex-agent-source-checks", "result": "passed",
@@ -607,6 +675,18 @@ def _github_output(path, values: dict) -> None:
             output.write(f"{names.get(key, key)}={text}\n")
 
 
+def _report_reuse_miss(value: dict, environ=None) -> None:
+    """Diagnostic only: name the miss and the first three candidate failures (each capped)."""
+    reason, _, error = value["reason"].partition(":")
+    facts = {"failure_count": value["failure_count"]}
+    if error:
+        facts["error"] = error
+    _route("source-reuse", reason, "cost",
+           "No attested source-check record was admitted for this fingerprint; the 8 shards run", environ, **facts)
+    for failure in value.get("failures", ())[:3]:
+        _route("source-reuse", reason, "info", f"candidate rejected: {failure}", environ)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0], allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -647,6 +727,8 @@ def main(argv=None) -> int:
         value = accept(arguments.reports, arguments.shards, publisher_sha=arguments.publisher_sha,
                        record=arguments.record, source=arguments.source)
         outputs = {"suite_count": value["suite"]["count"], "record": "record" in value}
+        if "recordReason" in value:
+            outputs["record_reason"] = value["recordReason"]
         if "record" in value:
             record = value["record"]
             outputs.update(fingerprint=record["fingerprint"],
@@ -660,6 +742,12 @@ def main(argv=None) -> int:
         except DISCOVERY_ERRORS as error:
             # Discovery is only an optimisation: any failure runs the suite.
             value = {"reused": False, "fingerprint": "", "reason": f"discovery-unavailable:{type(error).__name__}"}
+        if not value["reused"]:
+            value["failure_count"] = len(value.get("failures", ()))
+            try:
+                _report_reuse_miss(value)
+            except Exception:  # noqa: BLE001 - diagnostic only (9.5.3 N4); the miss stands.
+                pass
         _github_output(arguments.github_output, value)
         print(json.dumps(value, indent=2, sort_keys=True))
         return 0
