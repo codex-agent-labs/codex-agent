@@ -33,7 +33,16 @@ REVIEWED_RUNTIME_CHANGES = frozenset({
     "runtime/build-logic/build.gradle.kts",
     "runtime/build-logic/src/main/kotlin/RuntimeSourceTestVerification.kt",
     "runtime/build-logic/src/main/kotlin/codexagent.desktop-runtime.gradle.kts",
+    # 9.5.4 batch (D35): metadata-owned controls changed by D1 and the 9.5.1 retirement (PROMOTED_LANES,
+    # native_wrappers_required). They ride the same full-rebuild campaign as the Runtime inputs above.
+    "ci/promote.py",
+    "ci/validation_reuse.py",
 })
+# D2 (9.5.4 batch): the only reviewed difference from the pinned SDK selector bytes is the cache-warm.yml
+# registration, which selects no phase. The selector pin admits exactly this line until the D39 re-pin.
+REVIEWED_SELECTOR_ADDITION = (
+    b'        ".github/workflows/cache-warm.yml": set(),  # Strict-verified dependency cache only, never product bytes.\n'
+)
 
 
 def _changed_paths(before, after):
@@ -84,8 +93,10 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
     def test_sdk_selector_pin_matches_reviewed_candidate_control_bytes(self):
         root = HELPER.parents[3]
         self.assertEqual("65c8300ee0b85f8fcc48860c522ef44d057a091c", recovery.SDK_SELECTION_REVISION)
+        current = (root / recovery.SDK_SELECTOR).read_bytes()
+        self.assertEqual(1, current.count(REVIEWED_SELECTOR_ADDITION))
         self.assertEqual(recovery._blob(root, recovery.SDK_SELECTION_REVISION, recovery.SDK_SELECTOR),
-                         (root / recovery.SDK_SELECTOR).read_bytes())
+                         current.replace(REVIEWED_SELECTOR_ADDITION, b""))
 
     def test_runtime_posix_pin_matches_the_four_current_binary_inputs(self):
         root = HELPER.parents[3]
@@ -101,7 +112,7 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         source = (HELPER.parents[3] / '.github/workflows/product-validation.yml').read_text()
         for name in ('contract-phase10-pgp-authority', 'contract-phase10-maven',
                      'contract-phase10-output-record', 'runtime-phase10-maven',
-                     'product', 'android', 'apple', 'sdk-native-wrappers', 'sdk-inputs',
+                     'android', 'apple', 'sdk-native-wrappers', 'sdk-inputs',  # 9.5.1 retired 'product'
                      'sdk-ios-binary-plan', 'sdk-plan', 'sdk-parity'):
             with self.subTest(job=name):
                 job = workflow_job(source, name)
