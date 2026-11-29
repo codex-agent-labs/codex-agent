@@ -135,6 +135,10 @@ class ExpiryTest(unittest.TestCase):
             self.assertEqual({12433452038: ["ci/policy.py:1"], 11271945915: [".github/workflows/x.yml:1"]},
                              canary.pinned_artifact_ids(root))
 
+    def test_no_fixed_watch_on_a_re_produced_record(self) -> None:
+        # Source-check records are re-produced per campaign; a fixed ID would go stale and alarm falsely.
+        self.assertEqual((), canary.WATCHED_ARTIFACTS)
+
     def test_the_repository_pins_include_the_aggregate_handoff_original(self) -> None:
         self.assertIn(12433452038, canary.pinned_artifact_ids())
 

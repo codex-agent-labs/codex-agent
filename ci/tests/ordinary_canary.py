@@ -12,7 +12,7 @@ ci/tests shards and daily on the default branch by ``CI / ordinary-canary``:
    its own mode guard, never by an inherited implicit ``success()``. A new skip
    (a deliberately or accidentally broken ordinary-only gate) fails the canary.
 2. Retained-input expiry (FU-09). Every artifact ID pinned in the policy sources
-   plus the reviewed watch list is read with a GET. A missing or expired artifact
+   (plus the reviewed watch list, currently empty) is read with a GET. A missing or expired artifact
    fails; one expiring within FAIL_DAYS fails; within WARN_DAYS it warns.
 
 Only GitHub GETs are issued. Nothing is written.
@@ -63,9 +63,10 @@ EVENT_SKIPPED = {
     )),
 }
 
-# Discovered (not pinned) retained inputs whose expiry ends a reuse route.
-# 14970819165: the source-check record reused by workflow-source-reuse (FU-09).
-WATCHED_ARTIFACTS = (14970819165,)
+# Discovered (not pinned) retained inputs whose expiry ends a reuse route. Empty by review: the
+# source-check record (FU-09) is re-produced by every campaign (30-day retention) and found by name,
+# so a fixed ID would only go stale; the pinned originals above are the expiring inputs.
+WATCHED_ARTIFACTS: tuple[int, ...] = ()
 WARN_DAYS = 45
 FAIL_DAYS = 14
 
