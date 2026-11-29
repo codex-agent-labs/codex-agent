@@ -739,7 +739,8 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
         for field, value in (('SOURCE_RESULT', 'needs.workflow-source-checks.result'),
                              ('SOURCE_PASSED', 'needs.workflow-source-checks.outputs.passed'),
                              ('BUILD_LOGIC_RESULT', 'needs.workflow-build-logic.result'),
-                             ('BUILD_LOGIC_REQUIRED', "needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true'")):
+                             ('BUILD_LOGIC_REQUIRED', "needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' && "
+                              "needs.plan.outputs.validation_reused != 'true'")):
             self.assertIn(field + ': ${{ ' + value + ' }}', block)
         check = textwrap.dedent(block.split('        run: |\n', 1)[1])
         publication = lint.split('      - id: acceptance-kind\n', 1)[1]
