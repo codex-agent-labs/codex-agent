@@ -39,6 +39,8 @@ class RuntimeJvmArtifactIdentityTest {
                     destinationDirectory.set(layout.buildDirectory.dir("distributions"))
                     from("inputs")
                 }
+                // 9.5.1: staging is gated on the exact JVM source-suite verifier (stubbed here).
+                val verifyJvmRuntimeSourceTests = tasks.register("verifyJvmRuntimeSourceTests")
                 $registration
                 """.trimIndent(),
             )
@@ -54,6 +56,7 @@ class RuntimeJvmArtifactIdentityTest {
                     )
                     .build()
                 assertTrue(result.tasks.none { it.path.substringAfterLast(':').startsWith("compile") })
+                assertTrue(result.task(":verifyJvmRuntimeSourceTests") != null, "staging must run the source-suite gate")
                 val mavenJar = root.resolve("build/libs/codex-agent-runtime-desktop-jvm-$version.jar")
                 assertTrue(mavenJar.isFile, "Maven-facing artifact must retain its exact release filename")
                 val rawJar = staged.resolve("adapter/codex-agent-runtime-desktop-jvm-$compatibility.jar")

@@ -30,7 +30,8 @@ _PATHS = {"evidence", "publicKey", "javaExecutable", "keyring", "keysDirectory"}
 
 def _runtime_command(repository: Path) -> list[str]:
     return [str(repository / "gradlew"), "-p", "runtime/build-logic", "test",
-            "-Pkotlin.daemon.jvmargs=-Xmx2g", "--no-build-cache"]
+            "-Pkotlin.daemon.jvmargs=-Xmx2g", "--no-build-cache",
+            "-PcodexAgent.hostedRuntimeBuildLogicSuite=true"]
 
 
 def run(*, repository_root: Path, tooling_policy: Path, policy_revision: str, tests=()) -> int:

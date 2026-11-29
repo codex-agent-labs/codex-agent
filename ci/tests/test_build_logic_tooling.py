@@ -94,7 +94,8 @@ class BuildLogicToolingTest(unittest.TestCase):
         self.assertEqual(["-p", "gradle/build-logic", "test"], commands[0][1:4])
         self.assertNotIn("--tests", commands[0])
         self.assertEqual([str(self.root / "gradlew"), "-p", "runtime/build-logic", "test",
-                          "-Pkotlin.daemon.jvmargs=-Xmx2g", "--no-build-cache"], commands[1])
+                          "-Pkotlin.daemon.jvmargs=-Xmx2g", "--no-build-cache",
+                          "-PcodexAgent.hostedRuntimeBuildLogicSuite=true"], commands[1])
         self.assertFalse(any("verifiedTestTooling" in value or "init-script" in value for value in commands[1]))
 
     def test_the_first_failing_exit_is_preserved_and_both_suites_still_run(self):
