@@ -41,7 +41,7 @@ class RuntimeToolchainCaptureDispatchTest(unittest.TestCase):
             **os.environ,
             "EVENT": "workflow_dispatch",
             "PURPOSE": "runtime-toolchain-capture",
-            "PRODUCT_VALIDATION_RESULT": "skipped",
+            "ORDINARY_CANARY_RESULT": "skipped", "PRODUCT_VALIDATION_RESULT": "skipped",
             "DIAGNOSTICS_RESULT": "skipped",
             "SDK_CUSTODY_RESULT": "skipped",
             "RUNTIME_RECORD_RESULT": "skipped",

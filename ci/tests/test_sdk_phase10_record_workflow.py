@@ -57,7 +57,7 @@ class SdkPhase10RecordWorkflowTest(unittest.TestCase):
         script = textwrap.dedent(gate.split("        run: |\n", 1)[1])
         environment = {**os.environ, "EVENT": "workflow_dispatch", "PURPOSE": "sdk-phase10-record",
             "DIAGNOSTICS_RESULT": "skipped",
-            "PRODUCT_VALIDATION_RESULT": "skipped", "SDK_CUSTODY_RESULT": "skipped",
+            "ORDINARY_CANARY_RESULT": "skipped", "PRODUCT_VALIDATION_RESULT": "skipped", "SDK_CUSTODY_RESULT": "skipped",
             "TOOLCHAIN_CAPTURE_RESULT": "skipped", "RUNTIME_RECORD_RESULT": "skipped", "CONTRACT_RECORD_RESULT": "skipped",
             "SDK_AUTHORITY_RESULT": "skipped", "SDK_RECORD_RESULT": "success",
             "SDK_MAVEN_RESULT": "skipped",
@@ -67,7 +67,8 @@ class SdkPhase10RecordWorkflowTest(unittest.TestCase):
         for changed in ({}, {"SDK_RECORD_RESULT": "failure"},
                         {"SDK_RECORD_ARTIFACT_ID": ""},
                         {"SDK_RECORD_ARTIFACT_SHA256": "sha256:bad"},
-                        {"PRODUCT_VALIDATION_RESULT": "success"}):
+                        {"PRODUCT_VALIDATION_RESULT": "success"},
+                        {"ORDINARY_CANARY_RESULT": "success"}):
             result = subprocess.run(["bash", "-e", "-c", script],
                 env={**environment, **changed}, capture_output=True, text=True, timeout=10)
             self.assertEqual(0 if not changed else 1, result.returncode,

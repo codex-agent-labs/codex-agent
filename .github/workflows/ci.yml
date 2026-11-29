@@ -5,6 +5,9 @@ on:
     types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, labeled, unlabeled]
   merge_group:
     types: [checks_requested]
+  schedule:
+    # Phase 9.5.2 ordinary-mode canary on the default branch; a failure notifies the workflow owner.
+    - cron: '23 5 * * *'
   workflow_dispatch:
     inputs:
       purpose:
@@ -178,8 +181,27 @@ jobs:
           retention-days: 90
           overwrite: false
 
+  ordinary-canary:
+    # Read-only: static ordinary-mode reachability and retained-input expiry (ci/tests/ordinary_canary.py).
+    if: github.event_name == 'schedule'
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Ordinary-mode gate suite
+        run: python3 -m unittest ci.tests.test_ordinary_canary ci.tests.test_workflow_job_status_gates ci.tests.test_merge_group_reuse_job_graph
+      - name: Ordinary-mode reachability and retained-input expiry
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 ci/tests/ordinary_canary.py
+
   product-validation:
-    if: github.event_name != 'workflow_dispatch' || inputs.purpose == 'validation'
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.purpose == 'validation')
     permissions:
       actions: read
       contents: read
@@ -295,9 +317,9 @@ jobs:
     secrets: inherit
 
   merge-gate:
-    name: ${{ github.event_name == 'workflow_dispatch' && inputs.purpose == 'build-logic-diagnostics' && inputs.diagnosticFixture == 'csharp-package-determinism' && 'C# package determinism / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'build-logic-diagnostics' && 'Build logic diagnostics / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'sdk-catalog-custody' && 'SDK custody / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'runtime-toolchain-capture' && 'Runtime toolchain / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'runtime-phase10-record' && 'Runtime record / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'contract-phase10-record' && 'Contract record / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'sdk-phase10-authority' && 'SDK authority / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'sdk-phase10-record' && 'SDK record / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'sdk-phase10-maven-sidecars' && 'SDK Maven sidecars / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'sdk-runtime-library-validation' && 'SDK Runtime trust / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'runtime-library-authorizations' && 'Runtime library authorizations / complete' || 'CI / merge-gate' }}
+    name: ${{ github.event_name == 'workflow_dispatch' && inputs.purpose == 'build-logic-diagnostics' && inputs.diagnosticFixture == 'csharp-package-determinism' && 'C# package determinism / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'build-logic-diagnostics' && 'Build logic diagnostics / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'sdk-catalog-custody' && 'SDK custody / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'runtime-toolchain-capture' && 'Runtime toolchain / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'runtime-phase10-record' && 'Runtime record / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'contract-phase10-record' && 'Contract record / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'sdk-phase10-authority' && 'SDK authority / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'sdk-phase10-record' && 'SDK record / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'sdk-phase10-maven-sidecars' && 'SDK Maven sidecars / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'sdk-runtime-library-validation' && 'SDK Runtime trust / complete' || github.event_name == 'workflow_dispatch' && inputs.purpose == 'runtime-library-authorizations' && 'Runtime library authorizations / complete' || github.event_name == 'schedule' && 'CI / ordinary-canary complete' || 'CI / merge-gate' }}
     if: always()
-    needs: [product-validation, build-logic-diagnostics, sdk-failed-catalog-custody, runtime-toolchain-capture, runtime-phase10-record, contract-phase10-record, sdk-phase10-authority, sdk-phase10-record, sdk-phase10-maven-sidecars, sdk-runtime-library-validation, runtime-library-authorizations]
+    needs: [product-validation, ordinary-canary, build-logic-diagnostics, sdk-failed-catalog-custody, runtime-toolchain-capture, runtime-phase10-record, contract-phase10-record, sdk-phase10-authority, sdk-phase10-record, sdk-phase10-maven-sidecars, sdk-runtime-library-validation, runtime-library-authorizations]
     runs-on: ubuntu-24.04
     steps:
       - name: Require exactly the selected trusted workflow
@@ -305,6 +327,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           PURPOSE: ${{ inputs.purpose }}
           PRODUCT_VALIDATION_RESULT: ${{ needs.product-validation.result }}
+          ORDINARY_CANARY_RESULT: ${{ needs.ordinary-canary.result }}
           FULL_ACCEPTANCE_CURRENT: ${{ needs.product-validation.outputs.fullAcceptanceCurrent }}
           DIAGNOSTICS_RESULT: ${{ needs.build-logic-diagnostics.result }}
           SDK_CUSTODY_RESULT: ${{ needs.sdk-failed-catalog-custody.result }}
@@ -345,6 +368,16 @@ jobs:
           RUNTIME_LIBRARY_ID: ${{ needs.runtime-library-authorizations.outputs.authorizationsArtifactId }}
           RUNTIME_LIBRARY_SHA256: ${{ needs.runtime-library-authorizations.outputs.authorizationsArtifactSha256 }}
         run: |
+          if [ "$EVENT" = schedule ]; then
+            test "$ORDINARY_CANARY_RESULT" = success
+            for result in "$PRODUCT_VALIDATION_RESULT" "$DIAGNOSTICS_RESULT" "$SDK_CUSTODY_RESULT" "$TOOLCHAIN_CAPTURE_RESULT" \
+                "$RUNTIME_RECORD_RESULT" "$CONTRACT_RECORD_RESULT" "$SDK_AUTHORITY_RESULT" "$SDK_RECORD_RESULT" \
+                "$SDK_MAVEN_RESULT" "$SDK_RUNTIME_TRUST_RESULT" "$RUNTIME_LIBRARY_RESULT"; do
+              test "$result" = skipped
+            done
+            exit 0
+          fi
+          test "$ORDINARY_CANARY_RESULT" = skipped
           if [ "$PURPOSE" = build-logic-diagnostics ]; then
             test "$EVENT" = workflow_dispatch
             test "$PRODUCT_VALIDATION_RESULT" = skipped
