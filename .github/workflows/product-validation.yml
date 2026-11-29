@@ -641,8 +641,9 @@ jobs:
       needs.plan.outputs.remote_build_authorized == 'true'
     needs: [plan, contract-validation]
     runs-on: ubuntu-24.04
-    # Normally 13-14 minutes; fail a starved or hung runner fast instead of burning 50+ minutes.
-    timeout-minutes: 32
+    # Normally 13-14 minutes; fail a starved or hung runner fast instead of burning 50+ minutes. The job
+    # bound leaves room for the setup steps, so the 25-minute step timeout fires first and keeps diagnostics.
+    timeout-minutes: 40
     steps:
       - if: ${{ !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -683,7 +684,7 @@ jobs:
           --tooling-policy "$TEST_TOOLING_POLICY"
           --policy-revision "$TEST_POLICY_REVISION"
       - name: Preserve build-logic test diagnostics
-        if: always() && steps.build-logic.outcome == 'failure' && hashFiles('gradle/build-logic/build/test-results/test/TEST-*.xml') != ''
+        if: always() && steps.build-logic.outcome != 'success' && steps.build-logic.outcome != 'skipped' && hashFiles('gradle/build-logic/build/test-results/test/TEST-*.xml') != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-build-logic-test-results-${{ github.run_id }}-${{ github.run_attempt }}

@@ -58,7 +58,7 @@ class BuildLogicToolingTest(unittest.TestCase):
             self.assertEqual(runner._INIT, init.read_text())
             self.assertIn("test.classpath = test.classpath + project.files(jar)", init.read_text())
             self.assertIn("test.systemProperty('codexAgent.releaseToolingJar', jar)", init.read_text())
-            self.assertIn("test.maxHeapSize = '2g'", init.read_text())
+            self.assertNotIn("maxHeapSize", init.read_text())
             self.assertIn("test.maxParallelForks = Math.min(test.maxParallelForks, 2)", init.read_text())
             self.assertEqual([str(self.root / "gradlew"), "-p", "gradle/build-logic", "test",
                 "-Pkotlin.daemon.jvmargs=-Xmx2g",

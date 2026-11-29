@@ -6,7 +6,8 @@ name: Cache warm
 # caches are ref-scoped: only an entry written on refs/heads/main is readable
 # from every pull request. The entry holds only ~/.gradle/caches/modules-2
 # produced by one strict-verification resolution on a clean runner home; it is
-# never product bytes, and every verified consumer re-checks each artifact.
+# never product bytes. Its integrity rests on that strict verification at write
+# time and on main's branch protection (ordinary consumers do not re-verify).
 on:
   push:
     branches: [main]
@@ -58,7 +59,7 @@ jobs:
           set -euo pipefail
           # Fail closed unless the entry starts from a clean home: no restored or
           # other-key content may be saved under the exact main key.
-          if [ -e "$HOME/.gradle/caches/modules-2/files-2.1" ]; then
+          if [ -e "$HOME/.gradle/caches/modules-2" ]; then
             echo 'Gradle dependency cache is not clean before warming' >&2
             exit 1
           fi

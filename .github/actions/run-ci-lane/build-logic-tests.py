@@ -23,16 +23,16 @@ gradle.projectsEvaluated {
         project.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { test ->
             test.systemProperty('codexAgent.releaseToolingJar', jar)
             test.classpath = test.classpath + project.files(jar)
-            // Bound each test worker explicitly; the JVM default is a quarter of host RAM.
-            test.maxHeapSize = '2g'
+            // Test workers keep Gradle's 512m default heap; only the fork count is bounded here.
             test.maxParallelForks = Math.min(test.maxParallelForks, 2)
         }
     }
 }
 """
 _PATHS = {"evidence", "publicKey", "javaExecutable", "keyring", "keysDirectory"}
-# Explicit, bounded memory for the outer build: a small Gradle daemon (Kotlin compilation runs in the
-# Kotlin daemon), at most two workers (two test forks), and a 2 GiB Kotlin daemon shared with fixtures.
+# Bounded memory for the outer build. The savings come from at most two workers (two test forks) and
+# from no root daemon staying resident (step 6 runs --no-daemon). The daemon heap is 768m (Gradle's
+# default is 512m) because Kotlin compilation runs in the separate 2 GiB Kotlin daemon shared with fixtures.
 _GRADLE_JVM_ARGS = "-Dorg.gradle.jvmargs=-Xmx768m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
 _MAX_WORKERS = "--max-workers=2"
 _MONITOR_INTERVAL_SECONDS = 60
@@ -71,9 +71,10 @@ class _MemoryMonitor:
             lines.extend("pressure " + line for line in Path("/proc/pressure/memory").read_text().splitlines())
         except OSError:
             pass
-        # Largest resident processes (RSS KiB), with commands truncated to keep the log readable.
+        # Largest resident processes (RSS KiB) by executable name only: full command lines could
+        # carry -P/-D values into the job log.
         lines.extend(line[:200] for line in
-                     _capture(["ps", "-eo", "pid,rss,etimes,args", "--sort=-rss"]).splitlines()[:9])
+                     _capture(["ps", "-eo", "pid,rss,etimes,comm", "--sort=-rss"]).splitlines()[:9])
         oom = [line for line in _capture(["sudo", "-n", "dmesg", "-T"]).splitlines()
                if _OOM.search(line) and line not in self._seen]
         self._seen.update(oom)

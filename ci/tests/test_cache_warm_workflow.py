@@ -94,7 +94,7 @@ class CacheWarmWorkflowTest(unittest.TestCase):
 
     def test_warm_is_one_strict_resolution_from_a_clean_home_and_builds_nothing(self) -> None:
         self.assertIn("seed_sdk_gradle_dependencies(", self.warmer)
-        self.assertIn('if [ -e "$HOME/.gradle/caches/modules-2/files-2.1" ]; then', self.warmer)
+        self.assertIn('if [ -e "$HOME/.gradle/caches/modules-2" ]; then', self.warmer)
         self.assertIn("product-worker: 'true'", self.warmer)
         self.assertIn("cache-read-only: 'true'", self.warmer)
         self.assertNotIn("~/.konan", self.warmer)

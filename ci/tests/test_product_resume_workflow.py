@@ -454,7 +454,7 @@ class ProductResumeWorkflowTest(unittest.TestCase):
         self.assertNotIn("gradlew", workflow_job(self.workflow, "workflow-source-shards"))
         self.assertNotRegex(standalone, r"ciProductPhase|verifyRepository|verifyRuntime|verifySdk")
         diagnostics = build.split("      - name: Preserve build-logic test diagnostics\n", 1)[1].split("\n      - ", 1)[0]
-        self.assertIn("always() && steps.build-logic.outcome == 'failure'", diagnostics)
+        self.assertIn("always() && steps.build-logic.outcome != 'success' && steps.build-logic.outcome != 'skipped'", diagnostics)
         self.assertIn("hashFiles('gradle/build-logic/build/test-results/test/TEST-*.xml') != ''", diagnostics)
         self.assertIn("path: gradle/build-logic/build/test-results/test/TEST-*.xml", diagnostics)
         self.assertIn("if-no-files-found: error", diagnostics)
