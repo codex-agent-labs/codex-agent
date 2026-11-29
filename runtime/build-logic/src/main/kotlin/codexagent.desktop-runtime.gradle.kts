@@ -772,13 +772,23 @@ val packageJvmRuntimeEvidenceRunner = tasks.register<Zip>("packageJvmRuntimeEvid
     from(jvmTestRuntimeClasspath.map { files -> files.filter { it.isDirectory } }) { into("classes") }
     from(jvmTestRuntimeClasspath.map { files -> files.filter { it.isFile } }) { into("lib") }
 }
+// 9.5.1: the full JVM source suite (commonTest + desktopTest + jvmTest) moved here from the retired portable lane.
+val verifyJvmRuntimeSourceTests = tasks.register<VerifyRuntimeSourceTestsTask>("verifyJvmRuntimeSourceTests") {
+    group = "verification"
+    description = "Requires every declared common, desktop and JVM Runtime test to have run and passed on the JVM."
+    dependsOn("jvmTest")
+    suite.set("runtime-jvm-source-tests")
+    sourceRoots.from(listOf("commonTest", "desktopTest", "jvmTest").map { layout.projectDirectory.dir("src/$it/kotlin") })
+    results.set(layout.buildDirectory.dir("test-results/jvmTest"))
+    report.set(layout.buildDirectory.file("reports/runtime-source-tests/jvm.json"))
+}
 val jvmRuntimeBinaryPhaseRoot = layout.buildDirectory.dir("product-stage/runtime/jvm/binary")
 val jvmRuntimeBinaryOutputs = jvmRuntimeBinaryPhaseRoot.map { it.dir("outputs") }
 val jvmRuntimeJar = tasks.named<Jar>("jvmJar")
 val stageJvmRuntimeBinaryOutputs = tasks.register<Sync>("stageJvmRuntimeBinaryOutputs") {
     group = "distribution"
     description = "Stages the exact raw JVM Runtime binary outputs once."
-    dependsOn(jvmRuntimeJar, packageJvmRuntimeEvidenceRunner)
+    dependsOn(jvmRuntimeJar, packageJvmRuntimeEvidenceRunner, verifyJvmRuntimeSourceTests)
     into(jvmRuntimeBinaryOutputs)
     // Reusable raw identity follows the compatibility line; Maven keeps its exact release version.
     val rawJarName = "codex-agent-runtime-desktop-jvm-${desktopRuntimeCompatibilityVersion.get()}.jar"
