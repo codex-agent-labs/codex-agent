@@ -23,6 +23,33 @@ SPEC.loader.exec_module(recovery)
 SELECTOR = "ci/products/selection.py"
 
 
+# D39 (9.5.1): the first reviewed Runtime input change since the 2026-10 recovery. Until the re-pin rotation
+# moves RUNTIME_POSIX_CORRECTION, SDK_FROZEN_REVISION and the ci.yml handoff to the new signed aggregate,
+# these are the ONLY non-SDK phase inputs allowed to differ from the frozen revisions, and the set must be
+# exact (every listed path differs). The SDK recovery route fails closed meanwhile: recovery_acceptance.py
+# raises "SDK recovery changes frozen product inputs" for any such difference.
+REVIEWED_RUNTIME_CHANGES = frozenset({
+    "codex-agent-runtime-desktop/build.gradle.kts",
+    "runtime/build-logic/build.gradle.kts",
+    "runtime/build-logic/src/main/kotlin/RuntimeSourceTestVerification.kt",
+    "runtime/build-logic/src/main/kotlin/codexagent.desktop-runtime.gradle.kts",
+})
+
+
+def _changed_paths(before, after):
+    changed = set()
+    for instance in before.keys() | after.keys():
+        old = {record["relativePath"]: record for record in before.get(instance, [])}
+        new = {record["relativePath"]: record for record in after.get(instance, [])}
+        changed |= {path for path in old.keys() | new.keys() if old.get(path) != new.get(path)}
+    return changed
+
+
+def _without_reviewed(inventories):
+    return {instance: [record for record in records if record["relativePath"] not in REVIEWED_RUNTIME_CHANGES]
+            for instance, records in inventories.items()}
+
+
 class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -65,8 +92,10 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         instances = tuple(recovery.PhaseInstanceId("runtime", target, "binary", target)
                           for target in ("linux-arm64", "linux-x64", "macos-arm64", "macos-x64"))
         self.assertEqual("43860b0b3acdb51d23c69b1a01df8716bd2257d1", recovery.RUNTIME_POSIX_CORRECTION)
-        self.assertEqual(recovery._phase_git_inventories(root, recovery.RUNTIME_POSIX_CORRECTION, instances),
-                         recovery._phase_git_inventories(root, self.git(root, "rev-parse", "HEAD").strip(), instances))
+        corrected = recovery._phase_git_inventories(root, recovery.RUNTIME_POSIX_CORRECTION, instances)
+        current = recovery._phase_git_inventories(root, self.git(root, "rev-parse", "HEAD").strip(), instances)
+        self.assertLessEqual(_changed_paths(corrected, current), REVIEWED_RUNTIME_CHANGES)
+        self.assertEqual(_without_reviewed(corrected), _without_reviewed(current))
 
     def test_runtime_recovery_stops_before_phase10_sdk_and_legacy_builds(self):
         source = (HELPER.parents[3] / '.github/workflows/product-validation.yml').read_text()
@@ -127,8 +156,11 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         self.assertEqual(locator['originalProducer']['tree'],
                          self.git(root, 'rev-parse', recovery.SDK_FROZEN_REVISION + '^{tree}').strip())
         instances = tuple(p for p in recovery.PHASE_INSTANCE_IDS if p.product != 'sdk')
-        self.assertEqual(recovery._phase_git_inventories(root, recovery.SDK_FROZEN_REVISION, instances),
-                         recovery._phase_git_inventories(root, self.git(root, 'rev-parse', 'HEAD').strip(), instances))
+        frozen = recovery._phase_git_inventories(root, recovery.SDK_FROZEN_REVISION, instances)
+        current = recovery._phase_git_inventories(root, self.git(root, 'rev-parse', 'HEAD').strip(), instances)
+        # Exact: every reviewed path differs and nothing else does (D39).
+        self.assertEqual(REVIEWED_RUNTIME_CHANGES, _changed_paths(frozen, current))
+        self.assertEqual(_without_reviewed(frozen), _without_reviewed(current))
 
     def test_runtime_recovery_skips_all_sdk_jobs_even_with_successful_runtime(self):
         source = (HELPER.parents[3] / '.github/workflows/product-validation.yml').read_text()
