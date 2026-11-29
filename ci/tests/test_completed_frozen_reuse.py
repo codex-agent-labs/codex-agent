@@ -1,8 +1,10 @@
 """Completed semantic reuse with synthetic native/Git observations, never hosted acceptance."""
 import copy
 from contextlib import ExitStack, contextmanager
+import inspect
 import io
 import os
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -1717,6 +1719,50 @@ class CompletedFrozenReuseTest(unittest.TestCase):
                     finally:
                         release.set()
                     self.assertFalse(paths[0].exists())
+
+    def test_changed_inputs_fall_back_to_cold_build_but_scope_disagreement_still_fails(self):
+        # S32 (campaign 46306893786): a batch that changes Contract metadata inputs must build cold, not abort
+        # the plan. Only QualificationInputsChanged falls back; any other incompatibility still raises.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            plan_path, policy_path = root / 'plan.json', root / 'policy.json'
+            policy = dict(schemaVersion=1, kind='completed-frozen-reuse', consumerCommit='c' * 40,
+                verifierPolicySha256=POLICY, artifactId=71, artifactSha256='sha256:' + 'e' * 64,
+                runId=72, runAttempt=1, signerCommit='b' * 40, sourceCommit='a' * 40)
+            plan_path.write_bytes(b'current plan')
+            inventory.write_canonical_json(policy_path, policy)
+            values = dict(plan=plan_path, repository_root=root, completed_frozen_policy=policy_path)
+            changed = qualification.QualificationInputsChanged(
+                'Requalification requires unchanged complete Contract evidence')
+            self.assertIsInstance(changed, qualification.QualificationIncompatible)
+            for defer in (False, True):
+                with self.subTest(defer=defer), \
+                        patch.object(product_reuse, '_validate_plan', return_value={'validationCommit': 'd' * 40}), \
+                        patch.object(qualification, 'fetch_completed_frozen', side_effect=changed), \
+                        patch.object(qualification.sys, 'stderr', new_callable=io.StringIO) as log:
+                    with qualification.completed_frozen_options(dict(values), defer=defer) as options:
+                        if defer:
+                            self.assertIsNone(options['completed_frozen_future'].result(timeout=5))
+                        else:
+                            self.assertEqual({}, options)
+                    self.assertIn('::warning::[route:completed-reuse:inputs-changed] reused=false: '
+                                  'Requalification requires unchanged complete Contract evidence', log.getvalue())
+                scope = qualification.QualificationIncompatible('consumer differs [scope:consumer]')
+                with self.subTest(defer=defer, failure='scope'), \
+                        patch.object(product_reuse, '_validate_plan', return_value={'validationCommit': 'd' * 40}), \
+                        patch.object(qualification, 'fetch_completed_frozen', side_effect=scope):
+                    with self.assertRaisesRegex(qualification.QualificationIncompatible, 'scope:consumer'):
+                        with qualification.completed_frozen_options(dict(values), defer=defer) as options:
+                            if defer:
+                                options['completed_frozen_future'].result(timeout=5)
+
+    def test_restriction_reports_input_drift_with_the_cold_build_subclass(self):
+        source = inspect.getsource(qualification._restrict_completed_reuse)
+        for message in ('changes public trust', 'changes current authorities or versions',
+                        'requires unchanged complete Contract evidence'):
+            with self.subTest(message=message):
+                self.assertRegex(source, r'raise QualificationInputsChanged\("Requalification ' + re.escape(message))
+        self.assertNotIn('raise QualificationIncompatible(', source)
 
     def test_sdk_join_requires_exact_completed_receipts_and_signed_checkpoint(self):
         with tempfile.TemporaryDirectory() as temporary:
