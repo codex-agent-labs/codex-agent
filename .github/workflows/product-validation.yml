@@ -665,7 +665,16 @@ jobs:
           policy-revision: ${{ needs.plan.outputs.validation_commit }}
       - name: Provision declared plugins for offline build-logic fixtures
         if: '!inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && needs.plan.outputs.event_authorized == ''true'' && needs.plan.outputs.remote_build_authorized == ''true'''
-        run: ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g --no-configuration-cache --stacktrace
+        # Online plugin resolution on a cold main cache: the plugin portal refuses transiently (kotlin-dsl,
+        # four campaigns in 9.5). Retry the same command, unchanged, at most three times with backoff.
+        run: |
+          for attempt in 1 2 3; do
+            if ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g --no-configuration-cache --stacktrace; then exit 0; fi
+            [ "$attempt" = 3 ] && break
+            echo "::warning::Plugin provisioning attempt $attempt failed; retrying in $((attempt * 45)) s"
+            sleep $((attempt * 45))
+          done
+          exit 1
       - name: Verify standalone build logic and isolated offline fixtures
         id: build-logic
         if: '!inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && needs.plan.outputs.event_authorized == ''true'' && needs.plan.outputs.remote_build_authorized == ''true'''
