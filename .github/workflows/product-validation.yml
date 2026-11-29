@@ -687,11 +687,13 @@ jobs:
           --tooling-policy "$TEST_TOOLING_POLICY"
           --policy-revision "$TEST_POLICY_REVISION"
       - name: Preserve build-logic test diagnostics
-        if: always() && steps.build-logic.outcome == 'failure' && hashFiles('gradle/build-logic/build/test-results/test/TEST-*.xml') != ''
+        if: always() && steps.build-logic.outcome == 'failure' && hashFiles('gradle/build-logic/build/test-results/test/TEST-*.xml', 'runtime/build-logic/build/test-results/test/TEST-*.xml') != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-build-logic-test-results-${{ github.run_id }}-${{ github.run_attempt }}
-          path: gradle/build-logic/build/test-results/test/TEST-*.xml
+          path: |
+            gradle/build-logic/build/test-results/test/TEST-*.xml
+            runtime/build-logic/build/test-results/test/TEST-*.xml
           if-no-files-found: error
           overwrite: false
           retention-days: 90
@@ -948,18 +950,18 @@ jobs:
       plan_control_id: ${{ steps.upload_plan_control.outputs.artifact-id }}
       plan_control_digest: ${{ steps.upload_plan_control.outputs.artifact-digest }}
       plan_digest: sha256:${{ steps.upload_plan.outputs.artifact-digest }}
-      product_matrix: ${{ steps.reviewed-runtime-selection.outputs.product_matrix }}
+      product_matrix: ${{ steps.product-selection.outputs.product_matrix }}
       contract_matrix: ${{ steps.product-selection.outputs.contract_matrix }}
       consumer_matrix: ${{ steps.impact.outputs.consumer_matrix }}
-      desktop_matrix: ${{ steps.reviewed-runtime-selection.outputs.desktop_matrix }}
-      any_desktop: ${{ steps.reviewed-runtime-selection.outputs.any_desktop }}
+      desktop_matrix: ${{ steps.retained-native-source-selection.outputs.legacy_matrix }}
+      any_desktop: ${{ steps.retained-native-source-selection.outputs.any_desktop }}
       retained_native_source_matrix: ${{ steps.source-validation-originals.outputs.matrix || '[]' }}
       retained_apple_source_miss: ${{ steps.source-validation-originals.outputs.swift_miss || 'false' }}
       reused_source_lanes: ${{ steps.source-validation-originals.outputs.reused || '[]' }}
       retained_native_source: ${{ steps.retained-native-source-selection.outputs.enabled }}
-      reviewed_runtime: ${{ steps.reviewed-runtime-selection.outputs.enabled }}
-      reviewed_android: ${{ steps.reviewed-runtime-selection.outputs.android }}
-      reviewed_contracts: ${{ steps.reviewed-runtime-selection.outputs.contracts }}
+      reviewed_runtime: ${{ 'false' }}
+      reviewed_android: ${{ 'false' }}
+      reviewed_contracts: ${{ 'false' }}
       retained_apple: ${{ steps.retained-apple-selection.outputs.enabled }}
       retained_apple_reviewed: ${{ steps.retained-apple-selection.outputs.reviewed }}
       retained_apple_source: ${{ steps.retained-apple-selection.outputs.swift_source }}
@@ -976,7 +978,7 @@ jobs:
       lane_android_test: ${{ steps.impact.outputs.lane_android_test }}
       lane_android_metadata: ${{ steps.impact.outputs.lane_android_metadata }}
       lane_node_js: ${{ steps.impact.outputs.lane_node_js }}
-      lane_desktop_linux_arm64: ${{ steps.reviewed-runtime-selection.outputs.linux_arm64 }}
+      lane_desktop_linux_arm64: ${{ steps.impact.outputs.lane_desktop_linux_arm64 }}
       lane_desktop_linux_arm64_build: ${{ steps.impact.outputs.lane_desktop_linux_arm64_build }}
       lane_desktop_linux_arm64_test: ${{ steps.impact.outputs.lane_desktop_linux_arm64_test }}
       lane_desktop_linux_arm64_metadata: ${{ steps.impact.outputs.lane_desktop_linux_arm64_metadata }}
@@ -1387,54 +1389,6 @@ jobs:
               'swift_miss': str(swift and 'ios-swift-build' not in reused).lower(),
               'reused': json.dumps(reused, separators=(',', ':'))})
           PYCODE
-      - id: reviewed-runtime-selection
-        env:
-          ORDINARY_MODE: ${{ !inputs.fullReuseAcceptanceOnly && !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && !inputs.toolingOnly }}
-          AUTHORIZED: ${{ steps.event-authorization.outputs.authorized == 'true' && steps.impact.outputs.remote_build_authorized == 'true' }}
-          VALIDATION_REUSED: ${{ steps.validation-reuse.outputs.reused }}
-          NATIVE_READY: ${{ steps.product-reuse.outputs.native_resume_ready }}
-          NATIVE_FULL_REUSE: ${{ steps.product-reuse.outputs.native_resume_full_reuse }}
-          CANONICAL_CALLBACK: ${{ steps.retained-native-source-selection.outputs.enabled == 'true' || (steps.impact.outputs.lane_android == 'true' && (steps.impact.outputs.lane_android_test == 'true' || steps.impact.outputs.lane_android_metadata == 'true')) || steps.product-selection.outputs.retained_node_js == 'true' || steps.retained-consumer-selection.outputs.enabled == 'true' }}
-          TRUSTED_WORKFLOW_SHA: ${{ steps.publication.outputs.publisher-sha }}
-          TOOLING_MISS: ${{ steps.product-reuse.outputs.tooling_miss }}
-          PRODUCT_MATRIX: ${{ steps.product-selection.outputs.product_matrix }}
-          DESKTOP_MATRIX: ${{ steps.retained-native-source-selection.outputs.legacy_matrix }}
-          ANY_DESKTOP: ${{ steps.retained-native-source-selection.outputs.any_desktop }}
-          LINUX_ARM64: ${{ steps.impact.outputs.lane_desktop_linux_arm64 }}
-        run: |
-          python3 -B - <<'PYCODE'
-          import importlib.util, json, os, sys
-          from pathlib import Path
-          sys.path.insert(0, str(Path('ci').resolve()))
-          from reuse import github_output
-          flags = [os.environ[key] for key in ('ORDINARY_MODE', 'AUTHORIZED', 'VALIDATION_REUSED', 'NATIVE_READY', 'NATIVE_FULL_REUSE', 'CANONICAL_CALLBACK')]
-          if any(v not in ('', 'true', 'false') for v in flags):
-              raise ValueError('Invalid reviewed Runtime selection')
-          product, desktop = os.environ['PRODUCT_MATRIX'], os.environ['DESKTOP_MATRIX']
-          any_desktop, linux = os.environ['ANY_DESKTOP'], os.environ['LINUX_ARM64']
-          selected = {}
-          if os.environ['TOOLING_MISS'] not in ('', 'true', 'false'):
-              raise ValueError('Invalid reviewed Contract tooling state')
-          if flags == ['true', 'true', 'false', 'true', 'true', 'true']:
-              spec = importlib.util.spec_from_file_location('runtime_reviewed_selection',
-                  Path('.github/actions/run-ci-lane/runtime_reviewed_validation.py'))
-              reader = importlib.util.module_from_spec(spec)
-              spec.loader.exec_module(reader)
-              plan = json.loads(Path('build/ci/impact-plan.json').read_text())
-              selected = reader.select_reviewed_runtime_routing(plan, root=Path.cwd(),
-                  trusted_workflow_sha=os.environ['TRUSTED_WORKFLOW_SHA'], enabled=True,
-                  tooling_miss=os.environ['TOOLING_MISS'] != 'false')
-              if selected:
-                  product = json.dumps([row for row in json.loads(product) if row['lane'] not in selected], separators=(',', ':'))
-                  desktop_rows = [row for row in json.loads(desktop) if row['lane'] not in selected]
-                  desktop = json.dumps(desktop_rows, separators=(',', ':'))
-                  linux = 'false' if 'desktop-linux-arm64' in selected else linux
-                  any_desktop = str(bool(desktop_rows) or linux == 'true').lower()
-          github_output(Path(os.environ['GITHUB_OUTPUT']), {'enabled': str(bool(selected)).lower(),
-              'product_matrix': product, 'desktop_matrix': desktop,
-              'any_desktop': any_desktop, 'linux_arm64': linux,
-              'android': str('android' in selected).lower(), 'contracts': str('contracts' in selected).lower()})
-          PYCODE
       # Diagnostic only: explains every route above that does not apply. It reads
       # the decisions' outputs as data and writes none of them.
       - id: route-explain
@@ -1451,13 +1405,13 @@ jobs:
           APPLE_CALLBACK: ${{ (steps.impact.outputs.lane_android == 'true' && (steps.impact.outputs.lane_android_test == 'true' || steps.impact.outputs.lane_android_metadata == 'true')) || steps.product-selection.outputs.retained_node_js == 'true' || steps.retained-consumer-selection.outputs.enabled == 'true' }}
           TRUSTED_WORKFLOW_SHA: ${{ steps.publication.outputs.publisher-sha }}
           TOOLING_MISS: ${{ steps.product-reuse.outputs.tooling_miss }}
-          REVIEWED_RUNTIME: ${{ steps.reviewed-runtime-selection.outputs.enabled }}
+          REVIEWED_RUNTIME: ${{ 'false' }}
           RETAINED_NODE_JS: ${{ steps.product-selection.outputs.retained_node_js }}
           RETAINED_NATIVE_SOURCE: ${{ steps.retained-native-source-selection.outputs.enabled }}
           RETAINED_CONSUMERS: ${{ steps.retained-consumer-selection.outputs.enabled }}
           RETAINED_APPLE: ${{ steps.retained-apple-selection.outputs.enabled }}
-          PRODUCT_MATRIX: ${{ steps.reviewed-runtime-selection.outputs.product_matrix }}
-          DESKTOP_MATRIX: ${{ steps.reviewed-runtime-selection.outputs.desktop_matrix }}
+          PRODUCT_MATRIX: ${{ steps.product-selection.outputs.product_matrix }}
+          DESKTOP_MATRIX: ${{ steps.retained-native-source-selection.outputs.legacy_matrix }}
           CONSUMER_MISSES: ${{ steps.retained-consumer-selection.outputs.matrix }}
           SOURCE_MISSES: ${{ steps.source-validation-originals.outputs.matrix }}
           SWIFT_MISS: ${{ steps.source-validation-originals.outputs.swift_miss }}
@@ -1597,32 +1551,6 @@ jobs:
           python3 -B .github/actions/run-ci-lane/route_reasons.py summarize --title 'Plan route summary' \
             --fail-on-required || rc=$?
           if [ "$rc" = 3 ]; then exit 1; fi
-
-  product:
-    name: product-${{ matrix.lane }}
-    if: >-
-      !inputs.fullReuseAcceptanceOnly && (!inputs.runtimeRecoveryOnly && always() && !cancelled() && needs.workflow-lint.result == 'success' && needs.plan.result == 'success' && inputs.sdkRecoveryOnly != true && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' && needs.plan.outputs.product_matrix != '[]')
-    needs: [workflow-lint, plan]
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.product_matrix) }}
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.plan.outputs.validation_commit }}
-      - uses: ./.github/actions/run-ci-lane
-        with:
-          lane: ${{ matrix.lane }}
-          plan-artifact: ${{ needs.plan.outputs.plan_artifact }}
-          validation-commit: ${{ needs.plan.outputs.validation_commit }}
-          validation-tree: ${{ needs.plan.outputs.validation_tree }}
-          build: ${{ matrix.build }}
-          test: ${{ matrix.test }}
-          metadata: ${{ matrix.metadata }}
-          node-version: ${{ contains(matrix.lane, 'node') && '24.18.0' || 'none' }}
 
   contract-validation:
     name: contract-validation
@@ -3847,27 +3775,8 @@ jobs:
       resumeOutputs: ${{ toJSON(needs.product-resume.outputs) }}
       trustedWorkflowSha: ${{ needs.plan.outputs.publisher_sha }}
       retainedNativeSource: true
-      linuxArm64: false
-      linuxArm64Build: false
-      linuxArm64Test: false
-      linuxArm64Metadata: false
     secrets:
       authority_read_token: ${{ secrets.REUSE_AUTHORITY_READ_TOKEN }}
-
-  desktop:
-    if: >-
-      !inputs.fullReuseAcceptanceOnly && (always() && !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' && needs.plan.outputs.any_desktop == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled'))
-    needs: [workflow-lint, plan, product]
-    uses: ./.github/workflows/desktop-runtime-evidence.yml
-    with:
-      planArtifact: ${{ needs.plan.outputs.plan_artifact }}
-      validationCommit: ${{ needs.plan.outputs.validation_commit }}
-      validationTree: ${{ needs.plan.outputs.validation_tree }}
-      matrix: ${{ needs.plan.outputs.desktop_matrix }}
-      linuxArm64: ${{ fromJSON(needs.plan.outputs.lane_desktop_linux_arm64) }}
-      linuxArm64Build: ${{ fromJSON(needs.plan.outputs.lane_desktop_linux_arm64_build) }}
-      linuxArm64Test: ${{ fromJSON(needs.plan.outputs.lane_desktop_linux_arm64_test) }}
-      linuxArm64Metadata: ${{ fromJSON(needs.plan.outputs.lane_desktop_linux_arm64_metadata) }}
 
   sdk-native-wrappers:
     if: >-
@@ -3956,7 +3865,7 @@ jobs:
   consumers:
     if: >-
       !inputs.fullReuseAcceptanceOnly && (needs.plan.outputs.retained_consumers != 'true' && always() && !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' && needs.plan.outputs.consumer_matrix != '[]' && (needs.plan.outputs.retained_android != 'true' || needs.product-resume.result == 'success') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled'))
-    needs: [workflow-lint, plan, product, android, android-runtime-evidence, desktop, apple, product-resume]
+    needs: [workflow-lint, plan, android, android-runtime-evidence, apple, product-resume]
     uses: ./.github/workflows/sdk-consumer-validation.yml
     with:
       planArtifact: ${{ needs.plan.outputs.plan_artifact }}
@@ -7736,7 +7645,7 @@ jobs:
        needs.plan.outputs.native_wrappers == 'true' || needs.plan.outputs.retained_node_js == 'true') &&
       !contains(needs.*.result, 'failure') &&
       !contains(needs.*.result, 'cancelled')
-    needs: [workflow-lint, plan, product, contract-validation, product-resume, runtime-linux-arm64-supervisor, runtime-workers-1, runtime-collect-1, runtime-workers-2, runtime-collect-2, runtime-workers-3, runtime-collect-3, runtime-workers-4, runtime-collect-4, runtime-continuation, runtime-signing-prepare-native, runtime-native-attestation, runtime-aggregate, runtime-collect-5, runtime-aggregate-continuation, runtime-signing-prepare-aggregate, runtime-aggregate-attestation, sdk-inputs, sdk-ios-binary-plan, sdk-ios-binary, sdk-collect-3, android, android-runtime-evidence, desktop, sdk-native-wrappers, apple, consumers, sdk-javascript, sdk-native-packages, sdk-ios-packages, sdk-javascript-metadata-result, sdk-native-result, sdk-android-binary-result, sdk-android-package-result, sdk-android-validation-result, sdk-android-metadata-result, sdk-completion, sdk-completion-full-reuse]
+    needs: [workflow-lint, plan, contract-validation, product-resume, runtime-linux-arm64-supervisor, runtime-workers-1, runtime-collect-1, runtime-workers-2, runtime-collect-2, runtime-workers-3, runtime-collect-3, runtime-workers-4, runtime-collect-4, runtime-continuation, runtime-signing-prepare-native, runtime-native-attestation, runtime-aggregate, runtime-collect-5, runtime-aggregate-continuation, runtime-signing-prepare-aggregate, runtime-aggregate-attestation, sdk-inputs, sdk-ios-binary-plan, sdk-ios-binary, sdk-collect-3, android, android-runtime-evidence, sdk-native-wrappers, apple, consumers, sdk-javascript, sdk-native-packages, sdk-ios-packages, sdk-javascript-metadata-result, sdk-native-result, sdk-android-binary-result, sdk-android-package-result, sdk-android-validation-result, sdk-android-metadata-result, sdk-completion, sdk-completion-full-reuse]
     uses: ./.github/workflows/sdk-binding-parity.yml
     with:
       validationCommit: ${{ needs.plan.outputs.validation_commit }}
@@ -7757,7 +7666,7 @@ jobs:
   merge-gate:
     name: CI / merge-gate
     if: always() && !inputs.toolingOnly
-    needs: [workflow-lint, plan, product, contract-validation, contract-phase10-pgp-authority, contract-phase10-maven, contract-phase10-output-record, product-resume, runtime-linux-arm64-supervisor, runtime-workers-1, runtime-collect-1, runtime-workers-2, runtime-collect-2, runtime-workers-3, runtime-collect-3, runtime-workers-4, runtime-collect-4, runtime-continuation, runtime-signing-prepare-native, runtime-native-attestation, runtime-aggregate, runtime-collect-5, runtime-aggregate-continuation, runtime-signing-prepare-aggregate, runtime-aggregate-attestation, runtime-phase10-maven, sdk-inputs, sdk-ios-binary-plan, sdk-ios-binary, sdk-collect-3, android, android-runtime-evidence, desktop, retained-native-source, retained-apple-source, retained-apple-package, sdk-native-wrappers, apple, consumers, retained-consumers, sdk-javascript, sdk-native-packages, sdk-ios-packages, sdk-javascript-metadata-result, sdk-native-result, sdk-android-binary-result, sdk-android-package-result, sdk-android-validation-result, sdk-android-metadata-result, sdk-completion, sdk-completion-full-reuse, sdk-catalog, sdk-parity, workflow-source-reuse, workflow-source-shards, workflow-source-checks]
+    needs: [workflow-lint, plan, contract-validation, contract-phase10-pgp-authority, contract-phase10-maven, contract-phase10-output-record, product-resume, runtime-linux-arm64-supervisor, runtime-workers-1, runtime-collect-1, runtime-workers-2, runtime-collect-2, runtime-workers-3, runtime-collect-3, runtime-workers-4, runtime-collect-4, runtime-continuation, runtime-signing-prepare-native, runtime-native-attestation, runtime-aggregate, runtime-collect-5, runtime-aggregate-continuation, runtime-signing-prepare-aggregate, runtime-aggregate-attestation, runtime-phase10-maven, sdk-inputs, sdk-ios-binary-plan, sdk-ios-binary, sdk-collect-3, android, android-runtime-evidence, retained-native-source, retained-apple-source, retained-apple-package, sdk-native-wrappers, apple, consumers, retained-consumers, sdk-javascript, sdk-native-packages, sdk-ios-packages, sdk-javascript-metadata-result, sdk-native-result, sdk-android-binary-result, sdk-android-package-result, sdk-android-validation-result, sdk-android-metadata-result, sdk-completion, sdk-completion-full-reuse, sdk-catalog, sdk-parity, workflow-source-reuse, workflow-source-shards, workflow-source-checks]
     runs-on: ubuntu-24.04
     outputs:
       retained_contributions_digest: ${{ steps.upload_retained_contributions.outputs.artifact-digest }}

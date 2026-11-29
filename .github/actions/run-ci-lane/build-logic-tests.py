@@ -28,6 +28,12 @@ gradle.projectsEvaluated {
 _PATHS = {"evidence", "publicKey", "javaExecutable", "keyring", "keysDirectory"}
 
 
+def _runtime_command(repository: Path) -> list[str]:
+    return [str(repository / "gradlew"), "-p", "runtime/build-logic", "test",
+            "-Pkotlin.daemon.jvmargs=-Xmx2g", "--no-build-cache",
+            "-PcodexAgent.hostedRuntimeBuildLogicSuite=true"]
+
+
 def run(*, repository_root: Path, tooling_policy: Path, policy_revision: str, tests=()) -> int:
     if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", policy_revision) is None:
         raise ValueError("An exact tooling policy revision is required")
@@ -61,15 +67,22 @@ def run(*, repository_root: Path, tooling_policy: Path, policy_revision: str, te
                 f"-DcodexAgent.verifiedTestTooling={jar}"]
             for selector in tests:
                 command.extend(("--tests", selector))
+            commands = [command]
+            if not tests:
+                # 9.5.1: the Runtime build logic (phase source-suite verifiers, evidence
+                # executors) is tested on every full run. It needs no tooling jar.
+                commands.append(_runtime_command(repository))
+            exits = []
             try:
-                result = subprocess.run(command, cwd=repository, check=False)
+                for selected in commands:
+                    exits.append(subprocess.run(selected, cwd=repository, check=False).returncode)
             except BaseException as error:
                 # Exit the owning capture normally so its lifetime checks also run
                 # after launch failures or interruption; then preserve the error.
                 failure = error
     if failure is not None:
         raise failure
-    return result.returncode
+    return next((code for code in exits if code != 0), 0)
 
 
 def main(argv=None) -> int:

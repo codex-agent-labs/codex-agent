@@ -143,12 +143,35 @@ val packageNodeBindingValidationRunner = tasks.register<Zip>("packageNodeBinding
     filePermissions { unix("0644") }
 }
 
+// 9.5.1: the full Node source suites run in the phase a test-only change re-selects (selection.py):
+// jsTest/webTest/commonTest re-select node-js binary, which already compiles the JS test program;
+// wasmJsTest re-selects only node-wasm validation, so the Wasm suite runs there on every Gradle host.
+fun registerNodeRuntimeSourceTestVerification(name: String, testTask: String, backendSourceSet: String, nameSuffix: String) =
+    tasks.register<VerifyRuntimeSourceTestsTask>(name) {
+        group = "verification"
+        description = "Requires every declared common, web and $backendSourceSet Runtime test to have run and passed in $testTask."
+        dependsOn(testTask)
+        suite.set("runtime-$testTask-source-tests")
+        sourceRoots.from(listOf("commonTest", "webTest", backendSourceSet).map { layout.projectDirectory.dir("src/$it/kotlin") })
+        executedClassPrefix.set("$testTask.")
+        executedNameSuffix.set(nameSuffix)
+        results.set(layout.buildDirectory.dir("test-results/$testTask"))
+        report.set(layout.buildDirectory.file("reports/runtime-source-tests/$testTask.json"))
+    }
+val verifyNodeJsRuntimeSourceTests =
+    registerNodeRuntimeSourceTestVerification("verifyNodeJsRuntimeSourceTests", "jsNodeTest", "jsTest", "[js, node]")
+val verifyNodeWasmRuntimeSourceTests =
+    registerNodeRuntimeSourceTestVerification("verifyNodeWasmRuntimeSourceTests", "wasmJsNodeTest", "wasmJsTest", "[wasmJs, node]")
+
 val nodeJsRuntimeBinaryPhaseRoot = layout.buildDirectory.dir("product-stage/runtime/node-js/binary")
 val nodeJsRuntimeBinaryOutputs = nodeJsRuntimeBinaryPhaseRoot.map { it.dir("outputs") }
 val stageNodeJsRuntimeBinaryOutputs = tasks.register<Sync>("stageNodeJsRuntimeBinaryOutputs") {
     group = "distribution"
     description = "Stages the exact raw Node JS Runtime binary outputs once."
-    dependsOn("jsProductionExecutableCompileSync", packageNodeRuntimeEvidenceRunner, packageNodeBindingValidationRunner)
+    dependsOn(
+        "jsProductionExecutableCompileSync", packageNodeRuntimeEvidenceRunner, packageNodeBindingValidationRunner,
+        verifyNodeJsRuntimeSourceTests,
+    )
     into(nodeJsRuntimeBinaryOutputs)
     from(layout.buildDirectory.dir("compileSync/js/main/productionExecutable/kotlin")) {
         include("*.js", "*.js.map", "*.d.ts")
@@ -546,6 +569,8 @@ registerNodeRuntimeValidation(
     "writeNodeWasmRuntimePackageOutputManifest",
     "nodeWasmRuntime",
 )
+
+tasks.named("stageNodeWasmRuntimeValidation") { dependsOn(verifyNodeWasmRuntimeSourceTests) }
 
 val nodeJsBindingValidationRoot =
     layout.buildDirectory.dir("product-stage/runtime/node-js/validation/node-js-binding")
