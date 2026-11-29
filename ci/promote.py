@@ -20,6 +20,7 @@ from impact import (
     LANES,
     M8_OWNER_LANES,
     NATIVE_WRAPPER_LANES,
+    native_wrappers_required,
     validate_legacy_lane_projection,
     validate_remote_build_authorization,
 )
@@ -32,6 +33,7 @@ from receipt import (
     validate_receipt,
     write_json,
 )
+from product_legacy import RETIRED_LANES
 from reuse import api_json, download_artifact, github_output
 
 
@@ -88,6 +90,9 @@ M11_VALIDATION_FILES = {
 SOURCE_VALIDATION_FILES = {"impact-plan.json", "validation-receipt.json"}
 PROMOTED_VALIDATION_FILES = SOURCE_VALIDATION_FILES | {"promotion-receipt.json"} | M11_VALIDATION_FILES
 M11_OWNER_LANES = M8_OWNER_LANES | frozenset(NATIVE_WRAPPER_LANES)
+# 9.5.1: retired Runtime lanes have no receipts, so promotions carry only the remaining lanes. A promotion
+# recorded before the retirement has a different lane set and is not a predecessor; a full validation bootstraps.
+PROMOTED_LANES = tuple(lane for lane in LANES if lane not in RETIRED_LANES)
 NATIVE_WRAPPER_LANGUAGES = {"python", "csharp", "rust", "cpp", "dart"}
 RETAINED_VALIDATION_PREFIX = "codex-agent-merge-group-retained-validation-"
 RETAINED_PROMOTION_FILE = "retained-promotion.json"
@@ -429,7 +434,7 @@ def validate_promotion_plan(value: dict[str, object]) -> dict[str, object]:
     if value.get("sourceAggregateArtifactName") != f"codex-agent-ci-validation-{final_tree}":
         raise ValueError("Source aggregate artifact name mismatch")
     lanes = value.get("lanes")
-    if not isinstance(lanes, dict) or set(lanes) != set(LANES):
+    if not isinstance(lanes, dict) or set(lanes) != set(PROMOTED_LANES):
         raise ValueError("Promotion must contain the complete lane set")
     for lane, item in lanes.items():
         if not isinstance(item, dict) or set(item) != PROMOTION_LANE_KEYS:
@@ -614,7 +619,7 @@ def predecessor_promotion_sources(
             validate_aggregate(root / "validation-receipt.json", prior_plan_value)
             source_names = {
                 lane: str(receipt["lanes"][lane]["promotedArtifactName"])
-                for lane in LANES
+                for lane in PROMOTED_LANES
             }
             if any(source_name not in artifacts for source_name in source_names.values()):
                 continue
@@ -1047,7 +1052,7 @@ def discover(arguments: argparse.Namespace) -> dict[str, object]:
             for lane in M11_OWNER_LANES
             if any(plan["lanes"][lane][action] for action in ("build", "test", "metadata"))
         )
-        if not current_m11_files and active_m11_owners:
+        if not current_m11_files and (active_m11_owners or native_wrappers_required(plan)):
             raise ValueError(
                 f"Validation is missing the M11 bundle while owner lanes are active: "
                 f"{active_m11_owners}"
@@ -1083,7 +1088,7 @@ def discover(arguments: argparse.Namespace) -> dict[str, object]:
                 missing_lanes.append(f"{lane}:{item['sourceArtifactName']}@{source_run}")
         if missing_lanes:
             raise ValueError(f"Validation receipt source artifacts are missing: {missing_lanes}")
-        absent = set(LANES) - set(lanes)
+        absent = set(PROMOTED_LANES) - set(lanes)
         carried_m11_root = temporary_root / "carried-m11"
         carried_native_wrapper_root = temporary_root / "carried-native-wrapper-packages"
         if absent:
@@ -1116,7 +1121,7 @@ def discover(arguments: argparse.Namespace) -> dict[str, object]:
                 carried_native_wrapper_root if not current_m11_files else None,
                 repository_root=root,
             ))
-        lanes = {lane: lanes[lane] for lane in LANES}
+        lanes = {lane: lanes[lane] for lane in PROMOTED_LANES}
         promotion_plan = validate_promotion_plan({
             "schemaVersion": SCHEMA_VERSION,
             "repository": arguments.repository,
@@ -1278,7 +1283,7 @@ def parser() -> argparse.ArgumentParser:
     lane.add_argument("--plan", type=Path, required=True)
     lane.add_argument("--aggregate", type=Path, required=True)
     lane.add_argument("--root", type=Path, required=True)
-    lane.add_argument("--lane", choices=LANES, required=True)
+    lane.add_argument("--lane", choices=PROMOTED_LANES, required=True)
     receipt = commands.add_parser("receipt")
     receipt.add_argument("--promotion-plan", type=Path, required=True)
     receipt.add_argument("--output", type=Path, required=True)

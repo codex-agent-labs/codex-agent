@@ -20,7 +20,9 @@ sys.path.insert(0, str(CI_ROOT))
 sys.path.insert(0, str(CI_ROOT / "tests"))
 
 from impact import LANES, _legacy_lane_states  # noqa: E402
+from product_legacy import RETIRED_LANES  # noqa: E402
 from promote import (  # noqa: E402
+    PROMOTED_LANES,
     M11_VALIDATION_FILES,
     PROMOTED_VALIDATION_FILES,
     already_promoted,
@@ -31,6 +33,7 @@ from promote import (  # noqa: E402
     validate_lane,
     validate_native_wrapper_packages,
     validate_plan,
+    validate_promotion_plan,
     validate_source_artifacts,
     verified_retained_promotion,
     wait_for_predecessor_promotion,
@@ -280,7 +283,12 @@ class PromotionTest(unittest.TestCase):
         self.assertFalse(result["already_promoted"])
         self.assertEqual(71, result["validation_run_id"])
         matrix = json.loads(result["matrix"])
-        self.assertEqual(list(LANES), [item["lane"] for item in matrix["include"]])
+        # 9.5.1: retired Runtime lanes are never promoted.
+        self.assertEqual(list(PROMOTED_LANES), [item["lane"] for item in matrix["include"]])
+        promotion = json.loads((output / "promotion-plan.json").read_text())
+        self.assertTrue(RETIRED_LANES.isdisjoint(promotion["lanes"]))
+        with self.assertRaisesRegex(ValueError, "complete lane set"):
+            validate_promotion_plan({**promotion, "lanes": {**promotion["lanes"], "portable": promotion["lanes"]["android"]}})
 
         downloaded = self.root / "downloaded-lane"
         safe_extract(self.lane_zip, downloaded)
@@ -431,7 +439,7 @@ class PromotionTest(unittest.TestCase):
         self.rebuild_aggregate_zip(set())
 
         predecessor = "b" * 40
-        absent = set(LANES) - {"android"}
+        absent = set(PROMOTED_LANES) - {"android"}
         carried = {
             lane: {
                 "sourceKind": "promotion",
@@ -474,7 +482,7 @@ class PromotionTest(unittest.TestCase):
         promotion = json.loads(
             (self.root / "incremental/promotion-plan.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(predecessor, promotion["lanes"]["portable"]["sourcePromotionCommit"])
+        self.assertEqual(predecessor, promotion["lanes"]["consumer-desktop"]["sourcePromotionCommit"])
 
     def test_pending_predecessor_does_not_fall_back_to_an_older_promotion(self) -> None:
         older_run = {

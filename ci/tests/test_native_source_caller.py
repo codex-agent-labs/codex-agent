@@ -113,7 +113,7 @@ class NativeSourceCallerTest(unittest.TestCase):
             self.run_code(code(NATIVE), {**env, 'HOST_RUNNER': 'windows-2025'})
 
     def test_worker_controls_only_parallel_and_legacy_bodies_preserved(self):
-        job = PARENT.split('  retained-native-source:\n', 1)[1].split('  desktop:\n', 1)[0]
+        job = PARENT.split('  retained-native-source:\n', 1)[1].split('  sdk-native-wrappers:\n', 1)[0]
         self.assertIn('needs: [workflow-lint, plan, product-resume]', job)
         self.assertIn('!inputs.sdkRecoveryOnly', job)
         self.assertIn('!inputs.fullReuseAcceptanceOnly', job)

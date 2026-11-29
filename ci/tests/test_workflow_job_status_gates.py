@@ -331,7 +331,6 @@ jobs:
                   "needs.plan.outputs.remote_build_authorized == 'true'",
                   "needs.plan.outputs.validation_reused != 'true'")
         specific = {
-            "product": ("needs.plan.outputs.product_matrix != '[]'",),
             "android": ("needs.plan.outputs.reviewed_android != 'true'", "needs.plan.outputs.lane_android == 'true'"),
         }
         for name, extra in specific.items():

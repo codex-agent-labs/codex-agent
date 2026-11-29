@@ -225,7 +225,7 @@ WORKFLOW = (ROOT / ".github/workflows/product-validation.yml").read_text(encodin
 
 def job(name):
     if name == "plan":  # The plan job itself contains a blank line.
-        return WORKFLOW.split("\n  plan:\n", 1)[1].split("\n  product:\n", 1)[0]
+        return WORKFLOW.split("\n  plan:\n", 1)[1].split("\n  contract-validation:\n", 1)[0]
     return WORKFLOW.split(f"\n  {name}:\n", 1)[1].split("\n\n  ", 1)[0]
 
 
@@ -686,7 +686,7 @@ class PlanWorkflowRouteTest(unittest.TestCase):
         ids = [step.split("\n", 1)[0].removeprefix("id: ") for step in steps[1:]]
         self.assertEqual("route-summary", ids[-1])
         self.assertLess(ids.index("same-pr-catalog-preflight"), ids.index("product-reuse"))
-        self.assertLess(ids.index("reviewed-runtime-selection"), ids.index("route-explain"))
+        self.assertNotIn("reviewed-runtime-selection", ids)
         explain = next(step for step in steps if step.startswith("id: route-explain"))
         preflight = next(step for step in steps if step.startswith("id: same-pr-catalog-preflight"))
         for step in (explain, preflight):
@@ -706,16 +706,13 @@ class PlanWorkflowRouteTest(unittest.TestCase):
     def test_explain_step_mirrors_the_selection_flag_expressions(self):
         plan = job("plan")
         explain = plan.split("      - id: route-explain\n", 1)[1].split("\n      - ", 1)[0]
-        selection = plan.split("      - id: reviewed-runtime-selection\n", 1)[1].split("\n      - ", 1)[0]
         apple = plan.split("      - id: retained-apple-selection\n", 1)[1].split("\n      - ", 1)[0]
         consumers = plan.split("      - id: retained-consumer-selection\n", 1)[1].split("\n      - ", 1)[0]
 
         def value(text, name):
             return text.split(f"\n          {name}: ", 1)[1].split("\n", 1)[0]
-        for name in ("ORDINARY_MODE", "AUTHORIZED", "VALIDATION_REUSED", "NATIVE_READY", "NATIVE_FULL_REUSE",
-                     "TRUSTED_WORKFLOW_SHA", "TOOLING_MISS"):
-            self.assertEqual(value(selection, name), value(explain, name), name)
-        self.assertEqual(value(selection, "CANONICAL_CALLBACK"), value(explain, "REVIEWED_CALLBACK"))
+        # 9.5.1 retired the reviewed-Runtime route; its explanation input is a constant.
+        self.assertEqual("${{ 'false' }}", value(explain, "REVIEWED_RUNTIME"))
         self.assertEqual(value(apple, "CANONICAL_CALLBACK"), value(explain, "APPLE_CALLBACK"))
         self.assertEqual(value(consumers, "CONSUMER_MODE"), value(explain, "CONSUMER_MODE"))
 
