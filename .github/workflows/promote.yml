@@ -31,23 +31,11 @@ jobs:
       matrix: ${{ steps.discover.outputs.matrix }}
       validation_run_id: ${{ steps.discover.outputs.validation_run_id }}
       promoted_aggregate: ${{ steps.discover.outputs.promoted_aggregate }}
-      validation_kind: ${{ steps.discover.outputs.validation_kind }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-      # Retained-path (A') promotions, including a retained predecessor, are re-verified with
-      # gh attestation verify, which must be the pinned, SHA-256-checked gh 2.102.0: no fallback.
-      - id: native-gh
-        run: bash .github/actions/restore-reuse-qualification/install-gh.sh
-      - name: Require the pinned gh
-        env:
-          SUPPORTED: ${{ steps.native-gh.outputs.supported }}
-        run: |
-          test "$SUPPORTED" = true
-          version="$(gh --version)"
-          [[ "${version%%$'\n'*}" == 'gh version 2.102.0 '* ]]
       - id: discover
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -109,7 +97,7 @@ jobs:
           retention-days: 90
 
   cache-seeds:
-    if: needs.discover.outputs.already_promoted != 'true' && needs.discover.outputs.validation_kind != 'retained'
+    if: needs.discover.outputs.already_promoted != 'true'
     needs: discover
     continue-on-error: true
     strategy:
@@ -203,7 +191,6 @@ jobs:
     if: >-
       always() && needs.discover.result == 'success' &&
       needs.discover.outputs.already_promoted != 'true' &&
-      needs.discover.outputs.validation_kind != 'retained' &&
       (needs.lanes.result == 'success' || needs.lanes.result == 'skipped')
     needs: [discover, lanes]
     runs-on: ubuntu-24.04

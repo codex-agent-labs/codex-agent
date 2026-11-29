@@ -941,7 +941,6 @@ def _control_selection(path: str) -> set[PhaseInstanceId] | None:
         ".github/workflows/promote.yml": set(ALL_METADATA),
         ".github/workflows/publish.yml": set(ALL_METADATA),
         ".github/workflows/release-candidate.yml": set(ALL_METADATA),
-        ".github/workflows/cache-warm.yml": set(),  # Strict-verified dependency cache only, never product bytes.
     }
     if path in workflows:
         return workflows[path]
