@@ -39,7 +39,7 @@ class RuntimePhase10DispatchWorkflowTest(unittest.TestCase):
 
     def test_merge_gate_requires_both_record_and_transport_uploads(self):
         gate = CI.read_text(encoding="utf-8").split("  merge-gate:\n", 1)[1]
-        self.assertIn("needs: [product-validation, build-logic-diagnostics, sdk-failed-catalog-custody, runtime-toolchain-capture, runtime-phase10-record, contract-phase10-record, sdk-phase10-authority, sdk-phase10-record, sdk-phase10-maven-sidecars, sdk-runtime-library-validation, runtime-library-authorizations]", gate)
+        self.assertIn("needs: [product-validation, ordinary-canary, build-logic-diagnostics, sdk-failed-catalog-custody, runtime-toolchain-capture, runtime-phase10-record, contract-phase10-record, sdk-phase10-authority, sdk-phase10-record, sdk-phase10-maven-sidecars, sdk-runtime-library-validation, runtime-library-authorizations]", gate)
         self.assertIn('test "$PRODUCT_VALIDATION_RESULT" = skipped', gate)
         self.assertIn('test "$SDK_CUSTODY_RESULT" = skipped', gate)
         self.assertIn('test "$RUNTIME_RECORD_RESULT" = success', gate)

@@ -30,7 +30,7 @@ class SdkPhase10AuthorityWorkflowTest(unittest.TestCase):
         script = textwrap.dedent(gate.split("        run: |\n", 1)[1])
         environment = {**os.environ, "EVENT": "workflow_dispatch", "PURPOSE": "sdk-phase10-authority",
             "DIAGNOSTICS_RESULT": "skipped",
-            "PRODUCT_VALIDATION_RESULT": "skipped", "SDK_CUSTODY_RESULT": "skipped",
+            "ORDINARY_CANARY_RESULT": "skipped", "PRODUCT_VALIDATION_RESULT": "skipped", "SDK_CUSTODY_RESULT": "skipped",
             "RUNTIME_RECORD_RESULT": "skipped", "CONTRACT_RECORD_RESULT": "skipped",
             "SDK_AUTHORITY_RESULT": "success", "SDK_AUTHORITY_ARTIFACT_ID": "123",
             "SDK_AUTHORITY_ARTIFACT_SHA256": "sha256:" + "a" * 64,

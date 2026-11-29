@@ -74,7 +74,7 @@ class ScheduledCanaryWiringTest(unittest.TestCase):
         self.assertIn("  ordinary-canary:\n    # Read-only: static ordinary-mode reachability and retained-input expiry "
                       "(ci/tests/ordinary_canary.py).\n    if: github.event_name == 'schedule'\n"
                       "    permissions:\n      actions: read\n      contents: read\n", self.text)
-        job = self.text[self.text.index("  ordinary-canary:\n"):self.text.index("  sdk-failed-catalog-custody:\n")]
+        job = self.text[self.text.index("  ordinary-canary:\n"):self.text.index("  product-validation:\n")]
         self.assertNotIn("secrets", job)
         self.assertNotIn("write", job)
         self.assertIn("persist-credentials: false", job)

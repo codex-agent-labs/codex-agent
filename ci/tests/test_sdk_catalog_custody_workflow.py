@@ -27,11 +27,11 @@ class SdkCatalogCustodyWorkflowTest(unittest.TestCase):
         validation = workflow_job(caller, "product-validation")
         custody = workflow_job(caller, "sdk-failed-catalog-custody")
         gate = workflow_job(caller, "merge-gate")
-        self.assertIn("if: github.event_name != 'workflow_dispatch' || inputs.purpose == 'validation'", validation)
+        self.assertIn("if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.purpose == 'validation')", validation)
         self.assertIn("if: github.event_name == 'workflow_dispatch' && inputs.purpose == 'sdk-catalog-custody'", custody)
         self.assertIn("'SDK custody / complete' ||", gate)
         self.assertIn("if: always()", gate)
-        self.assertIn("needs: [product-validation, build-logic-diagnostics, sdk-failed-catalog-custody, runtime-toolchain-capture, runtime-phase10-record, contract-phase10-record, sdk-phase10-authority, sdk-phase10-record, sdk-phase10-maven-sidecars, sdk-runtime-library-validation, runtime-library-authorizations]", gate)
+        self.assertIn("needs: [product-validation, ordinary-canary, build-logic-diagnostics, sdk-failed-catalog-custody, runtime-toolchain-capture, runtime-phase10-record, contract-phase10-record, sdk-phase10-authority, sdk-phase10-record, sdk-phase10-maven-sidecars, sdk-runtime-library-validation, runtime-library-authorizations]", gate)
         gate_script = textwrap.dedent(gate.split("        run: |\n", 1)[1])
         for event, purpose, product, custody_result, accepted in (
                 ("pull_request", "", "success", "skipped", True),
@@ -40,7 +40,7 @@ class SdkCatalogCustodyWorkflowTest(unittest.TestCase):
                 ("workflow_dispatch", "sdk-catalog-custody", "success", "success", False),
                 ("workflow_dispatch", "other", "skipped", "skipped", False)):
             environment = {**os.environ, "EVENT": event, "PURPOSE": purpose,
-                "PRODUCT_VALIDATION_RESULT": product, "SDK_CUSTODY_RESULT": custody_result,
+                "ORDINARY_CANARY_RESULT": "skipped", "PRODUCT_VALIDATION_RESULT": product, "SDK_CUSTODY_RESULT": custody_result,
                 "FULL_ACCEPTANCE_CURRENT": "true",
                 "TOOLCHAIN_CAPTURE_RESULT": "skipped", "DIAGNOSTICS_RESULT": "skipped",
                 "RUNTIME_RECORD_RESULT": "skipped", "CONTRACT_RECORD_RESULT": "skipped",
