@@ -118,7 +118,7 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
                         "trusted-job-name: product-validation / contract-validation / tooling-attestation"):
             self.assertIn(binding, capture)
         self.assertIn("if: always() && steps.build-logic.outcome == 'failure'", self.job)
-        self.assertIn("path: gradle/build-logic/build/test-results/test/TEST-*.xml", self.job)
+        self.assertIn("path: |\n            gradle/build-logic/build/test-results/test/TEST-*.xml\n            runtime/build-logic/build/test-results/test/TEST-*.xml\n", self.job)
         self.assertIn("if-no-files-found: error", self.job)
         self.assertIn("overwrite: false", self.job)
 

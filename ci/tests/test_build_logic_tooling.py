@@ -78,11 +78,43 @@ class BuildLogicToolingTest(unittest.TestCase):
         self.assertFalse(observed["jar"].exists())
         self.assertFalse(observed["init"].exists())
 
+    def test_a_full_run_also_tests_runtime_build_logic_without_the_jar(self):
+        commands = []
+
+        def execute(command, **kwargs):
+            commands.append(command)
+            self.assertEqual({"cwd": self.root, "check": False}, kwargs)
+            return subprocess.CompletedProcess(command, {1: 0, 2: 5}[len(commands)])
+
+        with patch.object(tooling, "_verify_capture", side_effect=lambda root, *args: root / "original.jar"), \
+                patch.object(tooling, "_verify_tooling_policy"), \
+                patch.object(runner.subprocess, "run", side_effect=execute):
+            self.assertEqual(5, runner.run(**self.options))
+        self.assertEqual(2, len(commands))
+        self.assertEqual(["-p", "gradle/build-logic", "test"], commands[0][1:4])
+        self.assertNotIn("--tests", commands[0])
+        self.assertEqual([str(self.root / "gradlew"), "-p", "runtime/build-logic", "test",
+                          "-Pkotlin.daemon.jvmargs=-Xmx2g", "--no-build-cache"], commands[1])
+        self.assertFalse(any("verifiedTestTooling" in value or "init-script" in value for value in commands[1]))
+
+    def test_the_first_failing_exit_is_preserved_and_both_suites_still_run(self):
+        commands = []
+
+        def execute(command, **kwargs):
+            commands.append(command)
+            return subprocess.CompletedProcess(command, 7 if len(commands) == 1 else 0)
+
+        with patch.object(tooling, "_verify_capture", side_effect=lambda root, *args: root / "original.jar"), \
+                patch.object(tooling, "_verify_tooling_policy"), \
+                patch.object(runner.subprocess, "run", side_effect=execute):
+            self.assertEqual(7, runner.run(**self.options))
+        self.assertEqual(2, len(commands))
+
     def test_real_capture_exit_rejects_mutation_even_after_failed_gradle(self):
         def execute(command, **kwargs):
-            jar = Path(next(value.split("=", 1)[1] for value in command
-                            if value.startswith("-DcodexAgent.verifiedTestTooling=")))
-            jar.write_bytes(b"mutated private executable")
+            for value in command:
+                if value.startswith("-DcodexAgent.verifiedTestTooling="):
+                    Path(value.split("=", 1)[1]).write_bytes(b"mutated private executable")
             return subprocess.CompletedProcess(command, 7)
 
         with patch.object(tooling, "_verify_capture", side_effect=lambda root, *args: root / "original.jar"), \

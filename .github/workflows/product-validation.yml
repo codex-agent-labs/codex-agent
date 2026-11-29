@@ -687,11 +687,13 @@ jobs:
           --tooling-policy "$TEST_TOOLING_POLICY"
           --policy-revision "$TEST_POLICY_REVISION"
       - name: Preserve build-logic test diagnostics
-        if: always() && steps.build-logic.outcome == 'failure' && hashFiles('gradle/build-logic/build/test-results/test/TEST-*.xml') != ''
+        if: always() && steps.build-logic.outcome == 'failure' && hashFiles('gradle/build-logic/build/test-results/test/TEST-*.xml', 'runtime/build-logic/build/test-results/test/TEST-*.xml') != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-build-logic-test-results-${{ github.run_id }}-${{ github.run_attempt }}
-          path: gradle/build-logic/build/test-results/test/TEST-*.xml
+          path: |
+            gradle/build-logic/build/test-results/test/TEST-*.xml
+            runtime/build-logic/build/test-results/test/TEST-*.xml
           if-no-files-found: error
           overwrite: false
           retention-days: 90
