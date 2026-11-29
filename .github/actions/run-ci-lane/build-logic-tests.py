@@ -8,8 +8,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
@@ -23,85 +21,11 @@ gradle.projectsEvaluated {
         project.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { test ->
             test.systemProperty('codexAgent.releaseToolingJar', jar)
             test.classpath = test.classpath + project.files(jar)
-            // Test workers keep Gradle's 512m default heap; only the fork count is bounded here.
-            test.maxParallelForks = Math.min(test.maxParallelForks, 2)
         }
     }
 }
 """
 _PATHS = {"evidence", "publicKey", "javaExecutable", "keyring", "keysDirectory"}
-# Bounded memory for the outer build. The savings come from at most two workers (two test forks) and
-# from no root daemon staying resident (step 6 runs --no-daemon). The daemon heap is 768m (Gradle's
-# default is 512m) because Kotlin compilation runs in the separate 2 GiB Kotlin daemon shared with fixtures.
-_GRADLE_JVM_ARGS = "-Dorg.gradle.jvmargs=-Xmx768m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
-_MAX_WORKERS = "--max-workers=2"
-_MONITOR_INTERVAL_SECONDS = 60
-_OOM = re.compile(r"out of memory|oom-kill|oom_reaper|invoked oom-killer|killed process", re.IGNORECASE)
-
-
-def _capture(argv, timeout=20) -> str:
-    # Popen directly so the sampler never shares the runner's patched or blocking launch path.
-    try:
-        process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   stdin=subprocess.DEVNULL, text=True)
-    except OSError as error:
-        return f"<{argv[0]} unavailable: {error}>"
-    try:
-        return process.communicate(timeout=timeout)[0]
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.communicate()
-        return f"<{argv[0]} timed out>"
-
-
-class _MemoryMonitor:
-    """Print host memory, the largest processes and new kernel OOM lines into the job log."""
-
-    def __init__(self, interval=_MONITOR_INTERVAL_SECONDS, emit=None):
-        self._interval = interval
-        self._emit = emit or (lambda text: print(text, file=sys.stderr, flush=True))
-        self._stop = threading.Event()
-        self._seen = set()
-        self._thread = threading.Thread(target=self._loop, name="build-logic-memory-monitor", daemon=True)
-
-    def sample(self, label: str) -> None:
-        # Plain prefixed lines, not a log group: Gradle output interleaves from the other process.
-        lines = [f"{label} {time.strftime('%H:%M:%S')}", *_capture(["free", "-m"]).splitlines()]
-        try:
-            lines.extend("pressure " + line for line in Path("/proc/pressure/memory").read_text().splitlines())
-        except OSError:
-            pass
-        # Largest resident processes (RSS KiB) by executable name only: full command lines could
-        # carry -P/-D values into the job log.
-        lines.extend(line[:200] for line in
-                     _capture(["ps", "-eo", "pid,rss,etimes,comm", "--sort=-rss"]).splitlines()[:9])
-        oom = [line for line in _capture(["sudo", "-n", "dmesg", "-T"]).splitlines()
-               if _OOM.search(line) and line not in self._seen]
-        self._seen.update(oom)
-        lines.append(f"kernel OOM lines: {len(oom) or 'none'} new")
-        lines.extend(oom)
-        self._emit("\n".join("[memory-monitor] " + line for line in lines))
-
-    def _safe_sample(self, label: str) -> None:
-        try:
-            self.sample(label)
-        except Exception as error:  # Diagnostics must never change the build outcome.
-            self._emit(f"[memory-monitor] {label} sample failed: {error!r}")
-
-    def _loop(self) -> None:
-        while not self._stop.wait(self._interval):
-            self._safe_sample("periodic")
-
-    def __enter__(self):
-        self._safe_sample("start")
-        self._thread.start()
-        return self
-
-    def __exit__(self, *exc):
-        self._stop.set()
-        self._thread.join(timeout=self._interval + 30)
-        self._safe_sample("end")
-        return False
 
 
 def run(*, repository_root: Path, tooling_policy: Path, policy_revision: str, tests=()) -> int:
@@ -131,18 +55,14 @@ def run(*, repository_root: Path, tooling_policy: Path, policy_revision: str, te
             init = Path(temporary) / "verified-tooling.init.gradle"
             init.write_text(_INIT, encoding="utf-8")
             command = [str(repository / "gradlew"), "-p", "gradle/build-logic", "test",
-                "-Pkotlin.daemon.jvmargs=-Xmx2g", _GRADLE_JVM_ARGS, _MAX_WORKERS, "--configuration-cache",
+                "-Pkotlin.daemon.jvmargs=-Xmx2g", "--configuration-cache",
                 "--configuration-cache-problems=fail", "--no-build-cache",
                 "-x", "releaseToolingJar", "--init-script", str(init),
                 f"-DcodexAgent.verifiedTestTooling={jar}"]
             for selector in tests:
                 command.extend(("--tests", selector))
             try:
-                if os.environ.get("GITHUB_ACTIONS") == "true":
-                    with _MemoryMonitor():
-                        result = subprocess.run(command, cwd=repository, check=False)
-                else:
-                    result = subprocess.run(command, cwd=repository, check=False)
+                result = subprocess.run(command, cwd=repository, check=False)
             except BaseException as error:
                 # Exit the owning capture normally so its lifetime checks also run
                 # after launch failures or interruption; then preserve the error.
