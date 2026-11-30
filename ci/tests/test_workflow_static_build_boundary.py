@@ -117,7 +117,7 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
                         "trusted-workflow-path: .github/workflows/contract-validation.yml",
                         "trusted-job-name: product-validation / contract-validation / tooling-attestation"):
             self.assertIn(binding, capture)
-        self.assertIn("if: always() && steps.build-logic.outcome == 'failure'", self.job)
+        self.assertIn("if: always() && steps.build-logic.outcome != 'success' && steps.build-logic.outcome != 'skipped'", self.job)
         self.assertIn("path: |\n            gradle/build-logic/build/test-results/test/TEST-*.xml\n            runtime/build-logic/build/test-results/test/TEST-*.xml\n", self.job)
         self.assertIn("if-no-files-found: error", self.job)
         self.assertIn("overwrite: false", self.job)
@@ -125,7 +125,8 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
     def test_plugin_provisioning_retries_the_same_command_at_most_three_times(self):
         step = self.job.split("      - name: Provision declared plugins for offline build-logic fixtures\n", 1)[1]
         step = step.split("\n      - name: ", 1)[0]
-        command = "./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g --no-configuration-cache --stacktrace"
+        # --no-daemon (D16): the root build daemon must not stay resident beside the build-logic tests.
+        command = "./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g --no-daemon --no-configuration-cache --stacktrace"
         self.assertEqual(1, step.count(command))
         self.assertIn("for attempt in 1 2 3; do", step)
         self.assertIn(f"if {command}; then exit 0; fi", step)

@@ -58,8 +58,12 @@ class BuildLogicToolingTest(unittest.TestCase):
             self.assertEqual(runner._INIT, init.read_text())
             self.assertIn("test.classpath = test.classpath + project.files(jar)", init.read_text())
             self.assertIn("test.systemProperty('codexAgent.releaseToolingJar', jar)", init.read_text())
+            self.assertNotIn("maxHeapSize", init.read_text())
+            self.assertIn("test.maxParallelForks = Math.min(test.maxParallelForks, 2)", init.read_text())
             self.assertEqual([str(self.root / "gradlew"), "-p", "gradle/build-logic", "test",
-                "-Pkotlin.daemon.jvmargs=-Xmx2g", "--configuration-cache",
+                "-Pkotlin.daemon.jvmargs=-Xmx2g",
+                "-Dorg.gradle.jvmargs=-Xmx768m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8",
+                "--max-workers=2", "--configuration-cache",
                 "--configuration-cache-problems=fail", "--no-build-cache", "-x", "releaseToolingJar",
                 "--init-script", str(init), f"-DcodexAgent.verifiedTestTooling={jar}",
                 "--tests", "SdkVerificationTaskGraphTest"], command)
@@ -94,7 +98,8 @@ class BuildLogicToolingTest(unittest.TestCase):
         self.assertEqual(["-p", "gradle/build-logic", "test"], commands[0][1:4])
         self.assertNotIn("--tests", commands[0])
         self.assertEqual([str(self.root / "gradlew"), "-p", "runtime/build-logic", "test",
-                          "-Pkotlin.daemon.jvmargs=-Xmx2g", "--no-build-cache",
+                          "-Pkotlin.daemon.jvmargs=-Xmx2g", runner._GRADLE_JVM_ARGS, runner._MAX_WORKERS,
+                          "--no-build-cache",
                           "-PcodexAgent.hostedRuntimeBuildLogicSuite=true"], commands[1])
         self.assertFalse(any("verifiedTestTooling" in value or "init-script" in value for value in commands[1]))
 
@@ -110,6 +115,65 @@ class BuildLogicToolingTest(unittest.TestCase):
                 patch.object(runner.subprocess, "run", side_effect=execute):
             self.assertEqual(7, runner.run(**self.options))
         self.assertEqual(2, len(commands))
+
+    def test_actions_runs_are_wrapped_in_the_memory_monitor_and_local_runs_are_not(self):
+        entered = []
+
+        class Monitor:
+            def __enter__(self):
+                entered.append("enter")
+
+            def __exit__(self, *exc):
+                entered.append("exit")
+                return False
+
+        def execute(command, **kwargs):
+            entered.append("gradle")
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(tooling, "_verify_capture", side_effect=lambda root, *args: root / "original.jar"), \
+                patch.object(tooling, "_verify_tooling_policy"), \
+                patch.object(runner, "_MemoryMonitor", Monitor), \
+                patch.object(runner.subprocess, "run", side_effect=execute):
+            self.assertEqual(0, runner.run(**self.options))
+            self.assertEqual(["gradle", "gradle"], entered)
+            entered.clear()
+            with patch.dict("os.environ", {"GITHUB_ACTIONS": "true"}):
+                self.assertEqual(0, runner.run(**self.options))
+            # One monitor spans both suites (Contract and Runtime build logic).
+            self.assertEqual(["enter", "gradle", "gradle", "exit"], entered)
+
+    def test_memory_monitor_samples_memory_processes_and_only_new_oom_lines(self):
+        outputs = {
+            "free": "              total        used\nMem:          15995        9000\nSwap:          4095           0\n",
+            "ps": "".join(f"{pid} {pid * 10} 5 java -Xmx{pid}m\n" for pid in range(1, 20)),
+            "sudo": "[Sat] Out of memory: Killed process 42 (java)\n[Sat] eth0: link up\n",
+        }
+        with patch.object(runner, "_capture", side_effect=lambda argv, timeout=20: outputs[argv[0]]):
+            emitted = []
+            monitor = runner._MemoryMonitor(interval=3600, emit=emitted.append)
+            with monitor:
+                pass
+        self.assertEqual(2, len(emitted))
+        first, last = (text.splitlines() for text in emitted)
+        self.assertTrue(all(line.startswith("[memory-monitor] ") for line in first + last))
+        self.assertIn("[memory-monitor] Mem:          15995        9000", first)
+        self.assertEqual(9, sum(" java -Xmx" in line for line in first))
+        self.assertIn("[memory-monitor] [Sat] Out of memory: Killed process 42 (java)", first)
+        self.assertNotIn("link up", emitted[0])
+        self.assertIn("[memory-monitor] kernel OOM lines: 1 new", first)
+        self.assertIn("[memory-monitor] kernel OOM lines: none new", last)
+
+    def test_memory_monitor_failures_never_escape(self):
+        emitted = []
+        with patch.object(runner, "_capture", side_effect=RuntimeError("boom")):
+            with runner._MemoryMonitor(interval=3600, emit=emitted.append):
+                pass
+        self.assertEqual(2, len(emitted))
+        self.assertTrue(all("sample failed" in text for text in emitted))
+
+    def test_capture_reports_missing_commands_instead_of_raising(self):
+        self.assertIn("unavailable", runner._capture(["/nonexistent/codex-agent-memory-probe"]))
 
     def test_real_capture_exit_rejects_mutation_even_after_failed_gradle(self):
         def execute(command, **kwargs):
