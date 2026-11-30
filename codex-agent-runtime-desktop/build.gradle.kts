@@ -47,6 +47,9 @@ kotlin {
     }
 }
 
+// 9.5.1 (S39/S40): Kotlin/JS and Wasm IR links run one at a time (RuntimeWebLinkSerialization.kt).
+serializeKotlinWebLinks()
+
 rootProject.extensions.configure<NodeJsEnvSpec> { download.set(false) }
 extensions.configure<NodeJsEnvSpec> { download.set(false) }
 rootProject.extensions.configure<WasmNodeJsEnvSpec> { download.set(false) }
