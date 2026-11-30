@@ -80,9 +80,11 @@ case "$lane" in
       :codex-agent-runtime-ios:verifyIosLicensePackaging
       :codex-agent-runtime-ios:verifyIosReleaseBudgets
     )
+    # The Package.swift checksum is enforced on the authenticated release archive by the SDK iOS package phase
+    # (exportCodexAgentIosVerifiedDistribution -> verifyCodexAgentRemoteSwiftPackage). This lane archive has no
+    # sdk-compatibility.json, so its checksum can never equal Package.swift (FU-01); the lane records it only.
     [ "$metadata" != true ] || tasks+=(
       :codex-agent-runtime-ios:generateCodexAgentSwiftPackageChecksum
-      :codex-agent-runtime-ios:verifyCodexAgentRemoteSwiftPackage
       :codex-agent-runtime-ios:verifyIosReleaseBudgets
     )
     if [ "$metadata" = true ] && [ "$build" != true ]; then
