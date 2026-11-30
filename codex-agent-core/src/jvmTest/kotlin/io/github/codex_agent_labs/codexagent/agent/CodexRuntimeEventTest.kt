@@ -88,9 +88,11 @@ class CodexRuntimeEventTest {
             }
         }
         val client = CodexAgentClient({ process }, requestTimeoutMillis = 1_000)
+        // Hang guards only: a reader that blocks instead of failing still never completes and fails here. They are
+        // generous because nested Gradle builds on a starved hosted runner overran 5 s (D30, S23 and S35).
         try {
             val overflow = async(start = CoroutineStart.UNDISPATCHED) {
-                withTimeout(5_000) {
+                withTimeout(HANG_GUARD_MILLIS) {
                     client.events
                         .onEach {
                             if (slowEntered.complete(Unit)) releaseSlow.await()
@@ -100,7 +102,7 @@ class CodexRuntimeEventTest {
                 }
             }
             client.sendTurn(ConversationId("thread-1"), AgentTurnRequest("hello"))
-            withTimeout(5_000) {
+            withTimeout(HANG_GUARD_MILLIS) {
                 slowEntered.await()
                 burstSent.await()
             }
@@ -225,3 +227,5 @@ class CodexRuntimeEventTest {
     }
 
 }
+
+private const val HANG_GUARD_MILLIS = 60_000L
