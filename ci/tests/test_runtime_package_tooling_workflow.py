@@ -115,6 +115,10 @@ class RuntimePackageToolingWorkflowTest(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/product-validation.yml').read_text()
         self.assertIn('package-tooling-run-id: ${{ vars.CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID }}', workflow)
         self.assertIn('--candidate-run-id "$TOOLING_RUN_ID"', selected)
+        # A stale or missing pin fails loudly, naming the pinned run and every miss reason.
+        self.assertIn('Pinned runtime-package tooling run $TOOLING_RUN_ID has no compatible artifact', selected)
+        self.assertIn('"$tooling_destination/discovery.json"', selected)
+        self.assertIn('vars.CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID is empty', selected)
         self.assertIn('tooling_destination="$RUNNER_TEMP/runtime-package-tooling"', selected)
         self.assertIn('--purpose runtime-package', selected)
         self.assertNotIn('workflow_runs', selected)
