@@ -12109,8 +12109,17 @@ def main(argv: list[str] | None = None) -> int:
                         "artifactSha256": getattr(arguments, f"{name}_control_sha256")}
                         for name in ("state", "release")}} if all(value is not None for value in controls) else {}))
             elif arguments.command == "prepare-contract-resume-controls":
-                prepare_contract_resume_controls(arguments.plan, arguments.discovery_root, arguments.state_root,
-                    arguments.destination, **semantic)
+                if "completed_frozen" in semantic:
+                    prepare_contract_resume_controls(arguments.plan, arguments.discovery_root, arguments.state_root,
+                        arguments.destination, **semantic)
+                elif not arguments.completed_frozen_policy:
+                    raise ValueError("Contract resume controls require the completed-reuse policy")
+                else:
+                    # completed_frozen_options declined the approved reuse because the current inputs changed
+                    # (it already warned). The Contract was built in this run, so there is nothing to resume and
+                    # no controls are published; consumers then authenticate the fresh state without them.
+                    print("::notice::[route:completed-reuse:inputs-changed] Contract resume controls not prepared",
+                          file=sys.stderr, flush=True)
             elif arguments.command == "prepare-contract-release-controls":
                 prepare_contract_release_controls(arguments.handoff_root, arguments.destination)
             elif arguments.command == "resume-products":

@@ -1756,6 +1756,32 @@ class CompletedFrozenReuseTest(unittest.TestCase):
                             if defer:
                                 options['completed_frozen_future'].result(timeout=5)
 
+    def test_declined_completed_reuse_publishes_no_contract_resume_controls(self):
+        # S34 (job 141524608921): after the cold fallback declined completed reuse, the controls command still
+        # demanded a completed capability and crashed. Declined reuse means the Contract was built in-run: publish
+        # nothing. Without any completed policy the command still refuses.
+        @contextmanager
+        def declined(arguments, **_):
+            yield {}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            destination = root / 'controls'
+            argv = ['prepare-contract-resume-controls', '--plan', str(root / 'plan.json'), '--discovery-root',
+                    str(root / 'discovery'), '--state-root', str(root / 'state'), '--destination', str(destination)]
+            with patch.object(qualification, 'completed_frozen_options', declined), \
+                    patch.object(product_reuse, 'prepare_contract_resume_controls') as prepare, \
+                    patch.object(product_reuse.sys, 'stderr', new_callable=io.StringIO) as log:
+                self.assertEqual(0, product_reuse.main([*argv, '--completed-frozen-policy', str(root / 'p.json')]))
+                prepare.assert_not_called()
+                self.assertFalse(destination.exists())
+                self.assertIn('[route:completed-reuse:inputs-changed] Contract resume controls not prepared',
+                              log.getvalue())
+                with self.assertRaises(SystemExit):
+                    product_reuse.main(argv)
+                prepare.assert_not_called()
+        workflow = (Path(__file__).resolve().parents[2] / '.github/workflows/contract-validation.yml').read_text()
+        self.assertIn("if: steps.prepare_resume_controls.outputs.prepared == 'true'", workflow)
+
     def test_restriction_reports_input_drift_with_the_cold_build_subclass(self):
         source = inspect.getsource(qualification._restrict_completed_reuse)
         for message in ('changes public trust', 'changes current authorities or versions',
