@@ -33,8 +33,6 @@ REVIEWED_RUNTIME_CHANGES = frozenset({
     "runtime/build-logic/build.gradle.kts",
     "runtime/build-logic/src/main/kotlin/RuntimeSourceTestVerification.kt",
     "runtime/build-logic/src/main/kotlin/codexagent.desktop-runtime.gradle.kts",
-    # S40 (9.5.1): Kotlin/JS and Wasm IR links serialized after the node-js DCE stall (thread-dump evidence).
-    "runtime/build-logic/src/main/kotlin/RuntimeWebLinkSerialization.kt",
     # 9.5.4 batch (D35): metadata-owned controls changed by D1 and the 9.5.1 retirement (PROMOTED_LANES,
     # native_wrappers_required). They ride the same full-rebuild campaign as the Runtime inputs above.
     "ci/promote.py",
