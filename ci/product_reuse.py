@@ -96,6 +96,33 @@ def _run_bounded_gradle(command, *, cwd, env, log, timeout=None, dump_directory=
     return completed.returncode, False
 
 
+# Only a configuration-time resolution failure before any task ran is retried: the build has
+# produced nothing yet, so a repeat changes no output and every verification still applies.
+_RUNTIME_PHASE_RESOLUTION_ATTEMPTS = 3
+_RUNTIME_PHASE_RESOLUTION_DELAY_SECONDS = 30
+_TRANSIENT_RESOLUTION_MARKERS = (
+    "could not resolve plugin artifact", "Could not resolve all files for configuration",
+    "Could not resolve all dependencies for configuration", "Could not GET ", "Could not HEAD ",
+    "Read timed out", "Connection reset", "Connect timed out",
+)
+
+
+def _transient_resolution_failure(log_path, offset):
+    """True when the Gradle attempt logged from offset failed resolving a dependency before any task ran."""
+    try:
+        with open(log_path, "rb") as handle:
+            handle.seek(offset)
+            text = handle.read(4 * 1024 * 1024).decode("utf-8", "replace")
+    except OSError:
+        return False
+    if "FAILURE: Build failed" not in text or re.search(r"(?m)^> Task :", text):
+        return False
+    # A verification refusal is deterministic evidence, never a transient fetch.
+    if "Dependency verification failed" in text or "verification-metadata" in text:
+        return False
+    return any(marker in text for marker in _TRANSIENT_RESOLUTION_MARKERS)
+
+
 def _jcmd():
     java_home = os.environ.get("JAVA_HOME")
     candidate = Path(java_home) / "bin" / ("jcmd.exe" if os.name == "nt" else "jcmd") if java_home else None
@@ -6896,8 +6923,19 @@ def execute_runtime_phase(
                 command, return_code = execution["command"], execution["returnCode"]
             else:
                 command = _runtime_worker_command(wrapper, properties, environment, init_script=init_script)
-                return_code, timed_out = _run_bounded_gradle(command, cwd=root, env=environment, log=log,
-                                                                 dump_directory=log_path.parent / "thread-dumps")
+                for attempt in range(1, _RUNTIME_PHASE_RESOLUTION_ATTEMPTS + 1):
+                    attempt_start = log.tell()
+                    return_code, timed_out = _run_bounded_gradle(command, cwd=root, env=environment, log=log,
+                                                                     dump_directory=log_path.parent / "thread-dumps")
+                    if (return_code == 0 or timed_out or attempt == _RUNTIME_PHASE_RESOLUTION_ATTEMPTS
+                            or not _transient_resolution_failure(log_path, attempt_start)):
+                        break
+                    delay = _RUNTIME_PHASE_RESOLUTION_DELAY_SECONDS * attempt
+                    print(f"runtime-phase: Gradle could not resolve a build dependency before any task ran"
+                          f" (attempt {attempt}); retrying in {delay}s", file=sys.stderr, flush=True)
+                    log.write(f"\n--- runtime-phase: resolution retry {attempt + 1} ---\n".encode())
+                    log.flush()
+                    time.sleep(delay)
         write_canonical_json(destination / "execution.json", {
             "schemaVersion": 1, "producer": state.producer, "buildKey": ready["buildKey"],
             "command": command, "host": host, "observations": observation,

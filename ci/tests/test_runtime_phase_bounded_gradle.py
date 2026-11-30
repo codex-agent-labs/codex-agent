@@ -109,6 +109,39 @@ class RuntimePhaseBoundedGradleTest(unittest.TestCase):
                 contextlib.redirect_stderr(stderr):
             reuse._dump_gradle_threads(Path("/nonexistent/dumps"))
         self.assertIn("thread dump failed: OSError: boom", stderr.getvalue())
+    S40_JVM_FAILURE = (
+        "Calculating task graph as no cached configuration is available for tasks: ciProductPhase\n\n"
+        "FAILURE: Build failed with an exception.\n\n* What went wrong:\n"
+        "Plugin [id: 'org.gradle.kotlin.kotlin-dsl', version: '6.7.3'] was not found in any of the following sources:\n"
+        "- Plugin Repositories (could not resolve plugin artifact "
+        "'org.gradle.kotlin.kotlin-dsl:org.gradle.kotlin.kotlin-dsl.gradle.plugin:6.7.3')\n\nBUILD FAILED in 25s\n")
+
+    def _classify(self, text, offset_text=""):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "gradle.log"
+            path.write_text(offset_text + text)
+            return reuse._transient_resolution_failure(path, len(offset_text.encode()))
+
+    def test_a_configuration_time_plugin_resolution_failure_is_retried(self):
+        self.assertTrue(self._classify(self.S40_JVM_FAILURE))
+
+    def test_a_failure_after_any_task_ran_is_never_retried(self):
+        self.assertFalse(self._classify("> Task :build-logic:compileKotlin\n" + self.S40_JVM_FAILURE))
+
+    def test_a_dependency_verification_failure_is_never_retried(self):
+        self.assertFalse(self._classify(self.S40_JVM_FAILURE + "Dependency verification failed for configuration\n"))
+
+    def test_other_failures_and_successes_are_never_retried(self):
+        self.assertFalse(self._classify("FAILURE: Build failed with an exception.\nCompilation error\n"))
+        self.assertFalse(self._classify("could not resolve plugin artifact\nBUILD SUCCESSFUL\n"))
+
+    def test_only_the_current_attempt_is_classified(self):
+        self.assertFalse(self._classify("FAILURE: Build failed\nCompilation error\n", offset_text=self.S40_JVM_FAILURE))
+        self.assertTrue(self._classify(self.S40_JVM_FAILURE, offset_text="> Task :x\nFAILURE: Build failed\n"))
+
+    def test_resolution_retries_are_bounded(self):
+        self.assertEqual(3, reuse._RUNTIME_PHASE_RESOLUTION_ATTEMPTS)
+        self.assertLessEqual(reuse._RUNTIME_PHASE_RESOLUTION_DELAY_SECONDS * 3, 120)
 
 if __name__ == "__main__":
     unittest.main()
