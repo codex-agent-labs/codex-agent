@@ -25,7 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from threading import Lock
+from threading import Lock, Timer
 from typing import Any, Mapping
 import urllib.error
 import urllib.parse
@@ -60,22 +60,94 @@ _SECONDARY_RATE_LIMIT_JITTER = (0, 15)
 # a stalled build fails here with its log tail instead of silently holding the job for hours.
 _RUNTIME_PHASE_TIMEOUT_SECONDS = 45 * 60
 _RUNTIME_PHASE_LOG_TAIL_LINES = 200
+# A stall prints nothing to gradle.log, so thread dumps of the live Gradle JVMs are taken this long
+# before the bound stops the build; they name the blocked task where the log cannot.
+_RUNTIME_PHASE_THREAD_DUMP_LEAD_SECONDS = 5 * 60
+_RUNTIME_PHASE_THREAD_DUMP_LINES = 1500
+_THREAD_DUMP_JVM_MARKERS = ("org.gradle", "kotlin.daemon")
 
 
-def _run_bounded_gradle(command, *, cwd, env, log, timeout=None):
+def _run_bounded_gradle(command, *, cwd, env, log, timeout=None, dump_directory=None, dump_after=None):
     """Run one Runtime phase Gradle command, stopping it after the phase bound.
 
     subprocess.run stops the Gradle client on timeout; the failing job's runner
     then reaps the single-use daemon. The bound exists to turn a silent stall
-    into a named failure with the log tail, not to recover the run.
+    into a named failure with the log tail, not to recover the run. With a
+    dump_directory, thread dumps of the live Gradle JVMs are taken dump_after
+    seconds in (default: the lead before the bound), while the stall is live.
     """
     timeout = _RUNTIME_PHASE_TIMEOUT_SECONDS if timeout is None else timeout
+    timer = None
+    if dump_directory is not None:
+        delay = max(timeout - _RUNTIME_PHASE_THREAD_DUMP_LEAD_SECONDS, 0) if dump_after is None else dump_after
+        timer = Timer(delay, _dump_gradle_threads, args=(Path(dump_directory),))
+        timer.daemon = True
+        timer.start()
     try:
         completed = subprocess.run(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
                                    check=False, timeout=timeout)
     except subprocess.TimeoutExpired:
+        if timer is not None:
+            timer.join(120)
         return -9, True
+    finally:
+        if timer is not None:
+            timer.cancel()
     return completed.returncode, False
+
+
+def _jcmd():
+    java_home = os.environ.get("JAVA_HOME")
+    candidate = Path(java_home) / "bin" / ("jcmd.exe" if os.name == "nt" else "jcmd") if java_home else None
+    return str(candidate) if candidate is not None and candidate.is_file() else shutil.which("jcmd")
+
+
+def _dump_gradle_threads(directory, *, lines=_RUNTIME_PHASE_THREAD_DUMP_LINES):
+    """Write thread dumps of this user's Gradle/Kotlin JVMs and print a bounded excerpt.
+
+    Diagnostic only: every failure here is reported and swallowed, so it can never
+    change the phase outcome. Lines are indented so none can start a workflow command.
+    """
+    try:
+        jcmd = _jcmd()
+        if jcmd is None:
+            print("runtime-phase: thread dump skipped: jcmd not found", file=sys.stderr, flush=True)
+            return
+        listing = subprocess.run([jcmd, "-l"], capture_output=True, text=True, timeout=60, check=False).stdout
+        targets = []
+        for row in listing.splitlines():
+            pid, _, name = row.strip().partition(" ")
+            if pid.isdigit() and int(pid) != os.getpid() and any(m in name for m in _THREAD_DUMP_JVM_MARKERS):
+                targets.append((pid, name.split(" ")[0]))
+        directory.mkdir(parents=True, exist_ok=True)
+        budget = lines
+        print(f"runtime-phase: thread dumps of {len(targets)} Gradle JVM(s), written under {directory}:",
+              file=sys.stderr)
+        for pid, name in targets:
+            dump = subprocess.run([jcmd, pid, "Thread.print", "-l"], capture_output=True, text=True,
+                                  timeout=60, check=False).stdout
+            (directory / f"thread-dump-{pid}.txt").write_text(dump, encoding="utf-8")
+            print(f"  | === pid {pid} {name}", file=sys.stderr)
+            # Idle pool threads say nothing about a stall: keep only blocks that run build code.
+            blocks = dump.split("\n\n")
+            # Worker threads first: they hold the running task, and the excerpt is bounded.
+            blocks.sort(key=lambda block: not ("Execution worker" in block or "Daemon worker" in block))
+            for block in blocks:
+                if budget <= 0:
+                    break
+                if not any(marker in block for marker in ("org.gradle", "codexagent", "kotlin")):
+                    continue
+                if "TIMED_WAITING (parking)" in block and "Execution worker" not in block and "Daemon worker" not in block:
+                    continue
+                for text in block.splitlines()[:60]:
+                    if budget <= 0:
+                        break
+                    print(f"  | {text}", file=sys.stderr)
+                    budget -= 1
+                print("  |", file=sys.stderr)
+        sys.stderr.flush()
+    except Exception as error:  # noqa: BLE001 - diagnostics must never fail the phase
+        print(f"runtime-phase: thread dump failed: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
 
 
 def _print_gradle_log_tail(log_path, *, lines=_RUNTIME_PHASE_LOG_TAIL_LINES):
@@ -6824,7 +6896,8 @@ def execute_runtime_phase(
                 command, return_code = execution["command"], execution["returnCode"]
             else:
                 command = _runtime_worker_command(wrapper, properties, environment, init_script=init_script)
-                return_code, timed_out = _run_bounded_gradle(command, cwd=root, env=environment, log=log)
+                return_code, timed_out = _run_bounded_gradle(command, cwd=root, env=environment, log=log,
+                                                                 dump_directory=log_path.parent / "thread-dumps")
         write_canonical_json(destination / "execution.json", {
             "schemaVersion": 1, "producer": state.producer, "buildKey": ready["buildKey"],
             "command": command, "host": host, "observations": observation,
@@ -6834,7 +6907,7 @@ def execute_runtime_phase(
             _print_gradle_log_tail(log_path)
             if timed_out:
                 raise ValueError(f"Runtime phase Gradle run exceeded {_RUNTIME_PHASE_TIMEOUT_SECONDS // 60} min"
-                                 f" and was stopped; see the log tail above and {log_path}")
+                                 f" and was stopped; see the thread dumps and log tail above and {log_path}")
             raise ValueError(f"Runtime phase failed with exit code {return_code}; see {log_path}")
         _runtime_worker_checkout(root, state.producer)
         if (destination / "python-bytecode").exists() or (destination / "python-bytecode").is_symlink():
