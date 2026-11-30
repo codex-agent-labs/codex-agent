@@ -48,6 +48,12 @@ _RATE_LIMIT_MARGIN = 5  # Seconds past the advertised reset before the first re-
 _RATE_LIMIT_JITTER = (0, 20)  # Spread concurrent jobs that share one installation bucket.
 _RATE_LIMIT_STALE_BACKOFF = (15, 30)  # Reset not yet advanced: back off and re-read it.
 _RATE_LIMIT_WAITS = 3  # Primary-quota waits allowed per call.
+# GitHub secondary (concurrency/abuse) limits carry no exhausted quota headers.
+# Honour retry-after when given, otherwise back off exponentially from one minute.
+_SECONDARY_RATE_LIMIT_WAITS = 3
+_SECONDARY_RATE_LIMIT_BASE = 60
+_SECONDARY_RATE_LIMIT_MAX_RETRY_AFTER = 300
+_SECONDARY_RATE_LIMIT_JITTER = (0, 15)
 
 
 def _uniform(low, high):
@@ -87,6 +93,30 @@ def _primary_rate_limit_window(error, *, previous_reset=None):
     return reset, max(0, delay)
 
 
+def _secondary_rate_limit_delay(error, waits):
+    """Seconds to wait for a GitHub API secondary rate limit, else None.
+
+    A secondary limit is a 429, or a 403 carrying retry-after, from api.github.com
+    without an exhausted primary quota (that case is _primary_rate_limit_window's).
+    Other 403s (permission, scope) never qualify.
+    """
+    if not isinstance(error, urllib.error.HTTPError) or error.code not in {403, 429}:
+        return None
+    origin = urllib.parse.urlsplit(error.geturl())
+    if origin.scheme != 'https' or origin.netloc != 'api.github.com':
+        return None
+    retry_after = error.headers.get('retry-after') if error.headers else None
+    if retry_after is not None:
+        if not isinstance(retry_after, str) or re.fullmatch(r'[0-9]{1,4}', retry_after) is None:
+            return None
+        if int(retry_after) > _SECONDARY_RATE_LIMIT_MAX_RETRY_AFTER:
+            return None
+        return int(retry_after) + _uniform(*_SECONDARY_RATE_LIMIT_JITTER)
+    if error.code != 429:
+        return None
+    return _SECONDARY_RATE_LIMIT_BASE * 2 ** waits + _uniform(*_SECONDARY_RATE_LIMIT_JITTER)
+
+
 def _primary_rate_limit_delay(error):
     """Only a GitHub API exhaustion response authorizes waiting for its reset.
 
@@ -108,6 +138,7 @@ def _retry_github_get(operation, *, retry_delays=(1, 2, 4)):
     def retry(*args, **kwargs):
         transient_retries = 0
         rate_limit_waits = 0
+        secondary_waits = 0
         last_reset = None
         while True:
             try:
@@ -119,9 +150,21 @@ def _retry_github_get(operation, *, retry_delays=(1, 2, 4)):
                     or isinstance(error, urllib.error.HTTPError) and error.code in {500, 502, 503, 504}
                     or isinstance(error, urllib.error.URLError)
                     and isinstance(error.reason, (socket.gaierror, TimeoutError, ConnectionError)))
-                if window is None and (not transient or transient_retries == len(retry_delays)):
+                secondary = (None if window is not None or secondary_waits >= _SECONDARY_RATE_LIMIT_WAITS
+                             else _secondary_rate_limit_delay(error, secondary_waits))
+                if (window is None and secondary is None
+                        and (not transient or transient_retries == len(retry_delays))):
                     raise
-                if window is not None:
+                if secondary is not None:
+                    report_api_error(error)
+                    secondary_waits += 1
+                    delay = secondary
+                    count('secondaryRateLimitRetries')
+                    count('secondaryRateLimitWaitSeconds', delay)
+                    print(f'github-api-rate-limit: waiting {delay:.3f}s for a secondary rate limit'
+                          f' (wait {secondary_waits}/{_SECONDARY_RATE_LIMIT_WAITS})',
+                          file=sys.stderr, flush=True)
+                elif window is not None:
                     reset, wait = window
                     report_api_error(error)
                     rate_limit_waits += 1
