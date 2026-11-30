@@ -56,6 +56,44 @@ _SECONDARY_RATE_LIMIT_MAX_RETRY_AFTER = 300
 _SECONDARY_RATE_LIMIT_JITTER = (0, 15)
 
 
+# A Runtime phase Gradle run never takes this long when healthy (slowest, macOS x64, ~20 min);
+# a stalled build fails here with its log tail instead of silently holding the job for hours.
+_RUNTIME_PHASE_TIMEOUT_SECONDS = 45 * 60
+_RUNTIME_PHASE_LOG_TAIL_LINES = 200
+
+
+def _run_bounded_gradle(command, *, cwd, env, log, timeout=None):
+    """Run one Runtime phase Gradle command, stopping it after the phase bound.
+
+    subprocess.run stops the Gradle client on timeout; the failing job's runner
+    then reaps the single-use daemon. The bound exists to turn a silent stall
+    into a named failure with the log tail, not to recover the run.
+    """
+    timeout = _RUNTIME_PHASE_TIMEOUT_SECONDS if timeout is None else timeout
+    try:
+        completed = subprocess.run(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                   check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return -9, True
+    return completed.returncode, False
+
+
+def _print_gradle_log_tail(log_path, *, lines=_RUNTIME_PHASE_LOG_TAIL_LINES):
+    """Copy the end of a private Gradle log into the job log, never as workflow commands."""
+    try:
+        with open(log_path, "rb") as handle:
+            tail = deque(handle, maxlen=lines)
+    except OSError as error:
+        print(f"runtime-phase: gradle.log unavailable: {error}", file=sys.stderr, flush=True)
+        return
+    print(f"runtime-phase: last {len(tail)} lines of {log_path}:", file=sys.stderr)
+    for raw in tail:
+        text = raw.decode("utf-8", "replace").rstrip("\r\n")
+        # A leading "::" would be parsed as a workflow command; indent every line.
+        print(f"  | {text}", file=sys.stderr)
+    sys.stderr.flush()
+
+
 def _uniform(low, high):
     import random
     return random.uniform(low, high)
@@ -6772,6 +6810,7 @@ def execute_runtime_phase(
                 root, state.producer["commit"], environment, runtime_package_tooling))
         started = time.monotonic_ns()
         log_path = destination / ("package.log" if instance.phase == "package" else "gradle.log")
+        timed_out = False
         with log_path.open("xb") as log:
             if instance.phase == "package":
                 if native_package:
@@ -6785,15 +6824,17 @@ def execute_runtime_phase(
                 command, return_code = execution["command"], execution["returnCode"]
             else:
                 command = _runtime_worker_command(wrapper, properties, environment, init_script=init_script)
-                completed = subprocess.run(command, cwd=root, env=environment, stdout=log,
-                                           stderr=subprocess.STDOUT, check=False)
-                return_code = completed.returncode
+                return_code, timed_out = _run_bounded_gradle(command, cwd=root, env=environment, log=log)
         write_canonical_json(destination / "execution.json", {
             "schemaVersion": 1, "producer": state.producer, "buildKey": ready["buildKey"],
             "command": command, "host": host, "observations": observation,
             "returnCode": return_code, "elapsedNs": time.monotonic_ns() - started,
         })
         if return_code != 0:
+            _print_gradle_log_tail(log_path)
+            if timed_out:
+                raise ValueError(f"Runtime phase Gradle run exceeded {_RUNTIME_PHASE_TIMEOUT_SECONDS // 60} min"
+                                 f" and was stopped; see the log tail above and {log_path}")
             raise ValueError(f"Runtime phase failed with exit code {return_code}; see {log_path}")
         _runtime_worker_checkout(root, state.producer)
         if (destination / "python-bytecode").exists() or (destination / "python-bytecode").is_symlink():
