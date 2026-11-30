@@ -37,6 +37,8 @@ REVIEWED_RUNTIME_CHANGES = frozenset({
     # native_wrappers_required). They ride the same full-rebuild campaign as the Runtime inputs above.
     "ci/promote.py",
     "ci/validation_reuse.py",
+    # D30 (S35): hang guards of the slow-consumer test raised from 5 s to 60 s; same assertion, test-only bytes.
+    "codex-agent-core/src/jvmTest/kotlin/io/github/codex_agent_labs/codexagent/agent/CodexRuntimeEventTest.kt",
 })
 # D2 (9.5.4 batch): the only reviewed difference from the pinned SDK selector bytes is the cache-warm.yml
 # registration, which selects no phase. The selector pin admits exactly this line until the D39 re-pin.
