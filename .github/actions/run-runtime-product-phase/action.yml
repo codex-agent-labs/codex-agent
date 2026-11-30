@@ -37,6 +37,10 @@ inputs:
   sdk-apple-validation-policy:
     default: ''
     description: Optional caller-owned local Apple policy for replaying retained validation state.
+  package-tooling-run-id:
+    default: ''
+    description: >-
+      Caller-supplied vars.CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID; composite actions cannot read the vars context.
   supervisor-id:
     default: ''
     description: Original supervisor upload ID, only for Linux Arm64 binary.
@@ -75,7 +79,7 @@ runs:
         REVISION: ${{ inputs.revision }}
         TRUSTED_WORKFLOW_SHA: ${{ inputs.trusted-workflow-sha }}
         GITHUB_TOKEN: ${{ github.token }}
-        TOOLING_RUN_ID: ${{ vars.CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID }}
+        TOOLING_RUN_ID: ${{ inputs.package-tooling-run-id }}
       run: |
         set -euo pipefail
         test -n "$TOOLING_RUN_ID"
