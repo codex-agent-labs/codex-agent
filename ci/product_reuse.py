@@ -56,9 +56,12 @@ _SECONDARY_RATE_LIMIT_MAX_RETRY_AFTER = 300
 _SECONDARY_RATE_LIMIT_JITTER = (0, 15)
 
 
-# A Runtime phase Gradle run never takes this long when healthy (slowest, macOS x64, ~20 min);
-# a stalled build fails here with its log tail instead of silently holding the job for hours.
-_RUNTIME_PHASE_TIMEOUT_SECONDS = 45 * 60
+# A Runtime phase Gradle run never takes this long when healthy; a stalled build fails here with its
+# log tail instead of silently holding the job until GitHub's 6-hour limit. The slowest healthy phase is
+# node-js/binary, whose production Kotlin/JS link (DCE) alone takes most of its 48-68 min (97ba3798,
+# bcce257a); 45 min stopped it three times (S39-S41), so the bound keeps ~1.75x headroom over that.
+_RUNTIME_PHASE_TIMEOUT_SECONDS = 120 * 60
+_SLOWEST_HEALTHY_RUNTIME_PHASE_SECONDS = 68 * 60
 _RUNTIME_PHASE_LOG_TAIL_LINES = 200
 # A stall prints nothing to gradle.log, so thread dumps of the live Gradle JVMs are taken this long
 # before the bound stops the build; they name the blocked task where the log cannot.

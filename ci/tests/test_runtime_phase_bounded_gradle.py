@@ -49,7 +49,11 @@ class RuntimePhaseBoundedGradleTest(unittest.TestCase):
         self.assertEqual("  | line 491", lines[1])
 
     def test_the_bound_is_well_above_a_healthy_phase(self):
-        self.assertEqual(45 * 60, reuse._RUNTIME_PHASE_TIMEOUT_SECONDS)
+        self.assertEqual(120 * 60, reuse._RUNTIME_PHASE_TIMEOUT_SECONDS)
+        # S39-S41: a 45 min bound stopped the healthy 48-68 min node-js/binary link three times.
+        self.assertGreaterEqual(reuse._RUNTIME_PHASE_TIMEOUT_SECONDS, 1.5 * reuse._SLOWEST_HEALTHY_RUNTIME_PHASE_SECONDS)
+        # It still stops a stall well before GitHub's 6-hour job limit, with dumps and log tail.
+        self.assertLessEqual(reuse._RUNTIME_PHASE_TIMEOUT_SECONDS, 3 * 60 * 60)
 
     def test_a_stall_is_thread_dumped_while_it_is_still_live(self):
         from unittest import mock
