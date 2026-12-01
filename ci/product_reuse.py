@@ -145,13 +145,57 @@ def _resolution_probe_urls(text):
     return list(dict.fromkeys(urls))[:_RESOLUTION_PROBE_LIMIT]
 
 
+# Maven Central throttles single hosted runners for many minutes (S45: HTTP 429 to the jvm worker for
+# 11 min while the plugin portal answered 200), and Gradle stops at that refusal instead of trying the
+# next repository. Once the probe sees Maven Central refuse, the remaining attempts of a strictly verified
+# fetch read Google's public mirror of Maven Central instead. Strict dependency verification still checks
+# every artifact and metadata file against the reviewed sha256 pins, so the mirror changes where bytes
+# come from, never which bytes are accepted. A healthy run never uses it.
+_MAVEN_CENTRAL = "https://repo.maven.apache.org/maven2/"
+_MAVEN_CENTRAL_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
+_MAVEN_CENTRAL_REFUSALS = frozenset({429, 500, 502, 503, 504})
+_MAVEN_CENTRAL_MIRROR_INIT = f"""// Written by ci/product_reuse.py only after Maven Central refused this runner.
+// --dependency-verification=strict still pins every artifact and metadata file by sha256.
+def central = '{_MAVEN_CENTRAL.rstrip("/")}'
+def mirror = new URI('{_MAVEN_CENTRAL_MIRROR}')
+def redirect = {{ handler ->
+    handler.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach {{ repository ->
+        if (repository.url.toString().replaceAll('/+$', '') == central) {{
+            repository.url = mirror
+        }}
+    }}
+}}
+beforeSettings {{ settings ->
+    redirect(settings.buildscript.repositories)
+    redirect(settings.pluginManagement.repositories)
+    redirect(settings.dependencyResolutionManagement.repositories)
+}}
+allprojects {{ project ->
+    redirect(project.buildscript.repositories)
+    redirect(project.repositories)
+}}
+"""
+
+
+def _with_maven_central_mirror(command, directory):
+    """The same strictly verified Gradle command, reading Maven Central through its mirror."""
+    if "--dependency-verification=strict" not in command:
+        raise ValueError("Only a strictly verified dependency fetch may read the Maven Central mirror")
+    script = Path(directory) / "maven-central-mirror.init.gradle"
+    with script.open("x", encoding="utf-8") as handle:
+        handle.write(_MAVEN_CENTRAL_MIRROR_INIT)
+    return [command[0], "-I", str(script), *command[1:]]
+
+
 def _probe_resolution_failure(log_path, offset, *, opener=None):
     """Print what this runner gets from the repositories a failed resolution asked for.
 
-    Diagnostic only: every failure is reported and swallowed, and each line starts with
-    "runtime-phase:" so none can start a workflow command.
+    Returns True when Maven Central itself refused (429 or 5xx). Diagnostic otherwise: every
+    failure is reported and swallowed, and each line starts with "runtime-phase:" so none can
+    start a workflow command.
     """
     import urllib.request
+    central_refused = False
     try:
         with open(log_path, "rb") as handle:
             handle.seek(offset)
@@ -166,11 +210,13 @@ def _probe_resolution_failure(log_path, offset, *, opener=None):
                 retry = error.headers.get("Retry-After") if error.headers else None
                 error.close()
                 outcome = f"HTTP {error.code}" + (f" Retry-After={retry[:40]!r}" if retry else "")
+                central_refused |= url.startswith(_MAVEN_CENTRAL) and error.code in _MAVEN_CENTRAL_REFUSALS
             except Exception as error:  # noqa: BLE001 - diagnostic only
                 outcome = f"{type(error).__name__}: {str(error)[:160]!r}"
             print(f"runtime-phase: probe {url} -> {outcome}", file=sys.stderr, flush=True)
     except Exception as error:  # noqa: BLE001 - diagnostic only
         print(f"runtime-phase: resolution probe failed: {type(error).__name__}", file=sys.stderr, flush=True)
+    return central_refused
 
 
 def _jcmd():
@@ -6987,9 +7033,16 @@ def execute_runtime_phase(
                                                                      dump_directory=log_path.parent / "thread-dumps")
                     if return_code == 0 or timed_out or not _transient_resolution_failure(log_path, attempt_start):
                         break
-                    _probe_resolution_failure(log_path, attempt_start)
+                    central_refused = _probe_resolution_failure(log_path, attempt_start)
                     if attempt == _RUNTIME_PHASE_RESOLUTION_ATTEMPTS:
                         break
+                    if (central_refused and "--dependency-verification=strict" in command
+                            and not any(part.endswith("maven-central-mirror.init.gradle") for part in command)):
+                        command = _with_maven_central_mirror(command, package_scope.enter_context(
+                            tempfile.TemporaryDirectory(prefix="codex-maven-central-mirror-")))
+                        print(f"runtime-phase: Maven Central refused this runner; the remaining attempts read"
+                              f" {_MAVEN_CENTRAL_MIRROR} under strict dependency verification",
+                              file=sys.stderr, flush=True)
                     delay = _RUNTIME_PHASE_RESOLUTION_DELAYS_SECONDS[attempt - 1]
                     print(f"runtime-phase: Gradle could not resolve a build dependency before any task ran"
                           f" (attempt {attempt}); retrying in {delay}s", file=sys.stderr, flush=True)

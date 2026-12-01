@@ -193,8 +193,9 @@ class RuntimePhaseBoundedGradleTest(unittest.TestCase):
             path.write_text("> Task :old\n" + text)
             opener, stderr = Opener(), io.StringIO()
             with contextlib.redirect_stderr(stderr):
-                reuse._probe_resolution_failure(path, len("> Task :old\n"), opener=opener)
-                reuse._probe_resolution_failure(Path(temporary) / "missing.log", 0, opener=opener)
+                refused = reuse._probe_resolution_failure(path, len("> Task :old\n"), opener=opener)
+                missing = reuse._probe_resolution_failure(Path(temporary) / "missing.log", 0, opener=opener)
+        self.assertEqual((True, False), (refused, missing))
         lines = stderr.getvalue().splitlines()
         self.assertTrue(all(method == "HEAD" and timeout == 20 for method, _, timeout in opener.calls))
         self.assertEqual(3, len(opener.calls))
@@ -203,6 +204,65 @@ class RuntimePhaseBoundedGradleTest(unittest.TestCase):
         self.assertIn("-> 200 via cdn.example", lines[1])
         self.assertIn("-> TimeoutError: '::error::forged'", lines[2])
         self.assertEqual("runtime-phase: resolution probe failed: FileNotFoundError", lines[3])
+
+    def _probe(self, answers):
+        """Probe S40_JVM_FAILURE with a fake opener answering each URL host by ``answers``."""
+        import urllib.error
+
+        class Response:
+            status = 200
+            def geturl(self): return "https://x.example/x.pom"
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+
+        class Opener:
+            def open(self, request, timeout):
+                code = next(code for host, code in answers.items() if host in request.full_url)
+                if code == 200:
+                    return Response()
+                raise urllib.error.HTTPError(request.full_url, code, "x", None, None)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "gradle.log"
+            path.write_text(self.S40_JVM_FAILURE)
+            with contextlib.redirect_stderr(io.StringIO()):
+                return reuse._probe_resolution_failure(path, 0, opener=Opener())
+
+    def test_only_a_maven_central_refusal_engages_the_mirror(self):
+        central, portal = "repo.maven.apache.org", "plugins.gradle.org"
+        for code in (429, 500, 502, 503, 504):
+            self.assertTrue(self._probe({central: code, portal: 200}), code)
+        for answers in ({central: 404, portal: 200}, {central: 200, portal: 429}, {central: 403, portal: 200},
+                        {central: 200, portal: 200}):
+            self.assertFalse(self._probe(answers), answers)
+
+    def test_the_mirror_init_redirects_only_maven_central_and_only_for_a_strictly_verified_fetch(self):
+        command = ["gradlew", "--dependency-verification=strict", "--no-daemon", "-p", "runtime", "ciProductPhase"]
+        with tempfile.TemporaryDirectory() as temporary:
+            mirrored = reuse._with_maven_central_mirror(command, temporary)
+            script = Path(temporary) / "maven-central-mirror.init.gradle"
+            self.assertEqual(["gradlew", "-I", str(script), *command[1:]], mirrored)
+            text = script.read_text()
+            with self.assertRaises(FileExistsError):
+                reuse._with_maven_central_mirror(command, temporary)
+        self.assertIn("def central = 'https://repo.maven.apache.org/maven2'", text)
+        self.assertIn("def mirror = new URI('https://maven-central.storage-download.googleapis.com/maven2/')", text)
+        for hook in ("settings.pluginManagement.repositories", "settings.dependencyResolutionManagement.repositories",
+                     "settings.buildscript.repositories", "project.repositories", "project.buildscript.repositories"):
+            self.assertIn(f"redirect({hook})", text)
+        self.assertEqual(1, text.count("repository.url = mirror"))
+        for offline in (["gradlew", "--offline", "ciProductPhase"], ["gradlew", "ciProductPhase"]):
+            with tempfile.TemporaryDirectory() as temporary, self.assertRaisesRegex(ValueError, "strictly verified"):
+                reuse._with_maven_central_mirror(offline, temporary)
+            self.assertFalse((Path(temporary) / "maven-central-mirror.init.gradle").exists())
+
+    def test_the_retry_loop_switches_to_the_mirror_once_after_a_central_refusal(self):
+        source = (Path(reuse.__file__)).read_text()
+        loop = source[source.index("central_refused = _probe_resolution_failure(log_path, attempt_start)"):]
+        loop = loop[:loop.index("time.sleep(delay)")]
+        self.assertIn('"--dependency-verification=strict" in command', loop)
+        self.assertIn('not any(part.endswith("maven-central-mirror.init.gradle") for part in command)', loop)
+        self.assertIn("package_scope.enter_context(", loop)
 
 if __name__ == "__main__":
     unittest.main()
