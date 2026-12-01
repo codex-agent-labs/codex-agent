@@ -379,6 +379,17 @@ def _retry_github_get(operation, *, retry_delays=(1, 2, 4)):
 api_json = _retry_github_get(api_json, retry_delays=(1, 2, 4, 8, 16, 30, 30))
 paginated_items = partial(paginated_items, request_json=api_json)
 download_artifact = _retry_github_get(download_artifact)
+
+
+def _api_json_array(url, token):
+    """One same-origin GitHub API array (``api_json`` admits only objects), retried like it."""
+    import json
+    from reuse import api_request
+    from runtime_reference_transport import token_for
+    return json.loads(api_request(url, token_for(url, token)))
+
+
+_api_json_array = _retry_github_get(_api_json_array, retry_delays=(1, 2, 4, 8, 16, 30, 30))
 download_artifact_to_file = _retry_github_get(download_artifact_to_file)
 from products.aggregate import RUNTIME_EVIDENCE_TARGETS, RUNTIME_TARGETS, validate_product_index
 from products.contract_attestation import (
@@ -691,10 +702,7 @@ def _association_fetch(api, repository, token):
     def fetch(path):
         url = f"{api}/repos/{repository}/{path}"
         if path.startswith("commits/") and path.endswith("/pulls"):
-            import json
-            from reuse import api_request
-            from runtime_reference_transport import token_for
-            return json.loads(api_request(url, token_for(url, token)))
+            return _api_json_array(url, token)
         return api_json(url, token)
     return fetch
 
