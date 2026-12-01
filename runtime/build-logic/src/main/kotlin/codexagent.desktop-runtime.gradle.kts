@@ -1146,6 +1146,7 @@ desktopManifest.distributions.forEach { distribution ->
             filter.excludeTestsMatching(DESKTOP_RUNTIME_TEST_CLASS)
             reports.junitXml.outputLocation.set(layout.buildDirectory.dir("test-results/$suiteTask"))
             reports.html.required.set(false)
+            reports.html.outputLocation.set(layout.buildDirectory.dir("reports/tests/$suiteTask"))
             binaryResultsDirectory.set(layout.buildDirectory.dir("test-results/$suiteTask-binary"))
             outputs.upToDateWhen { false }
         }
