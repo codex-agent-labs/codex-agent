@@ -104,6 +104,52 @@ class _MemoryMonitor:
         return False
 
 
+# Maven Central and the plugin portal throttle hosted runners (S44: HTTP 429 for kotlin-test-junit in both
+# suites). A test run that failed only on such a refused fetch is repeated: it publishes nothing but test
+# results, so a repeat changes no output. Test failures and verification refusals are never retried, and no
+# retry starts once the suite has used most of its 25-minute step budget (a healthy run takes 10-12 minutes).
+_RESOLUTION_DELAYS_SECONDS = (30, 90, 180)
+_RESOLUTION_RETRY_DEADLINE_SECONDS = 10 * 60
+_OUTPUT_TAIL_BYTES = 1024 * 1024
+_REFUSED_FETCH = re.compile(r"Could not (?:GET|HEAD) 'https://[^'\s]+'\. Received status code (?:429|5[0-9][0-9])")
+_NETWORK_FAILURES = ("Read timed out", "Connect timed out", "Connection reset")
+
+
+def _transient_resolution_failure(text: str) -> bool:
+    if "FAILURE: Build failed" not in text or "Could not resolve" not in text:
+        return False
+    if ("Dependency verification failed" in text or "verification-metadata" in text
+            or re.search(r"There were failing tests|tests completed, [0-9]+ failed", text)):
+        return False
+    return _REFUSED_FETCH.search(text) is not None or any(marker in text for marker in _NETWORK_FAILURES)
+
+
+def _run_once(command: list[str], cwd: Path) -> tuple[int, str]:
+    """Run Gradle, streaming its output live and keeping a bounded tail to classify a failure."""
+    tail = bytearray()
+    with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          stdin=subprocess.DEVNULL) as process:
+        for line in process.stdout:
+            sys.stdout.buffer.write(line)
+            sys.stdout.buffer.flush()
+            tail += line
+            del tail[:-_OUTPUT_TAIL_BYTES]
+        return process.wait(), tail.decode("utf-8", "replace")
+
+
+def _run_with_resolution_retry(command: list[str], cwd: Path, *, sleep=time.sleep, clock=time.monotonic) -> int:
+    started = clock()
+    for attempt, delay in enumerate((*_RESOLUTION_DELAYS_SECONDS, None), start=1):
+        code, text = _run_once(command, cwd)
+        if (code == 0 or delay is None or not _transient_resolution_failure(text)
+                or clock() - started + delay > _RESOLUTION_RETRY_DEADLINE_SECONDS):
+            return code
+        print(f"build-logic-tests: attempt {attempt} failed on a refused dependency fetch; retrying in {delay}s",
+              flush=True)
+        sleep(delay)
+    raise AssertionError("unreachable")
+
+
 def _runtime_command(repository: Path) -> list[str]:
     # Same memory bounds as the Contract suite, so Gradle reuses its bounded daemon (D16).
     return [str(repository / "gradlew"), "-p", "runtime/build-logic", "test",
@@ -154,10 +200,10 @@ def run(*, repository_root: Path, tooling_policy: Path, policy_revision: str, te
                 if os.environ.get("GITHUB_ACTIONS") == "true":
                     with _MemoryMonitor():
                         for selected in commands:
-                            exits.append(subprocess.run(selected, cwd=repository, check=False).returncode)
+                            exits.append(_run_with_resolution_retry(selected, repository))
                 else:
                     for selected in commands:
-                        exits.append(subprocess.run(selected, cwd=repository, check=False).returncode)
+                        exits.append(_run_with_resolution_retry(selected, repository))
             except BaseException as error:
                 # Exit the owning capture normally so its lifetime checks also run
                 # after launch failures or interruption; then preserve the error.
