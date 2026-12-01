@@ -101,8 +101,10 @@ def _run_bounded_gradle(command, *, cwd, env, log, timeout=None, dump_directory=
 
 # Only a configuration-time resolution failure before any task ran is retried: the build has
 # produced nothing yet, so a repeat changes no output and every verification still applies.
-_RUNTIME_PHASE_RESOLUTION_ATTEMPTS = 3
-_RUNTIME_PHASE_RESOLUTION_DELAY_SECONDS = 30
+# The plugin portal refuses a cold-cache kotlin-dsl fetch for minutes at a time (six campaigns in 9.5;
+# S42: three attempts within two minutes all refused), so retries back off for minutes, not seconds.
+_RUNTIME_PHASE_RESOLUTION_DELAYS_SECONDS = (60, 180, 360)
+_RUNTIME_PHASE_RESOLUTION_ATTEMPTS = len(_RUNTIME_PHASE_RESOLUTION_DELAYS_SECONDS) + 1
 _TRANSIENT_RESOLUTION_MARKERS = (
     "could not resolve plugin artifact", "Could not resolve all files for configuration",
     "Could not resolve all dependencies for configuration", "Could not GET ", "Could not HEAD ",
@@ -124,6 +126,51 @@ def _transient_resolution_failure(log_path, offset):
     if "Dependency verification failed" in text or "verification-metadata" in text:
         return False
     return any(marker in text for marker in _TRANSIENT_RESOLUTION_MARKERS)
+
+
+_PLUGIN_ARTIFACT = re.compile(r"could not resolve plugin artifact '([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+):([A-Za-z0-9_.+-]+)'")
+_FAILED_FETCH = re.compile(r"Could not (?:GET|HEAD) '(https://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+)'")
+_PLUGIN_REPOSITORIES = ("https://repo.maven.apache.org/maven2/", "https://plugins.gradle.org/m2/")
+_RESOLUTION_PROBE_LIMIT = 4
+
+
+def _resolution_probe_urls(text):
+    """The repository URLs a failed resolution asked for. Gradle's "plugin was not found" names the
+    marker but hides the HTTP answer, so the marker POM is probed in every plugin repository."""
+    urls = []
+    for group, name, version in _PLUGIN_ARTIFACT.findall(text):
+        path = f"{group.replace('.', '/')}/{name}/{version}/{name}-{version}.pom"
+        urls.extend(base + path for base in _PLUGIN_REPOSITORIES)
+    urls.extend(_FAILED_FETCH.findall(text))
+    return list(dict.fromkeys(urls))[:_RESOLUTION_PROBE_LIMIT]
+
+
+def _probe_resolution_failure(log_path, offset, *, opener=None):
+    """Print what this runner gets from the repositories a failed resolution asked for.
+
+    Diagnostic only: every failure is reported and swallowed, and each line starts with
+    "runtime-phase:" so none can start a workflow command.
+    """
+    import urllib.request
+    try:
+        with open(log_path, "rb") as handle:
+            handle.seek(offset)
+            text = handle.read(4 * 1024 * 1024).decode("utf-8", "replace")
+        opener = opener or urllib.request.build_opener()
+        for url in _resolution_probe_urls(text):
+            request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "codex-agent-ci-probe"})
+            try:
+                with opener.open(request, timeout=20) as response:
+                    outcome = f"{response.status} via {urllib.parse.urlsplit(response.geturl()).netloc}"
+            except urllib.error.HTTPError as error:
+                retry = error.headers.get("Retry-After") if error.headers else None
+                error.close()
+                outcome = f"HTTP {error.code}" + (f" Retry-After={retry[:40]!r}" if retry else "")
+            except Exception as error:  # noqa: BLE001 - diagnostic only
+                outcome = f"{type(error).__name__}: {str(error)[:160]!r}"
+            print(f"runtime-phase: probe {url} -> {outcome}", file=sys.stderr, flush=True)
+    except Exception as error:  # noqa: BLE001 - diagnostic only
+        print(f"runtime-phase: resolution probe failed: {type(error).__name__}", file=sys.stderr, flush=True)
 
 
 def _jcmd():
@@ -6930,10 +6977,12 @@ def execute_runtime_phase(
                     attempt_start = log.tell()
                     return_code, timed_out = _run_bounded_gradle(command, cwd=root, env=environment, log=log,
                                                                      dump_directory=log_path.parent / "thread-dumps")
-                    if (return_code == 0 or timed_out or attempt == _RUNTIME_PHASE_RESOLUTION_ATTEMPTS
-                            or not _transient_resolution_failure(log_path, attempt_start)):
+                    if return_code == 0 or timed_out or not _transient_resolution_failure(log_path, attempt_start):
                         break
-                    delay = _RUNTIME_PHASE_RESOLUTION_DELAY_SECONDS * attempt
+                    _probe_resolution_failure(log_path, attempt_start)
+                    if attempt == _RUNTIME_PHASE_RESOLUTION_ATTEMPTS:
+                        break
+                    delay = _RUNTIME_PHASE_RESOLUTION_DELAYS_SECONDS[attempt - 1]
                     print(f"runtime-phase: Gradle could not resolve a build dependency before any task ran"
                           f" (attempt {attempt}); retrying in {delay}s", file=sys.stderr, flush=True)
                     log.write(f"\n--- runtime-phase: resolution retry {attempt + 1} ---\n".encode())

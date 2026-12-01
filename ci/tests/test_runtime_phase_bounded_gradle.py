@@ -143,9 +143,66 @@ class RuntimePhaseBoundedGradleTest(unittest.TestCase):
         self.assertFalse(self._classify("FAILURE: Build failed\nCompilation error\n", offset_text=self.S40_JVM_FAILURE))
         self.assertTrue(self._classify(self.S40_JVM_FAILURE, offset_text="> Task :x\nFAILURE: Build failed\n"))
 
-    def test_resolution_retries_are_bounded(self):
-        self.assertEqual(3, reuse._RUNTIME_PHASE_RESOLUTION_ATTEMPTS)
-        self.assertLessEqual(reuse._RUNTIME_PHASE_RESOLUTION_DELAY_SECONDS * 3, 120)
+    def test_resolution_retries_are_bounded_and_back_off_for_minutes(self):
+        delays = reuse._RUNTIME_PHASE_RESOLUTION_DELAYS_SECONDS
+        self.assertEqual(len(delays) + 1, reuse._RUNTIME_PHASE_RESOLUTION_ATTEMPTS)
+        self.assertEqual(4, reuse._RUNTIME_PHASE_RESOLUTION_ATTEMPTS)
+        # S42: a refusal outlasted three attempts within two minutes; the backoff now spans minutes.
+        self.assertEqual(list(delays), sorted(delays))
+        self.assertGreaterEqual(delays[0], 60)
+        self.assertGreaterEqual(sum(delays), 8 * 60)
+        # Bounded: the waits stay far below the phase bound.
+        self.assertLessEqual(sum(delays), 15 * 60)
+        self.assertLess(sum(delays), reuse._RUNTIME_PHASE_TIMEOUT_SECONDS / 4)
+
+    def test_the_probe_asks_every_plugin_repository_for_the_marker_gradle_hides(self):
+        urls = reuse._resolution_probe_urls(self.S40_JVM_FAILURE)
+        path = ("org/gradle/kotlin/kotlin-dsl/org.gradle.kotlin.kotlin-dsl.gradle.plugin/6.7.3/"
+                "org.gradle.kotlin.kotlin-dsl.gradle.plugin-6.7.3.pom")
+        self.assertEqual(["https://repo.maven.apache.org/maven2/" + path, "https://plugins.gradle.org/m2/" + path], urls)
+        fetch = "Could not GET 'https://plugins.gradle.org/m2/a/b/1/b-1.pom'. Received status code 429\n"
+        self.assertIn("https://plugins.gradle.org/m2/a/b/1/b-1.pom", reuse._resolution_probe_urls(fetch))
+        self.assertEqual([], reuse._resolution_probe_urls("Could not GET 'http://insecure/x'\nFAILURE"))
+        many = "".join(f"Could not GET 'https://h/{i}'\n" for i in range(20))
+        self.assertEqual(reuse._RESOLUTION_PROBE_LIMIT, len(reuse._resolution_probe_urls(many)))
+
+    def test_the_probe_reports_each_answer_and_never_raises_or_starts_a_workflow_command(self):
+        import urllib.error
+        from email.message import Message
+
+        class Response:
+            status = 200
+            def geturl(self): return "https://cdn.example/x.pom"
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+
+        class Opener:
+            def __init__(self): self.calls = []
+            def open(self, request, timeout):
+                self.calls.append((request.get_method(), request.full_url, timeout))
+                if "maven2" in request.full_url:
+                    headers = Message(); headers["Retry-After"] = "120"
+                    raise urllib.error.HTTPError(request.full_url, 429, "Too Many", headers, None)
+                if "gradle.org" in request.full_url:
+                    return Response()
+                raise TimeoutError("::error::forged")
+
+        text = self.S40_JVM_FAILURE + "Could not GET 'https://other.example/y.pom'\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "gradle.log"
+            path.write_text("> Task :old\n" + text)
+            opener, stderr = Opener(), io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                reuse._probe_resolution_failure(path, len("> Task :old\n"), opener=opener)
+                reuse._probe_resolution_failure(Path(temporary) / "missing.log", 0, opener=opener)
+        lines = stderr.getvalue().splitlines()
+        self.assertTrue(all(method == "HEAD" and timeout == 20 for method, _, timeout in opener.calls))
+        self.assertEqual(3, len(opener.calls))
+        self.assertTrue(all(line.startswith("runtime-phase: ") for line in lines), lines)
+        self.assertIn("-> HTTP 429 Retry-After='120'", lines[0])
+        self.assertIn("-> 200 via cdn.example", lines[1])
+        self.assertIn("-> TimeoutError: '::error::forged'", lines[2])
+        self.assertEqual("runtime-phase: resolution probe failed: FileNotFoundError", lines[3])
 
 if __name__ == "__main__":
     unittest.main()
