@@ -1263,6 +1263,8 @@ def _classify(path: str) -> set[PhaseInstanceId] | None:
         return _runtime(("node-js",))
     if path == "runtime/gradle/kotlin-js-store/wasm/package-lock.json":
         return _runtime(("node-wasm",))
+    if _is_prefix(path, "runtime/gradle/kotlin-js-store/wasm-tooling/"):
+        return _runtime(("node-wasm",))  # wasmJsNodeTest tooling lock
     if path == "gradle/kotlin-js-store/package-lock.json":
         return _runtime(("node-js",))
     if path == "gradle/kotlin-js-store/wasm/package-lock.json":

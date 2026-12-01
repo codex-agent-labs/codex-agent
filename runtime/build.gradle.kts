@@ -3,6 +3,7 @@ import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootPlugin
 import org.jetbrains.kotlin.gradle.targets.js.npm.NpmExtension
 import org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsEnvSpec
 import org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsRootPlugin
+import org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNpmTooling
 import org.jetbrains.kotlin.gradle.targets.wasm.npm.WasmNpmExtension
 
 plugins {
@@ -119,4 +120,36 @@ rootProject.plugins.withType<NodeJsRootPlugin> {
 }
 rootProject.plugins.withType<WasmNodeJsRootPlugin> {
     rootProject.extensions.configure<WasmNodeJsEnvSpec> { download.set(false) }
+}
+
+// wasmJsNodeTest tooling comes from our own sha512-locked lock, never from Kotlin's bundled tooling
+// install (511 packages, one fetched from GitHub without integrity). An explicit installation
+// directory makes Kotlin skip its tooling install and read node_modules from here.
+val wasmTestToolingLock = layout.projectDirectory.dir("gradle/kotlin-js-store/wasm-tooling")
+val wasmTestToolingDirectory = layout.buildDirectory.dir("wasm-test-tooling")
+val installWasmTestTooling = tasks.register<Exec>("installWasmTestTooling") {
+    description = "Installs the exact sha512-locked wasmJsNodeTest tooling with npm ci."
+    val lock = wasmTestToolingLock
+    val target = wasmTestToolingDirectory
+    inputs.files(lock.file("package.json"), lock.file("package-lock.json"))
+    outputs.dir(target)
+    workingDir(target)
+    commandLine(
+        if (System.getProperty("os.name").startsWith("Windows")) "npm.cmd" else "npm",
+        "ci", "--ignore-scripts", "--no-audit", "--no-fund",
+    )
+    doFirst {
+        val directory = target.get().asFile
+        directory.deleteRecursively()
+        directory.mkdirs()
+        for (name in listOf("package.json", "package-lock.json")) {
+            lock.file(name).asFile.copyTo(directory.resolve(name))
+        }
+    }
+}
+rootProject.plugins.withType<WasmNodeJsRootPlugin> {
+    rootProject.extensions.configure<WasmNpmTooling> { installationDir.set(wasmTestToolingDirectory) }
+    rootProject.tasks.matching { it.name == "kotlinWasmToolingSetup" }.configureEach {
+        dependsOn(installWasmTestTooling)
+    }
 }

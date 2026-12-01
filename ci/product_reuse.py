@@ -6753,7 +6753,10 @@ def _provision_runtime_native_toolchain(root, revision, component, destination, 
 
 
 def _allow_locked_runtime_node_fetch(instance, environment):
-    if (instance.component in {"node-js", "node-wasm"} and instance.phase == "binary" and
+    # Binary phases install the project locks; node-wasm validation also installs the wasmJsNodeTest
+    # tooling lock (runtime/gradle/kotlin-js-store/wasm-tooling). Every entry is sha512-pinned.
+    node_fetch_phases = {"node-js": {"binary"}, "node-wasm": {"binary", "validation"}}
+    if (instance.phase in node_fetch_phases.get(instance.component, ()) and
             environment.get("CODEX_AGENT_VERIFIED_DEPENDENCY_FETCH") == "true"):
         environment["npm_config_offline"] = "false"
         environment["npm_config_registry"] = "https://registry.npmjs.org/"

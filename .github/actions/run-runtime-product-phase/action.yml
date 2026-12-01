@@ -146,14 +146,21 @@ runs:
           --sdk-original-workflow-sha "$TRUSTED_WORKFLOW_SHA" \
           --expected-build-key "$BUILD_KEY" --destination build/runtime-worker ${extra[@]+"${extra[@]}"}
     - name: Retain failed imported native test reports
-      if: failure() && inputs.component == 'macos-arm64' && inputs.phase == 'validation'
+      if: >-
+        failure() && inputs.phase == 'validation' &&
+        contains(fromJSON('["macos-arm64","macos-x64","linux-x64","linux-arm64","windows-x64"]'), inputs.component)
       shell: bash
       run: |
-        reports=(codex-agent-runtime-desktop/build/test-results/testImportedMacosArm64CAbi/*.xml)
-        if [ -f "${reports[0]}" ]; then
-          mkdir -p build/runtime-worker/test-results
-          cp "${reports[@]}" build/runtime-worker/test-results/
-        fi
+        # Every imported native suite (C-ABI and the packaged Runtime source suite) on every native host,
+        # so a failed assertion is named in the worker artifact rather than only in the Gradle summary.
+        shopt -s nullglob
+        for suite in codex-agent-runtime-desktop/build/test-results/testImported*/; do
+          reports=("$suite"*.xml)
+          if [ "${#reports[@]}" -gt 0 ]; then
+            mkdir -p "build/runtime-worker/test-results/$(basename "$suite")"
+            cp "${reports[@]}" "build/runtime-worker/test-results/$(basename "$suite")/"
+          fi
+        done
     - name: Retain failed Windows producer observation
       if: failure() && inputs.component == 'windows-x64' && inputs.phase == 'binary'
       shell: bash

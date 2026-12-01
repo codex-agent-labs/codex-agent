@@ -41,3 +41,16 @@ class DownloadArtifactFailsClosed(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FailedNativeSuiteReportsAreRetained(unittest.TestCase):
+    def test_every_native_validation_host_retains_every_imported_suite_report(self):
+        # S48: a flaky packaged source-suite assertion on linux-x64/macos-arm64 left no report anywhere.
+        action = (ROOT / ".github/actions/run-runtime-product-phase/action.yml").read_text()
+        step = action[action.index("- name: Retain failed imported native test reports"):]
+        step = step[:step.index("\n    - name: ", 1)]
+        for host in ("macos-arm64", "macos-x64", "linux-x64", "linux-arm64", "windows-x64"):
+            self.assertIn(f'"{host}"', step)
+        self.assertIn("inputs.phase == 'validation'", step)
+        self.assertIn("codex-agent-runtime-desktop/build/test-results/testImported*/", step)
+        self.assertNotIn("testImportedMacosArm64CAbi", step)
