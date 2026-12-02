@@ -97,6 +97,16 @@ class ReuseRefusalTest(unittest.TestCase):
         self.assertEqual(reuse.RATE_LIMIT_ATTEMPTS, opener.open.call_count)
         self.assertEqual([mock.call(15.0)] * (reuse.RATE_LIMIT_ATTEMPTS - 1), sleep.call_args_list)
 
+    def test_a_redirected_transport_refusal_never_prints_its_body_or_location(self):
+        blob = 'https://productionresultssa1.blob.core.windows.net/x/y?sig=SECRETSIG&se=1'
+        error = urllib.error.HTTPError(blob, 403, 'refused', email.message.Message(),
+                                       io.BytesIO(b'<Error>signature SECRETSIG mismatch</Error>'))
+        self.assertIsNone(reuse.describe_refusal(error, URL))
+        line = self.stderr.getvalue()
+        self.assertIn('github-refusal status=403 path=transport ', line)
+        for leak in ('SECRETSIG', 'productionresultssa1', '/x/y', 'sig=', 'mismatch'):
+            self.assertNotIn(leak, line)
+
 
 if __name__ == '__main__':
     unittest.main()

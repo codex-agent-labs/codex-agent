@@ -77,11 +77,16 @@ def describe_refusal(error: urllib.error.HTTPError, url: str) -> float | None:
     """
     headers = error.headers or {}
     seen = {name: headers.get(name) for name in _REFUSAL_HEADERS if headers.get(name) is not None}
+    # The refusal may come from a redirect target (artifact zip -> signed blob host). Only GitHub
+    # API refusals print a path and body: a signed host's error body can echo the request
+    # signature details, and these logs are public.
+    final = urllib.parse.urlsplit(error.geturl() or url)
+    api = final.scheme == "https" and final.netloc == "api.github.com"
     try:
-        body = (error.read(600) or b"").decode("utf-8", "replace")
+        body = (error.read(600) or b"").decode("utf-8", "replace") if api else ""
     except Exception:  # The refusal itself is what matters; its body is best-effort.
         body = ""
-    path = urllib.parse.urlsplit(url).path
+    path = final.path if api else "transport"
     print(f"github-refusal status={error.code} path={path} headers={json.dumps(seen, sort_keys=True)} "
           f"body={json.dumps(' '.join(body.split())[:400])}", file=sys.stderr, flush=True)
     if error.code == 404 and _IMMUTABLE_READ.fullmatch(path):
