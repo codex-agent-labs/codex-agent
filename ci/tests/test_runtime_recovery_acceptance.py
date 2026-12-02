@@ -43,6 +43,13 @@ REVIEWED_RUNTIME_CHANGES = frozenset({
     "runtime/build.gradle.kts",
     "runtime/gradle/kotlin-js-store/wasm-tooling/package-lock.json",
     "runtime/gradle/kotlin-js-store/wasm-tooling/package.json",
+    # S52: C-ABI native test races made deterministic (held callback; contract-shaped close step); test-only bytes.
+    "codex-agent-runtime-desktop/src/nativeTest/kotlin/io/github/codex_agent_labs/codexagent/capi/"
+    "CodexAgentCConversationDerivedFlowsTest.kt",
+    "codex-agent-runtime-desktop/src/nativeTest/kotlin/io/github/codex_agent_labs/codexagent/capi/"
+    "CodexAgentCLifecycleTest.kt",
+    "codex-agent-runtime-desktop/src/nativeTest/kotlin/io/github/codex_agent_labs/codexagent/capi/"
+    "CodexAgentCSuspendConversationOperationsTest.kt",
 })
 # D2 (9.5.4 batch): the only reviewed difference from the pinned SDK selector bytes is the cache-warm.yml
 # registration, which selects no phase. The selector pin admits exactly this line until the D39 re-pin.
