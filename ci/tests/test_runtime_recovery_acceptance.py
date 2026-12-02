@@ -39,11 +39,18 @@ REVIEWED_RUNTIME_CHANGES = frozenset({
     "ci/validation_reuse.py",
     # D30 (S35): hang guards of the slow-consumer test raised from 5 s to 60 s; same assertion, test-only bytes.
     "codex-agent-core/src/jvmTest/kotlin/io/github/codex_agent_labs/codexagent/agent/CodexRuntimeEventTest.kt",
+    # S49: wasmJsNodeTest tooling installed from our own sha512 lock instead of Kotlin's bundled install.
+    "runtime/build.gradle.kts",
+    "runtime/gradle/kotlin-js-store/wasm-tooling/package-lock.json",
+    "runtime/gradle/kotlin-js-store/wasm-tooling/package.json",
 })
 # D2 (9.5.4 batch): the only reviewed difference from the pinned SDK selector bytes is the cache-warm.yml
 # registration, which selects no phase. The selector pin admits exactly this line until the D39 re-pin.
-REVIEWED_SELECTOR_ADDITION = (
-    b'        ".github/workflows/cache-warm.yml": set(),  # Strict-verified dependency cache only, never product bytes.\n'
+REVIEWED_SELECTOR_ADDITIONS = (
+    b'        ".github/workflows/cache-warm.yml": set(),  # Strict-verified dependency cache only, never product bytes.\n',
+    # S49: the wasmJsNodeTest tooling lock selects node-wasm only.
+    b'    if _is_prefix(path, "runtime/gradle/kotlin-js-store/wasm-tooling/"):\n'
+    b'        return _runtime(("node-wasm",))  # wasmJsNodeTest tooling lock\n',
 )
 
 
@@ -96,9 +103,11 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         root = HELPER.parents[3]
         self.assertEqual("65c8300ee0b85f8fcc48860c522ef44d057a091c", recovery.SDK_SELECTION_REVISION)
         current = (root / recovery.SDK_SELECTOR).read_bytes()
-        self.assertEqual(1, current.count(REVIEWED_SELECTOR_ADDITION))
-        self.assertEqual(recovery._blob(root, recovery.SDK_SELECTION_REVISION, recovery.SDK_SELECTOR),
-                         current.replace(REVIEWED_SELECTOR_ADDITION, b""))
+        pinned = current
+        for addition in REVIEWED_SELECTOR_ADDITIONS:
+            self.assertEqual(1, current.count(addition))
+            pinned = pinned.replace(addition, b"")
+        self.assertEqual(recovery._blob(root, recovery.SDK_SELECTION_REVISION, recovery.SDK_SELECTOR), pinned)
 
     def test_runtime_posix_pin_matches_the_four_current_binary_inputs(self):
         root = HELPER.parents[3]
