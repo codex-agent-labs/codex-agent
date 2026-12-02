@@ -137,12 +137,14 @@ def _run_once(command: list[str], cwd: Path) -> tuple[int, str]:
         return process.wait(), tail.decode("utf-8", "replace")
 
 
-def _run_with_resolution_retry(command: list[str], cwd: Path, *, sleep=time.sleep, clock=time.monotonic) -> int:
+def _run_with_resolution_retry(command: list[str], cwd: Path, *, sleep=time.sleep, clock=time.monotonic,
+                               delays=_RESOLUTION_DELAYS_SECONDS,
+                               deadline=_RESOLUTION_RETRY_DEADLINE_SECONDS) -> int:
     started = clock()
-    for attempt, delay in enumerate((*_RESOLUTION_DELAYS_SECONDS, None), start=1):
+    for attempt, delay in enumerate((*delays, None), start=1):
         code, text = _run_once(command, cwd)
         if (code == 0 or delay is None or not _transient_resolution_failure(text)
-                or clock() - started + delay > _RESOLUTION_RETRY_DEADLINE_SECONDS):
+                or clock() - started + delay > deadline):
             return code
         print(f"build-logic-tests: attempt {attempt} failed on a refused dependency fetch; retrying in {delay}s",
               flush=True)
@@ -155,6 +157,44 @@ def _runtime_command(repository: Path) -> list[str]:
     return [str(repository / "gradlew"), "-p", "runtime/build-logic", "test",
             "-Pkotlin.daemon.jvmargs=-Xmx2g", _GRADLE_JVM_ARGS, _MAX_WORKERS, "--no-build-cache",
             "-PcodexAgent.hostedRuntimeBuildLogicSuite=true"]
+
+
+# S49: an exact-key miss on the main dependency cache (any *.gradle.kts change) sends every fetch to Maven
+# Central, which then refused (429) for longer than the test step's bounded retries. A separate unbounded
+# step therefore resolves both suites' dependencies first: testClasses resolves the compile and Kotlin
+# compiler classpaths exactly as the test task does, and this init script adds each runtime and test
+# runtime classpath (pluginUnderTestMetadata reads the former). Nothing is tested and no tooling jar is
+# used; verification and locking still apply.
+_PREFETCH_DELAYS_SECONDS = (60, 120, 240)
+_PREFETCH_RETRY_DEADLINE_SECONDS = 8 * 60
+_PREFETCH_INIT = """gradle.projectsEvaluated {
+    gradle.rootProject.allprojects { project ->
+        project.configurations.matching { it.canBeResolved && it.name in ['runtimeClasspath', 'testRuntimeClasspath'] }.each { configuration ->
+            configuration.incoming.artifactView { lenient(false) }.files.files
+        }
+    }
+}
+"""
+
+
+def prefetch(*, repository_root: Path, sleep=time.sleep, clock=time.monotonic) -> int:
+    """Resolve both build-logic suites' dependencies into the local Gradle cache, retrying refusals."""
+    repository = Path(repository_root).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="build-logic-prefetch-") as temporary:
+        init = Path(temporary) / "prefetch-test-runtime.init.gradle"
+        init.write_text(_PREFETCH_INIT, encoding="utf-8")
+        common = ["-Pkotlin.daemon.jvmargs=-Xmx2g", _GRADLE_JVM_ARGS, _MAX_WORKERS, "--no-daemon",
+                  "--no-configuration-cache", "--no-build-cache", "--init-script", str(init), "--stacktrace"]
+        gradlew = str(repository / "gradlew")
+        for command in ([gradlew, "-p", "gradle/build-logic", "testClasses", "-x", "releaseToolingJar", *common],
+                        [gradlew, "-p", "runtime/build-logic", "testClasses",
+                         "-PcodexAgent.hostedRuntimeBuildLogicSuite=true", *common]):
+            code = _run_with_resolution_retry(command, repository, sleep=sleep, clock=clock,
+                                              delays=_PREFETCH_DELAYS_SECONDS,
+                                              deadline=_PREFETCH_RETRY_DEADLINE_SECONDS)
+            if code != 0:
+                return code
+    return 0
 
 
 def run(*, repository_root: Path, tooling_policy: Path, policy_revision: str, tests=()) -> int:
@@ -216,10 +256,17 @@ def run(*, repository_root: Path, tooling_policy: Path, policy_revision: str, te
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository-root", type=Path, required=True)
-    parser.add_argument("--tooling-policy", type=Path, required=True)
-    parser.add_argument("--policy-revision", required=True)
+    parser.add_argument("--prefetch-dependencies", action="store_true")
+    parser.add_argument("--tooling-policy", type=Path)
+    parser.add_argument("--policy-revision")
     parser.add_argument("--tests", action="append", default=[])
     args = parser.parse_args(argv)
+    if args.prefetch_dependencies:
+        if args.tooling_policy is not None or args.policy_revision is not None or args.tests:
+            parser.error("--prefetch-dependencies takes only --repository-root")
+        return prefetch(repository_root=args.repository_root)
+    if args.tooling_policy is None or args.policy_revision is None:
+        parser.error("--tooling-policy and --policy-revision are required")
     return run(repository_root=args.repository_root, tooling_policy=args.tooling_policy,
                policy_revision=args.policy_revision, tests=args.tests)
 
