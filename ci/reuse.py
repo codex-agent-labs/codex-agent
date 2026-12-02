@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -61,6 +62,9 @@ def api_request(url: str, token: str) -> bytes:
 
 RATE_LIMIT_ATTEMPTS = 4
 _RATE_LIMIT_WAIT_CAP = 900
+_IMMUTABLE_NOT_FOUND_WAIT = 15.0
+_IMMUTABLE_READ = re.compile(r"/repos/[^/]+/[^/]+/(?:compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}"
+                             r"|commits/[0-9a-f]{40}|git/(?:commits|trees|blobs|tags)/[0-9a-f]{40})")
 _REFUSAL_HEADERS = ("x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-used",
                     "x-ratelimit-reset", "x-ratelimit-resource", "retry-after", "x-github-request-id")
 
@@ -80,6 +84,11 @@ def describe_refusal(error: urllib.error.HTTPError, url: str) -> float | None:
     path = urllib.parse.urlsplit(url).path
     print(f"github-refusal status={error.code} path={path} headers={json.dumps(seen, sort_keys=True)} "
           f"body={json.dumps(' '.join(body.split())[:400])}", file=sys.stderr, flush=True)
+    if error.code == 404 and _IMMUTABLE_READ.fullmatch(path):
+        # An exact-SHA read of a public object cannot legitimately vanish; S53 saw one transient
+        # 404 on compare/<sha>...<sha> that every replay and sibling job served. Bounded by
+        # RATE_LIMIT_ATTEMPTS; a persistent 404 still raises unchanged.
+        return _IMMUTABLE_NOT_FOUND_WAIT
     if error.code not in {403, 429}:
         return None
     if (retry_after := seen.get("retry-after", "")).isdecimal():

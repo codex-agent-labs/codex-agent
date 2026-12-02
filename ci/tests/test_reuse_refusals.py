@@ -74,6 +74,29 @@ class ReuseRefusalTest(unittest.TestCase):
         self.assertEqual(reuse.RATE_LIMIT_ATTEMPTS, calls)
         self.assertEqual([mock.call(900)] * (reuse.RATE_LIMIT_ATTEMPTS - 1), sleeps)
 
+    def test_a_not_found_exact_sha_read_retries_briefly_then_raises(self):
+        sha_a, sha_b = 'a' * 40, 'b' * 40
+        for path in (f'compare/{sha_a}...{sha_b}', f'commits/{sha_a}', f'git/trees/{sha_b}'):
+            with self.subTest(path=path):
+                url = f'https://api.github.com/repos/a/b/{path}?per_page=1'
+                error = urllib.error.HTTPError(url, 404, 'nf', email.message.Message(), io.BytesIO(b''))
+                self.assertEqual(15.0, reuse.describe_refusal(error, url))
+        for path in ('compare/main...' + sha_b, f'commits/{sha_a}/pulls', 'pulls/40', f'compare/{sha_a}...main'):
+            with self.subTest(path=path):
+                url = f'https://api.github.com/repos/a/b/{path}'
+                error = urllib.error.HTTPError(url, 404, 'nf', email.message.Message(), io.BytesIO(b''))
+                self.assertIsNone(reuse.describe_refusal(error, url))
+        immutable = f'https://api.github.com/repos/a/b/compare/{sha_a}...{sha_b}?per_page=1'
+        persistent = [urllib.error.HTTPError(immutable, 404, 'nf', email.message.Message(), io.BytesIO(b''))
+                      for _ in range(reuse.RATE_LIMIT_ATTEMPTS)]
+        opener = mock.Mock()
+        opener.open.side_effect = persistent
+        with mock.patch.object(reuse.urllib.request, 'build_opener', return_value=opener), \
+                mock.patch.object(reuse.time, 'sleep') as sleep, self.assertRaises(urllib.error.HTTPError):
+            reuse.api_request(immutable, 't')
+        self.assertEqual(reuse.RATE_LIMIT_ATTEMPTS, opener.open.call_count)
+        self.assertEqual([mock.call(15.0)] * (reuse.RATE_LIMIT_ATTEMPTS - 1), sleep.call_args_list)
+
 
 if __name__ == '__main__':
     unittest.main()
