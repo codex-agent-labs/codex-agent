@@ -276,6 +276,65 @@ class BuildLogicToolingTest(unittest.TestCase):
                                                                    clock=lambda: next(times)))
         self.assertEqual((1, []), (once.call_count, sleeps))
 
+    def test_prefetch_resolves_both_suites_without_tests_or_the_tooling_jar(self):
+        (self.root / "gradlew").write_text("synthetic")
+        with patch.object(runner, "_run_with_resolution_retry", return_value=0) as retry, \
+                patch.object(runner, "verified_tooling_capture") as capture:
+            self.assertEqual(0, runner.prefetch(repository_root=self.root))
+        capture.assert_not_called()
+        commands = [call.args[0] for call in retry.call_args_list]
+        self.assertEqual([["-p", "gradle/build-logic", "testClasses", "-x", "releaseToolingJar"],
+                          ["-p", "runtime/build-logic", "testClasses", "-PcodexAgent.hostedRuntimeBuildLogicSuite=true"]],
+                         [command[1:6 if "-x" in command else 5] for command in commands])
+        for command, call in zip(commands, retry.call_args_list):
+            self.assertEqual(str(self.root / "gradlew"), command[0])
+            for flag in ("--no-daemon", "--no-configuration-cache", "--no-build-cache", "--init-script"):
+                self.assertIn(flag, command)
+            for forbidden in ("test", "--offline", "--tests") + tuple(a for a in command if a.startswith("-DcodexAgent")):
+                self.assertNotIn(forbidden, command)
+            self.assertEqual(runner._PREFETCH_DELAYS_SECONDS, call.kwargs["delays"])
+            self.assertEqual(runner._PREFETCH_RETRY_DEADLINE_SECONDS, call.kwargs["deadline"])
+        self.assertIn("it.name in ['runtimeClasspath', 'testRuntimeClasspath']", runner._PREFETCH_INIT)
+        self.assertIn("lenient(false)", runner._PREFETCH_INIT)
+
+    def test_prefetch_stops_at_the_first_failing_suite(self):
+        (self.root / "gradlew").write_text("synthetic")
+        with patch.object(runner, "_run_with_resolution_retry", return_value=4) as retry:
+            self.assertEqual(4, runner.prefetch(repository_root=self.root))
+        self.assertEqual(1, retry.call_count)
+
+    def test_prefetch_retries_refusals_longer_and_both_suites_fit_the_job_budget(self):
+        sleeps = []
+        with patch.object(runner, "_run_once", return_value=(1, self.S44_REFUSAL)) as once:
+            self.assertEqual(1, runner._run_with_resolution_retry(
+                ["gradlew"], self.root, sleep=sleeps.append, clock=lambda: 0,
+                delays=runner._PREFETCH_DELAYS_SECONDS, deadline=runner._PREFETCH_RETRY_DEADLINE_SECONDS))
+        self.assertEqual(list(runner._PREFETCH_DELAYS_SECONDS), sleeps)
+        self.assertEqual(len(runner._PREFETCH_DELAYS_SECONDS) + 1, once.call_count)
+        self.assertGreater(sum(runner._PREFETCH_DELAYS_SECONDS), sum(runner._RESOLUTION_DELAYS_SECONDS))
+        # Two suites of waits plus setup (5), a healthy test step (12) and compiles stay under the 55-minute job.
+        self.assertLessEqual(2 * runner._PREFETCH_RETRY_DEADLINE_SECONDS + (5 + 12 + 10) * 60, 55 * 60)
+        with patch.object(runner, "_run_once", return_value=(1, "FAILURE: Build failed with an exception.\n"
+                                                                "e: Unresolved reference: x\n")) as once:
+            self.assertEqual(1, runner._run_with_resolution_retry(
+                ["gradlew"], self.root, sleep=sleeps.append, clock=lambda: 0,
+                delays=runner._PREFETCH_DELAYS_SECONDS, deadline=runner._PREFETCH_RETRY_DEADLINE_SECONDS))
+        self.assertEqual(1, once.call_count)
+
+    def test_cli_prefetch_takes_only_the_repository_root(self):
+        with patch.object(runner, "prefetch", return_value=0) as execute:
+            self.assertEqual(0, runner.main(["--repository-root", str(self.root), "--prefetch-dependencies"]))
+        execute.assert_called_once_with(repository_root=self.root)
+        for extra in (["--tooling-policy", str(self.policy_path)], ["--policy-revision", "a" * 40],
+                      ["--tests", "SomeTest"]):
+            with self.subTest(extra=extra), patch.object(runner, "prefetch") as execute, \
+                    patch.object(runner, "run") as test_run, self.assertRaises(SystemExit):
+                runner.main(["--repository-root", str(self.root), "--prefetch-dependencies", *extra])
+            execute.assert_not_called(); test_run.assert_not_called()
+        with patch.object(runner, "run") as test_run, self.assertRaises(SystemExit):
+            runner.main(["--repository-root", str(self.root)])
+        test_run.assert_not_called()
+
     def test_run_once_streams_output_and_keeps_a_bounded_tail(self):
         import io, sys
         script = "import sys; sys.stdout.write('x' * 10 + chr(10)); sys.stdout.write('tail line' + chr(10)); sys.exit(3)"

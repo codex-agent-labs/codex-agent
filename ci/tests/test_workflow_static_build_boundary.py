@@ -133,6 +133,25 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
         self.assertTrue(step.rstrip().endswith("exit 1"))
         self.assertNotIn("continue-on-error", step)
 
+    def test_build_logic_dependencies_are_prefetched_outside_the_bounded_test_step(self):
+        # S49: Maven Central refused (429) longer than the bounded test step's resolution retries.
+        prefetch = "      - name: Prefetch build-logic test dependencies into the local Gradle cache\n"
+        verify = "      - name: Verify standalone build logic and isolated offline fixtures\n"
+        self.assertLess(self.job.index("      - name: Provision declared plugins for offline build-logic fixtures\n"),
+                        self.job.index(prefetch))
+        self.assertLess(self.job.index(prefetch), self.job.index(verify))
+        step = self.job.split(prefetch, 1)[1].split("\n      - name: ", 1)[0]
+        guarded = step.replace("''", "'")
+        for guard in ("!inputs.runtimeRecoveryOnly", "!inputs.sdkRecoveryOnly",
+                      "needs.plan.outputs.event_authorized == 'true'",
+                      "needs.plan.outputs.remote_build_authorized == 'true'"):
+            self.assertIn(guard, guarded)
+        self.assertIn('run: python3 -B .github/actions/run-ci-lane/build-logic-tests.py --prefetch-dependencies '
+                      '--repository-root "$GITHUB_WORKSPACE"', step)
+        for forbidden in ("timeout-minutes", "continue-on-error", "--tooling-policy", "TEST_TOOLING_POLICY"):
+            self.assertNotIn(forbidden, step)
+        self.assertIn("    timeout-minutes: 55\n", self.job)
+
     def test_android_firebase_and_apple_are_guarded_before_job_creation(self):
         for name, selector in (("android", "lane_android"),
                                ("android-runtime-evidence", "android_evidence_required"),
