@@ -54,6 +54,9 @@ _SECONDARY_RATE_LIMIT_WAITS = 3
 _SECONDARY_RATE_LIMIT_BASE = 60
 _SECONDARY_RATE_LIMIT_MAX_RETRY_AFTER = 300
 _SECONDARY_RATE_LIMIT_JITTER = (0, 15)
+# S50: GitHub serves artifact and reference-archive bytes from signed redirects to these hosts,
+# which also answer 429. Only a bare 429 from them backs off; 403s and other hosts never do.
+_GITHUB_TRANSPORT_HOST_SUFFIXES = ('.blob.core.windows.net', '.actions.githubusercontent.com')
 
 
 # A Runtime phase Gradle run never takes this long when healthy; a stalled build fails here with its
@@ -336,8 +339,12 @@ def _secondary_rate_limit_delay(error, waits):
     if not isinstance(error, urllib.error.HTTPError) or error.code not in {403, 429}:
         return None
     origin = urllib.parse.urlsplit(error.geturl())
-    if origin.scheme != 'https' or origin.netloc != 'api.github.com':
+    if origin.scheme != 'https' or origin.username or origin.password or origin.port is not None:
         return None
+    if origin.netloc != 'api.github.com':
+        host = origin.hostname or ''
+        if error.code != 429 or not host.endswith(_GITHUB_TRANSPORT_HOST_SUFFIXES):
+            return None
     retry_after = error.headers.get('retry-after') if error.headers else None
     if retry_after is not None:
         if not isinstance(retry_after, str) or re.fullmatch(r'[0-9]{1,4}', retry_after) is None:
@@ -12501,6 +12508,9 @@ def main(argv: list[str] | None = None) -> int:
                     with_receipt=arguments.with_receipt,
                 )
     except (OSError, ValueError) as error:
+        if isinstance(error, urllib.error.HTTPError):
+            # S50: name the refusing host (never the signed path or query) so a refusal is attributable.
+            parser().error(f"{error} from {urllib.parse.urlsplit(error.geturl() or '').hostname or 'unknown host'}")
         parser().error(str(error))
     return 0
 

@@ -96,6 +96,24 @@ class RecoveryGetRetryTest(unittest.TestCase):
                 self.assertIsInstance(result, urllib.error.HTTPError)
                 self.assertEqual((1, []), (calls, sleeps))
 
+    def test_secondary_rate_limit_covers_a_bare_429_from_signed_github_transport_hosts(self):
+        # S50: artifact bytes come from signed redirects that also answer 429.
+        for url in ('https://productionresultssa7.blob.core.windows.net/actions-results/a?sig=x',
+                    'https://pipelines.actions.githubusercontent.com/a'):
+            with self.subTest(url=url):
+                result, calls, sleeps = self.secondary_limited([self.limited(429, url=url)], final={'ok': 1})
+                self.assertEqual(({'ok': 1}, 2, [60.0]), (result, calls, sleeps))
+        for url, status in (('https://productionresultssa7.blob.core.windows.net/a', 403),
+                            ('https://blob.core.windows.net.example.com/a', 429),
+                            ('http://productionresultssa7.blob.core.windows.net/a', 429),
+                            ('https://user@productionresultssa7.blob.core.windows.net/a', 429),
+                            ('https://productionresultssa7.blob.core.windows.net:8443/a', 429)):
+            with self.subTest(url=url, status=status):
+                result, calls, sleeps = self.secondary_limited(
+                    [self.limited(status, url=url, **{'retry-after': '5'})], final={'ok': 1})
+                self.assertIsInstance(result, urllib.error.HTTPError)
+                self.assertEqual((1, []), (calls, sleeps))
+
     @staticmethod
     def exhausted(reset, url='https://api.github.com/repos/a/b/actions/runs/1', **extra):
         headers = {'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': '0',
