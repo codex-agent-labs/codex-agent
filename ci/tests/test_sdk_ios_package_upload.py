@@ -577,6 +577,26 @@ class SdkIosBinaryUploadTest(SdkIosPackageUploadTest):
         self.assertEqual(1, publish.call_count)
         self.assertEqual(files, publish.call_args.kwargs["expected_inventory"])
 
+    def test_hosted_compact_recovery_budgets_archive_then_exact_shard_projection(self):
+        # S55 (47163376752): a 16.5 GB compact binary capture on a Linux runner
+        # was charged 4x the archive (full extraction + byte-copy publication)
+        # although only the shard is ever materialized.
+        import runtime_reference_transport
+        with patch.object(runtime_reference_transport, "apple_capture_preflight") as preflight:
+            self.call(compact_recovery=True,
+                      environ={"GITHUB_RUN_ID": "unrelated-current-run", "GITHUB_ACTIONS": "true"})
+        shard = sum(len(contents) for name, contents in self.files.items() if name.startswith("shard/"))
+        self.assertEqual([(len(self.raw), {"phase": "binary", "compact": True}),
+                          (shard, {"phase": "binary-projection"})],
+                         [(call.args[2], call.kwargs) for call in preflight.call_args_list])
+
+    def test_hosted_full_binary_capture_keeps_the_whole_upload_budget(self):
+        import runtime_reference_transport
+        with patch.object(runtime_reference_transport, "apple_capture_preflight") as preflight:
+            self.call(environ={"GITHUB_RUN_ID": "unrelated-current-run", "GITHUB_ACTIONS": "true"})
+        self.assertEqual([(len(self.raw), {"phase": "binary", "compact": False})],
+                         [(call.args[2], call.kwargs) for call in preflight.call_args_list])
+
     def test_compact_recovery_rejects_corrupt_unselected_member_crc(self):
         # Official whole digest matches the deliberately corrupted fixture, but
         # every member CRC must still pass, including unextracted native input.
