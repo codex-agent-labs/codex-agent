@@ -83,8 +83,9 @@ class GradleRetryTest(unittest.TestCase):
                 self.assertEqual((1, 1, []), (lambda r: (r[0], len(r[1]), r[2]))(self.drive([(1, text)])))
 
     def test_attempts_and_deadline_are_bounded(self):
-        code, calls, slept = self.drive([(1, REFUSED_CENTRAL)] * 5)
-        self.assertEqual((1, 5, [60, 120, 240, 300]), (code, len(calls), slept))
+        code, calls, slept = self.drive([(1, REFUSED_CENTRAL)] * 8)
+        self.assertEqual((1, 8, [60, 120, 240, 300, 300, 300, 300]), (code, len(calls), slept))
+        self.assertLessEqual(sum(slept), gradle_retry.RETRY_DEADLINE_SECONDS)
         code, calls, slept = self.drive([(1, REFUSED_CENTRAL)] * 5, deadline=200)
         self.assertEqual((1, 3, [60, 120]), (code, len(calls), slept))
 

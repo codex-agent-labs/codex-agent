@@ -22,8 +22,10 @@ import tempfile
 import time
 from pathlib import Path
 
-DELAYS_SECONDS = (60, 120, 240, 300)
-RETRY_DEADLINE_SECONDS = 15 * 60
+# S45 saw Maven Central refuse one runner for 11 min, S58 (job 144603739802) for at least 13 min, so
+# repeats span up to 30 min. A healthy or genuinely failing build is never delayed.
+DELAYS_SECONDS = (60, 120, 240, 300, 300, 300, 300)
+RETRY_DEADLINE_SECONDS = 30 * 60
 OUTPUT_TAIL_BYTES = 1024 * 1024
 STRICT = "--dependency-verification=strict"
 _REFUSED_FETCH = re.compile(r"Could not (?:GET|HEAD) 'https://[^'\s]+'\. Received status code (?:429|5[0-9][0-9])")
