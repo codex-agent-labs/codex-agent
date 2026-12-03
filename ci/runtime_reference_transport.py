@@ -448,9 +448,19 @@ def sdk_ios_worker_preflight(target, roots, *, package_archive_bytes=MEASURED_IO
                                    + ("" if clones else "-byte-copy"))
 
 
-def apple_capture_preflight(prepared_parent, destination_parent, archive_bytes, *, phase):
-    """Before downloading an Apple original upload: room for archive + extraction (+ copies)."""
+def apple_capture_preflight(prepared_parent, destination_parent, archive_bytes, *, phase, compact=False):
+    """Before downloading an Apple original upload: room for archive + extraction (+ copies).
+
+    ``compact`` captures keep only the authenticated archive before projection:
+    no full extraction and no published copy of the archive. Their projected
+    members are budgeted separately, after authentication, from exact sizes.
+    """
     require_integer(archive_bytes, "Apple original archive bytes", 0)
+    if type(compact) is not bool:
+        raise ValueError("Compact Apple capture flag must be boolean")
+    if compact:
+        return require_volume_headroom(Path(prepared_parent), archive_bytes + _HEADROOM_RESERVE,
+                                       stage=f"apple-{phase}-compact-capture")
     paths = [Path(prepared_parent), Path(destination_parent)]
     clones = len({path.stat().st_dev for path in paths}) == 1 and native_clone_capable(*paths)
     required = (2 if clones else 4) * archive_bytes + _HEADROOM_RESERVE

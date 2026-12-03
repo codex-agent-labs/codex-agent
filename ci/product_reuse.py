@@ -10604,7 +10604,7 @@ def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
                     from runtime_reference_transport import apple_capture_preflight
                     apple_capture_preflight(prepared.parent,
                         destination.parent if destination.parent.is_dir() else prepared.parent,
-                        artifact["size_in_bytes"], phase=phase)
+                        artifact["size_in_bytes"], phase=phase, compact=compact_recovery)
                 _reuse_contract_ci_upload(artifact, producer, observed[0]["run"], token,
                     destination=archive, limit=_ios_upload_zip_limits(phase)["max_archive_bytes"], artifact_sha256=artifact_sha256,
                     size=artifact["size_in_bytes"])
@@ -10621,6 +10621,13 @@ def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
             retained = ([row for row in zipped if row["relativePath"].startswith("shard/")]
                         if compact_recovery else zipped)
             if compact_recovery:
+                if environment.get("GITHUB_ACTIONS") == "true":
+                    # The archive is already on disk: budget only the exact
+                    # authenticated projection (+ its publication copy).
+                    from runtime_reference_transport import apple_capture_preflight
+                    apple_capture_preflight(prepared.parent,
+                        destination.parent if destination.parent.is_dir() else prepared.parent,
+                        sum(row["bytes"] for row in retained), phase=f"{phase}-projection")
                 _extract_runtime_original_projection(archive, retained, original)
             else:
                 safe_extract(archive, original)
