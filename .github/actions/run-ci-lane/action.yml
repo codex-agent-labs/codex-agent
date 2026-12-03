@@ -454,11 +454,11 @@ runs:
         if [ "${{ inputs.contract-tooling-only }}" = true ]; then
           case "${{ inputs.tooling-purpose }}" in
             full)
-              ./gradlew --init-script "$PWD/.github/actions/run-ci-lane/release_tooling.init.gradle" :build-logic:releaseToolingJar --info --stacktrace
+              python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --init-script "$PWD/.github/actions/run-ci-lane/release_tooling.init.gradle" :build-logic:releaseToolingJar --info --stacktrace
               python3 -B -m unittest ci.tests.test_tooling_apple_classpath
               ;;
             runtime-package)
-              ./gradlew --dependency-verification=strict --no-daemon -p runtime/build-logic --init-script "$PWD/.github/actions/run-ci-lane/runtime_package_tooling.init.gradle" runtimePackageToolingJar --info --stacktrace
+              python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --dependency-verification=strict --no-daemon -p runtime/build-logic --init-script "$PWD/.github/actions/run-ci-lane/runtime_package_tooling.init.gradle" runtimePackageToolingJar --info --stacktrace
               python3 -B -m unittest ci.tests.test_runtime_package_tooling
               ;;
             *) exit 1 ;;

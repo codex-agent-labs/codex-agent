@@ -192,8 +192,10 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
             checker.chmod(0o755)
             environment = {**os.environ, "PATH": temporary + os.pathsep + os.environ["PATH"]}
             subprocess.run(["bash", "-e", "-c", script], cwd=temporary, env=environment, check=True)
-            self.assertEqual(f"--init-script {Path(temporary).resolve()}/.github/actions/run-ci-lane/release_tooling.init.gradle :build-logic:releaseToolingJar --info --stacktrace\n", log.read_text())
-            self.assertEqual("-B -m unittest ci.tests.test_tooling_apple_classpath\n", checks.read_text())
+            # The tooling build runs through run-ci-lane/gradle_retry.py (S57: Maven Central 429), then the classpath check.
+            self.assertFalse(log.exists())
+            self.assertEqual(f"-B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --init-script {Path(temporary).resolve()}/.github/actions/run-ci-lane/release_tooling.init.gradle :build-logic:releaseToolingJar --info --stacktrace\n"
+                             "-B -m unittest ci.tests.test_tooling_apple_classpath\n", checks.read_text())
             checker.write_text("#!/bin/sh\nexit 7\n")
             failed = subprocess.run(["bash", "-e", "-c", script], cwd=temporary, env=environment)
             self.assertEqual(7, failed.returncode)

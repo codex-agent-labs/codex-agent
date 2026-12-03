@@ -18,6 +18,10 @@ args=(--build-cache --parallel --stacktrace -PcodexAgent.candidateCommit="$commi
 [ -z "${ANDROID_RELEASE_AAR:-}" ] || args+=(-PcodexAgent.importedAndroidReleaseAar="$ANDROID_RELEASE_AAR")
 [ -z "${ANDROID_EVIDENCE:-}" ] || args+=(-PcodexAgent.androidRuntimeEvidenceDirectory="$ANDROID_EVIDENCE")
 
+# Every lane build repeats only a dependency resolution refused by a repository (429/5xx/timeout); see
+# .github/actions/run-ci-lane/gradle_retry.py. Test failures, verification refusals and all other failures are never repeated.
+gradlew() { python3 -B "$PWD/.github/actions/run-ci-lane/gradle_retry.py" ./gradlew "$@"; }
+
 case "$lane" in
   contracts)
     if [ "$build" = true ] || [ "$test_lane" = true ]; then
@@ -25,11 +29,11 @@ case "$lane" in
         :codex-agent-core:verifyKotlinBindingParity
       )
       [ "$build" != true ] || contract_tasks=(:codex-agent-core:verifyProtocolSource "${contract_tasks[@]}")
-      ./gradlew "${contract_tasks[@]}" "${args[@]}"
+      gradlew "${contract_tasks[@]}" "${args[@]}"
     fi
-    [ "$build" != true ] || ./gradlew --init-script "$PWD/.github/actions/run-ci-lane/release_tooling.init.gradle" :build-logic:releaseToolingJar --stacktrace
+    [ "$build" != true ] || gradlew --init-script "$PWD/.github/actions/run-ci-lane/release_tooling.init.gradle" :build-logic:releaseToolingJar --stacktrace
     if [ "$test_lane" = true ]; then
-      ./gradlew :codex-agent-core:jvmTest :tooling:protocol-generator:test "${args[@]}"
+      gradlew :codex-agent-core:jvmTest :tooling:protocol-generator:test "${args[@]}"
     fi
     ;;
   android)
@@ -42,34 +46,34 @@ case "$lane" in
     )
     [ "$test_lane" != true ] || tasks+=(:codex-agent-runtime-android:testDebugUnitTest)
     [ "$metadata" != true ] || tasks+=(:codex-agent-runtime-android:lintRelease)
-    ./gradlew "${tasks[@]}" "${args[@]}"
+    gradlew "${tasks[@]}" "${args[@]}"
     ;;
   ios-native-tests)
-    [ "$test_lane" != true ] || ./gradlew :codex-agent-runtime-ios:exportCodexAgentIosNativeTestsProof "${args[@]}"
+    [ "$test_lane" != true ] || gradlew :codex-agent-runtime-ios:exportCodexAgentIosNativeTestsProof "${args[@]}"
     ;;
   ios-rust-device)
-    [ "$build" != true ] || ./gradlew :codex-agent-runtime-ios:verifyAppleToolchain \
+    [ "$build" != true ] || gradlew :codex-agent-runtime-ios:verifyAppleToolchain \
       :codex-agent-runtime-ios:exportCodexAgentIosArm64RustSlice "${args[@]}"
     ;;
   ios-rust-simulator)
-    [ "$build" != true ] || ./gradlew :codex-agent-runtime-ios:verifyAppleToolchain \
+    [ "$build" != true ] || gradlew :codex-agent-runtime-ios:verifyAppleToolchain \
       :codex-agent-runtime-ios:exportCodexAgentIosSimulatorArm64RustSlice "${args[@]}"
     ;;
   ios-framework-device)
-    [ "$build" != true ] || ./gradlew :codex-agent-runtime-ios:linkReleaseFrameworkIosArm64 "${args[@]}"
+    [ "$build" != true ] || gradlew :codex-agent-runtime-ios:linkReleaseFrameworkIosArm64 "${args[@]}"
     ;;
   ios-framework-simulator)
-    [ "$build" != true ] || ./gradlew :codex-agent-runtime-ios:linkReleaseFrameworkIosSimulatorArm64 "${args[@]}"
+    [ "$build" != true ] || gradlew :codex-agent-runtime-ios:linkReleaseFrameworkIosSimulatorArm64 "${args[@]}"
     ;;
   ios-kotlin-tests)
-    [ "$test_lane" != true ] || ./gradlew :codex-agent-runtime-ios:iosSimulatorArm64Test "${args[@]}"
+    [ "$test_lane" != true ] || gradlew :codex-agent-runtime-ios:iosSimulatorArm64Test "${args[@]}"
     ;;
   ios-swift-build)
-    [ "$build" != true ] || ./gradlew :codex-agent-runtime-ios:verifyCodexAgentSwiftSimulatorCompilation "${args[@]}"
-    [ "$test_lane" != true ] || ./gradlew :codex-agent-runtime-ios:verifyCodexAgentSwiftSimulatorCompilation "${args[@]}"
+    [ "$build" != true ] || gradlew :codex-agent-runtime-ios:verifyCodexAgentSwiftSimulatorCompilation "${args[@]}"
+    [ "$test_lane" != true ] || gradlew :codex-agent-runtime-ios:verifyCodexAgentSwiftSimulatorCompilation "${args[@]}"
     ;;
   ios-swift-tests)
-    [ "$test_lane" != true ] || ./gradlew \
+    [ "$test_lane" != true ] || gradlew \
       :codex-agent-runtime-ios:generateCodexAgentAppleBindingEvidence "${args[@]}"
     ;;
   ios-package)
@@ -99,7 +103,7 @@ case "$lane" in
         export CODEX_AGENT_IMPORTED_IOS_METRICS="$PWD/build/ci/imported-ios-artifact-metrics.json"
       fi
     fi
-    [ "${#tasks[@]}" -eq 0 ] || ./gradlew "${tasks[@]}" "${args[@]}"
+    [ "${#tasks[@]}" -eq 0 ] || gradlew "${tasks[@]}" "${args[@]}"
     ;;
   ios-privacy-metrics)
     tasks=()
@@ -116,12 +120,12 @@ case "$lane" in
         export CODEX_AGENT_IMPORTED_PRIVACY_EVIDENCE="$PWD/$privacy"
       fi
     fi
-    [ "${#tasks[@]}" -eq 0 ] || ./gradlew "${tasks[@]}" "${args[@]}"
+    [ "${#tasks[@]}" -eq 0 ] || gradlew "${tasks[@]}" "${args[@]}"
     ;;
-  consumer-common) ./gradlew verifyStagedKmpConsumerCommon "${args[@]}" ;;
+  consumer-common) gradlew verifyStagedKmpConsumerCommon "${args[@]}" ;;
   consumer-android)
     case "${CODEX_AGENT_ANDROID_INSTALLED_CONSUMER:-false}" in
-      false) ./gradlew verifyStagedKmpConsumerAndroid "${args[@]}"; exit ;;
+      false) gradlew verifyStagedKmpConsumerAndroid "${args[@]}"; exit ;;
       true) ;;
       *) echo 'Unsupported installed Android consumer selection' >&2; exit 1 ;;
     esac
@@ -139,10 +143,10 @@ case "$lane" in
       --repository-root "$PWD" --github-output "${GITHUB_OUTPUT:?GitHub output is required}" \
       --android-installed-consumer "${completion[@]}"
     ;;
-  consumer-desktop) ./gradlew verifyStagedKmpConsumerDesktop "${args[@]}" ;;
-  consumer-ios-device) ./gradlew verifyStagedKmpConsumerIosDevice "${args[@]}" ;;
-  consumer-ios-simulator) ./gradlew verifyStagedKmpConsumerIosSimulator "${args[@]}" ;;
-  consumer-node-js) ./gradlew verifyStagedKmpConsumerNodeJs "${args[@]}" ;;
-  consumer-node-wasm) ./gradlew verifyStagedKmpConsumerNodeWasm "${args[@]}" ;;
+  consumer-desktop) gradlew verifyStagedKmpConsumerDesktop "${args[@]}" ;;
+  consumer-ios-device) gradlew verifyStagedKmpConsumerIosDevice "${args[@]}" ;;
+  consumer-ios-simulator) gradlew verifyStagedKmpConsumerIosSimulator "${args[@]}" ;;
+  consumer-node-js) gradlew verifyStagedKmpConsumerNodeJs "${args[@]}" ;;
+  consumer-node-wasm) gradlew verifyStagedKmpConsumerNodeWasm "${args[@]}" ;;
   *) echo "Unknown CI lane: $lane" >&2; exit 2 ;;
 esac
