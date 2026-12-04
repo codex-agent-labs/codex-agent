@@ -2,6 +2,7 @@
 """Test current build logic using an authenticated original standalone toolkit."""
 
 import argparse
+import contextlib
 import os
 from pathlib import Path
 import re
@@ -116,9 +117,34 @@ _GRADLE_RETRY_SPEC = importlib.util.spec_from_file_location(
     "codex_gradle_retry", Path(__file__).resolve().with_name("gradle_retry.py"))
 _GRADLE_RETRY = importlib.util.module_from_spec(_GRADLE_RETRY_SPEC)
 _GRADLE_RETRY_SPEC.loader.exec_module(_GRADLE_RETRY)
-# Both build-logic builds pin every dependency by sha256 (gradle/verification-metadata.xml); strict mode is
-# explicit so a Central refusal may switch to its mirror.
+# Both build-logic suites pin every dependency by sha256; strict mode is explicit so a Central refusal may
+# switch to its mirror. Runtime build logic keeps its own gradle/verification-metadata.xml. The standalone
+# gradle/build-logic pins are a test-suite input (ci/products/selection.py classifies src/test/ as static
+# tests): they are installed only around this script's Gradle runs, so composite and tooling builds of
+# gradle/build-logic are unchanged.
 _STRICT = _GRADLE_RETRY.STRICT
+_BUILD_LOGIC_PINS = "gradle/build-logic/src/test/dependency-verification/verification-metadata.xml"
+_BUILD_LOGIC_VERIFICATION = "gradle/build-logic/gradle/verification-metadata.xml"
+
+
+@contextlib.contextmanager
+def _build_logic_verification(repository: Path):
+    """Install the pinned gradle/build-logic verification metadata for the duration of one suite run."""
+    pins = read_regular_file_bytes(repository / _BUILD_LOGIC_PINS, max_bytes=4 * 1024**2,
+                                   reject_symlink_parents=True)
+    target = repository / _BUILD_LOGIC_VERIFICATION
+    if target.exists() or target.is_symlink():
+        raise ValueError("gradle/build-logic verification metadata must not exist outside a suite run")
+    created = not target.parent.exists()
+    target.parent.mkdir(exist_ok=True)
+    try:
+        with target.open("xb") as handle:
+            handle.write(pins)
+        yield
+    finally:
+        target.unlink(missing_ok=True)
+        if created:
+            target.parent.rmdir()
 
 
 def _transient_resolution_failure(text: str) -> bool:
@@ -182,7 +208,8 @@ _PREFETCH_INIT = """gradle.projectsEvaluated {
 def prefetch(*, repository_root: Path, sleep=time.sleep, clock=time.monotonic) -> int:
     """Resolve both build-logic suites' dependencies into the local Gradle cache, retrying refusals."""
     repository = Path(repository_root).resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="build-logic-prefetch-") as temporary:
+    with _build_logic_verification(repository), \
+            tempfile.TemporaryDirectory(prefix="build-logic-prefetch-") as temporary:
         init = Path(temporary) / "prefetch-test-runtime.init.gradle"
         init.write_text(_PREFETCH_INIT, encoding="utf-8")
         common = [_STRICT, "-Pkotlin.daemon.jvmargs=-Xmx2g", _GRADLE_JVM_ARGS, _MAX_WORKERS, "--no-daemon",
@@ -223,7 +250,8 @@ def run(*, repository_root: Path, tooling_policy: Path, policy_revision: str, te
             required_trust_domain="release", keyring=Path(policy["keyring"]),
             keys_directory=Path(policy["keysDirectory"]), policy_revision=policy_revision,
             use="full") as jar:
-        with tempfile.TemporaryDirectory(prefix="build-logic-tests-") as temporary:
+        with _build_logic_verification(repository), \
+                tempfile.TemporaryDirectory(prefix="build-logic-tests-") as temporary:
             init = Path(temporary) / "verified-tooling.init.gradle"
             init.write_text(_INIT, encoding="utf-8")
             command = [str(repository / "gradlew"), "-p", "gradle/build-logic", "test", _STRICT,
