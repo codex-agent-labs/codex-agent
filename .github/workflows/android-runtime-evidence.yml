@@ -24,10 +24,10 @@ on:
         required: false
     outputs:
       trusted_source_commit:
-        description: Exact protected main commit used for Firebase execution.
+        description: Exact approved publication source commit used for Firebase execution.
         value: ${{ jobs.firebase-arm64-runtime.outputs.trusted_source_commit }}
       trusted_source_tree:
-        description: Exact protected main tree used for Firebase execution.
+        description: Exact approved publication source tree used for Firebase execution.
         value: ${{ jobs.firebase-arm64-runtime.outputs.trusted_source_tree }}
       protected_android_authority:
         description: Independently resolved executable source and protected workflow identity.
@@ -109,7 +109,6 @@ jobs:
           test -n "$GOOGLE_SERVICE_ACCOUNT"
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
       - id: publication
-        if: inputs.apkConsumer
         uses: codex-agent-labs/codex-agent/.github/actions/resolve-product-publication@reuse-authority
         with:
           native-workflow-sha: ${{ fromJSON(toJSON(job)).workflow_sha }}
@@ -120,22 +119,18 @@ jobs:
         id: trusted-source
         env:
           GH_TOKEN: ${{ github.token }}
-          APK_CONSUMER: ${{ inputs.apkConsumer }}
           PUBLISHED_SOURCE: ${{ steps.publication.outputs.source-sha }}
+          PUBLISHER_SHA: ${{ steps.publication.outputs.publisher-sha }}
+          NATIVE_SHA: ${{ fromJSON(toJSON(job)).workflow_sha }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ "$APK_CONSUMER" = true ]; then
-            commit="$PUBLISHED_SOURCE"
-          else
-            test "$APK_CONSUMER" = false
-            reference=$(curl --fail --silent --show-error \
-              --header 'Accept: application/vnd.github+json' \
-              --header "Authorization: Bearer $GH_TOKEN" \
-              --header 'X-GitHub-Api-Version: 2022-11-28' \
-              "$GITHUB_API_URL/repos/codex-agent-labs/codex-agent/git/ref/heads/main")
-            commit=$(jq -er 'select(.ref == "refs/heads/main" and .object.type == "commit") | .object.sha' <<<"$reference")
-          fi
+          # Both modes run the reviewed publication source: the protected publisher that supplies this
+          # workflow also names the source it approved. Main HEAD would judge a candidate that changes the
+          # product-to-legacy projection with the projection it replaces (S34/S63, D42).
+          [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$PUBLISHER_SHA" = "$NATIVE_SHA"
+          commit="$PUBLISHED_SOURCE"
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
           object=$(curl --fail --silent --show-error \
             --header 'Accept: application/vnd.github+json' \

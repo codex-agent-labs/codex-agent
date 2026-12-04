@@ -94,10 +94,17 @@ class AndroidObservationTest(unittest.TestCase):
         with patch.object(observation, "publish_regular_tree", side_effect=mutate), self.assertRaises(ValueError):
             self.call(create=True)
 
-    def test_workflow_pins_main_once_and_checks_before_and_after_submission(self):
+    def test_workflow_runs_the_approved_publication_source_and_checks_before_and_after_submission(self):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/android-runtime-evidence.yml").read_text()
-        self.assertEqual(1, workflow.count("/git/ref/heads/main"))
+        self.assertNotIn("/git/ref/heads/main", workflow)
         self.assertNotIn("ref: main", workflow)
+        publication = workflow[workflow.index("      - id: publication\n"):workflow.index("      - name: Resolve approved source")]
+        self.assertNotIn("if:", publication)
+        resolve = workflow[workflow.index("      - name: Resolve approved source"):workflow.index("      - id: authority\n")]
+        self.assertNotIn("APK_CONSUMER", resolve)
+        self.assertIn('test "$PUBLISHER_SHA" = "$NATIVE_SHA"', resolve)
+        self.assertIn('commit="$PUBLISHED_SOURCE"', resolve)
+        self.assertLess(workflow.index("id: trusted-source"), workflow.index("google-github-actions/auth@"))
         self.assertIn("ref: ${{ steps.trusted-source.outputs.commit }}", workflow)
         self.assertIn("ref: ${{ needs.firebase-arm64-runtime.outputs.trusted_source_commit }}", workflow)
         self.assertLess(workflow.index("bind_inputs create"), workflow.index("gcloud firebase test android run"))
