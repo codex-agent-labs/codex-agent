@@ -293,9 +293,21 @@ class BuildLogicToolingTest(unittest.TestCase):
             for forbidden in ("test", "--offline", "--tests") + tuple(a for a in command if a.startswith("-DcodexAgent")):
                 self.assertNotIn(forbidden, command)
             self.assertEqual(runner._PREFETCH_DELAYS_SECONDS, call.kwargs["delays"])
-            self.assertEqual(runner._PREFETCH_RETRY_DEADLINE_SECONDS, call.kwargs["deadline"])
+            self.assertLessEqual(call.kwargs["deadline"], runner._PREFETCH_RETRY_DEADLINE_SECONDS)
+            self.assertGreater(call.kwargs["deadline"], runner._PREFETCH_RETRY_DEADLINE_SECONDS - 60)
         self.assertIn("it.name in ['runtimeClasspath', 'testRuntimeClasspath']", runner._PREFETCH_INIT)
         self.assertIn("lenient(false)", runner._PREFETCH_INIT)
+
+    def test_prefetch_suites_share_one_retry_deadline(self):
+        (self.root / "gradlew").write_text("synthetic")
+        now = [0.0]
+
+        def first_suite_waits(*args, **kwargs):
+            now[0] += 20 * 60
+            return 0
+        with patch.object(runner, "_run_with_resolution_retry", side_effect=first_suite_waits) as retry:
+            self.assertEqual(0, runner.prefetch(repository_root=self.root, clock=lambda: now[0]))
+        self.assertEqual([25 * 60, 5 * 60], [call.kwargs["deadline"] for call in retry.call_args_list])
 
     def test_prefetch_stops_at_the_first_failing_suite(self):
         (self.root / "gradlew").write_text("synthetic")
@@ -312,8 +324,9 @@ class BuildLogicToolingTest(unittest.TestCase):
         self.assertEqual(list(runner._PREFETCH_DELAYS_SECONDS), sleeps)
         self.assertEqual(len(runner._PREFETCH_DELAYS_SECONDS) + 1, once.call_count)
         self.assertGreater(sum(runner._PREFETCH_DELAYS_SECONDS), sum(runner._RESOLUTION_DELAYS_SECONDS))
-        # Two suites of waits plus setup (5), a healthy test step (12) and compiles stay under the 55-minute job.
-        self.assertLessEqual(2 * runner._PREFETCH_RETRY_DEADLINE_SECONDS + (5 + 12 + 10) * 60, 55 * 60)
+        # One deadline shared by both suites, plus setup (5), a healthy test step (12) and compiles, stays under
+        # the 55-minute job.
+        self.assertLessEqual(runner._PREFETCH_RETRY_DEADLINE_SECONDS + (5 + 12 + 10) * 60, 55 * 60)
         with patch.object(runner, "_run_once", return_value=(1, "FAILURE: Build failed with an exception.\n"
                                                                 "e: Unresolved reference: x\n")) as once:
             self.assertEqual(1, runner._run_with_resolution_retry(

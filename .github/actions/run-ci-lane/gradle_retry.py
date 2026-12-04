@@ -17,6 +17,7 @@ Usage: python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew <argumen
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -67,10 +68,18 @@ def maven_central_refused(text: str) -> bool:
     return _CENTRAL_REFUSED.search(text) is not None
 
 
+def launcher(command: list[str], *, windows: bool = os.name == "nt") -> list[str]:
+    """The wrapper Windows can execute: native Python cannot start the POSIX gradlew script (S60 job
+    144827585633, WinError 193), so Windows runs the sibling gradlew.bat, as product_reuse does."""
+    if windows and Path(command[0]).name == "gradlew":
+        return [str(Path(command[0]).resolve(strict=True).with_name("gradlew.bat")), *command[1:]]
+    return list(command)
+
+
 def run_once(command: list[str]) -> tuple[int, str]:
     """Run the command, streaming its output live and keeping a bounded tail to classify a failure."""
     tail = bytearray()
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    with subprocess.Popen(launcher(command), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           stdin=subprocess.DEVNULL) as process:
         for line in process.stdout:
             sys.stdout.buffer.write(line)

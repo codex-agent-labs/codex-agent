@@ -5,6 +5,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import importlib.util
 import subprocess
 import sys
 import tempfile
@@ -111,17 +112,16 @@ class _MemoryMonitor:
 _RESOLUTION_DELAYS_SECONDS = (30, 90, 180)
 _RESOLUTION_RETRY_DEADLINE_SECONDS = 10 * 60
 _OUTPUT_TAIL_BYTES = 1024 * 1024
-_REFUSED_FETCH = re.compile(r"Could not (?:GET|HEAD) 'https://[^'\s]+'\. Received status code (?:429|5[0-9][0-9])")
-_NETWORK_FAILURES = ("Read timed out", "Connect timed out", "Connection reset")
+_GRADLE_RETRY_SPEC = importlib.util.spec_from_file_location(
+    "codex_gradle_retry", Path(__file__).resolve().with_name("gradle_retry.py"))
+_GRADLE_RETRY = importlib.util.module_from_spec(_GRADLE_RETRY_SPEC)
+_GRADLE_RETRY_SPEC.loader.exec_module(_GRADLE_RETRY)
 
 
 def _transient_resolution_failure(text: str) -> bool:
-    if "FAILURE: Build failed" not in text or "Could not resolve" not in text:
-        return False
-    if ("Dependency verification failed" in text or "verification-metadata" in text
-            or re.search(r"There were failing tests|tests completed, [0-9]+ failed", text)):
-        return False
-    return _REFUSED_FETCH.search(text) is not None or any(marker in text for marker in _NETWORK_FAILURES)
+    # One classifier for every CI Gradle retry (gradle_retry.py): refused (429/5xx) or lost (timeout, reset,
+    # unknown host) fetches only; test failures and verification refusals never.
+    return _GRADLE_RETRY.transient_failure(text)
 
 
 def _run_once(command: list[str], cwd: Path) -> tuple[int, str]:
@@ -165,8 +165,11 @@ def _runtime_command(repository: Path) -> list[str]:
 # compiler classpaths exactly as the test task does, and this init script adds each runtime and test
 # runtime classpath (pluginUnderTestMetadata reads the former). Nothing is tested and no tooling jar is
 # used; verification and locking still apply.
-_PREFETCH_DELAYS_SECONDS = (60, 120, 240)
-_PREFETCH_RETRY_DEADLINE_SECONDS = 8 * 60
+# S60 (job 144823254438): Central refused kotlin-test-junit for longer than the prefetch's former 8-minute
+# per-suite window. The prefetch now uses the shared CI backoff over one 25-minute deadline that both suites
+# share, so setup, both prefetches, a healthy test step and compiles still fit the 55-minute job.
+_PREFETCH_DELAYS_SECONDS = _GRADLE_RETRY.DELAYS_SECONDS
+_PREFETCH_RETRY_DEADLINE_SECONDS = 25 * 60
 _PREFETCH_INIT = """gradle.projectsEvaluated {
     gradle.rootProject.allprojects { project ->
         project.configurations.matching { it.canBeResolved && it.name in ['runtimeClasspath', 'testRuntimeClasspath'] }.each { configuration ->
@@ -186,12 +189,13 @@ def prefetch(*, repository_root: Path, sleep=time.sleep, clock=time.monotonic) -
         common = ["-Pkotlin.daemon.jvmargs=-Xmx2g", _GRADLE_JVM_ARGS, _MAX_WORKERS, "--no-daemon",
                   "--no-configuration-cache", "--no-build-cache", "--init-script", str(init), "--stacktrace"]
         gradlew = str(repository / "gradlew")
+        started = clock()
         for command in ([gradlew, "-p", "gradle/build-logic", "testClasses", "-x", "releaseToolingJar", *common],
                         [gradlew, "-p", "runtime/build-logic", "testClasses",
                          "-PcodexAgent.hostedRuntimeBuildLogicSuite=true", *common]):
             code = _run_with_resolution_retry(command, repository, sleep=sleep, clock=clock,
                                               delays=_PREFETCH_DELAYS_SECONDS,
-                                              deadline=_PREFETCH_RETRY_DEADLINE_SECONDS)
+                                              deadline=_PREFETCH_RETRY_DEADLINE_SECONDS - (clock() - started))
             if code != 0:
                 return code
     return 0

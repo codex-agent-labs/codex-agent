@@ -116,6 +116,14 @@ class GradleRetryTest(unittest.TestCase):
         code, calls, slept = self.drive([(1, REFUSED_CENTRAL)] * 5, deadline=200)
         self.assertEqual((1, 3, [60, 120]), (code, len(calls), slept))
 
+    def test_windows_starts_the_batch_wrapper_and_posix_the_script(self):
+        script = str(ROOT / "gradlew")
+        self.assertEqual([str(ROOT / "gradlew.bat"), "--version"],
+                         gradle_retry.launcher([script, "--version"], windows=True))
+        self.assertEqual([script, "--version"], gradle_retry.launcher([script, "--version"], windows=False))
+        self.assertEqual(["C:/x/gradlew.bat", "task"], gradle_retry.launcher(["C:/x/gradlew.bat", "task"], windows=True))
+        self.assertTrue((ROOT / "gradlew.bat").is_file())
+
     def test_only_gradle_wrapper_commands_are_accepted(self):
         for command in ([], ["bash", "-c", "x"]):
             with self.subTest(command=command), self.assertRaises(ValueError):
