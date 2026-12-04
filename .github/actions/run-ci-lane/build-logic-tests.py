@@ -116,6 +116,9 @@ _GRADLE_RETRY_SPEC = importlib.util.spec_from_file_location(
     "codex_gradle_retry", Path(__file__).resolve().with_name("gradle_retry.py"))
 _GRADLE_RETRY = importlib.util.module_from_spec(_GRADLE_RETRY_SPEC)
 _GRADLE_RETRY_SPEC.loader.exec_module(_GRADLE_RETRY)
+# Both build-logic builds pin every dependency by sha256 (gradle/verification-metadata.xml); strict mode is
+# explicit so a Central refusal may switch to its mirror.
+_STRICT = _GRADLE_RETRY.STRICT
 
 
 def _transient_resolution_failure(text: str) -> bool:
@@ -140,21 +143,17 @@ def _run_once(command: list[str], cwd: Path) -> tuple[int, str]:
 def _run_with_resolution_retry(command: list[str], cwd: Path, *, sleep=time.sleep, clock=time.monotonic,
                                delays=_RESOLUTION_DELAYS_SECONDS,
                                deadline=_RESOLUTION_RETRY_DEADLINE_SECONDS) -> int:
-    started = clock()
-    for attempt, delay in enumerate((*delays, None), start=1):
-        code, text = _run_once(command, cwd)
-        if (code == 0 or delay is None or not _transient_resolution_failure(text)
-                or clock() - started + delay > deadline):
-            return code
-        print(f"build-logic-tests: attempt {attempt} failed on a refused dependency fetch; retrying in {delay}s",
-              flush=True)
-        sleep(delay)
-    raise AssertionError("unreachable")
+    # The shared CI retry (gradle_retry.py): only refused or lost fetches repeat, and a strictly verified
+    # suite that saw Maven Central itself refuse reads the remaining attempts through its mirror, where
+    # every artifact and metadata file is still pinned by sha256 (S61: Central refused this runner the
+    # kotlin-test-junit POM for over 20 minutes).
+    return _GRADLE_RETRY.run(command, runner=lambda current: _run_once(current, cwd), sleep=sleep, clock=clock,
+                             delays=delays, deadline=deadline)
 
 
 def _runtime_command(repository: Path) -> list[str]:
     # Same memory bounds as the Contract suite, so Gradle reuses its bounded daemon (D16).
-    return [str(repository / "gradlew"), "-p", "runtime/build-logic", "test",
+    return [str(repository / "gradlew"), "-p", "runtime/build-logic", "test", _STRICT,
             "-Pkotlin.daemon.jvmargs=-Xmx2g", _GRADLE_JVM_ARGS, _MAX_WORKERS, "--no-build-cache",
             "-PcodexAgent.hostedRuntimeBuildLogicSuite=true"]
 
@@ -186,7 +185,7 @@ def prefetch(*, repository_root: Path, sleep=time.sleep, clock=time.monotonic) -
     with tempfile.TemporaryDirectory(prefix="build-logic-prefetch-") as temporary:
         init = Path(temporary) / "prefetch-test-runtime.init.gradle"
         init.write_text(_PREFETCH_INIT, encoding="utf-8")
-        common = ["-Pkotlin.daemon.jvmargs=-Xmx2g", _GRADLE_JVM_ARGS, _MAX_WORKERS, "--no-daemon",
+        common = [_STRICT, "-Pkotlin.daemon.jvmargs=-Xmx2g", _GRADLE_JVM_ARGS, _MAX_WORKERS, "--no-daemon",
                   "--no-configuration-cache", "--no-build-cache", "--init-script", str(init), "--stacktrace"]
         gradlew = str(repository / "gradlew")
         started = clock()
@@ -227,7 +226,7 @@ def run(*, repository_root: Path, tooling_policy: Path, policy_revision: str, te
         with tempfile.TemporaryDirectory(prefix="build-logic-tests-") as temporary:
             init = Path(temporary) / "verified-tooling.init.gradle"
             init.write_text(_INIT, encoding="utf-8")
-            command = [str(repository / "gradlew"), "-p", "gradle/build-logic", "test",
+            command = [str(repository / "gradlew"), "-p", "gradle/build-logic", "test", _STRICT,
                 "-Pkotlin.daemon.jvmargs=-Xmx2g", _GRADLE_JVM_ARGS, _MAX_WORKERS, "--configuration-cache",
                 "--configuration-cache-problems=fail", "--no-build-cache",
                 "-x", "releaseToolingJar", "--init-script", str(init),
