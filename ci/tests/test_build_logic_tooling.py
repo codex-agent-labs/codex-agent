@@ -25,6 +25,9 @@ class BuildLogicToolingTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="build-logic-tooling-test-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        pins = self.root / runner._BUILD_LOGIC_PINS
+        pins.parent.mkdir(parents=True)
+        pins.write_bytes(b"<verification-metadata/>")
         evidence = self.root / "evidence"
         evidence.mkdir()
         (evidence / "original.jar").write_bytes(b"synthetic original; never executed")
@@ -313,11 +316,28 @@ class BuildLogicToolingTest(unittest.TestCase):
         self.assertEqual("-I", seen[1][1])
         self.assertTrue(seen[1][2].endswith("maven-central-mirror.init.gradle"))
 
-    def test_both_build_logic_builds_pin_every_dependency(self):
-        for build in ("gradle/build-logic", "runtime/build-logic"):
-            text = (Path(__file__).resolve().parents[2] / build / "gradle/verification-metadata.xml").read_text()
+    def test_both_build_logic_suites_pin_every_dependency(self):
+        repository = Path(__file__).resolve().parents[2]
+        for path in (runner._BUILD_LOGIC_PINS, "runtime/build-logic/gradle/verification-metadata.xml"):
+            text = (repository / path).read_text()
             self.assertIn("<verify-metadata>true</verify-metadata>", text)
             self.assertIn('name="kotlin-test-junit" version="2.4.0"', text)
+        # Composite and tooling builds of gradle/build-logic never see the suite pins.
+        self.assertFalse((repository / runner._BUILD_LOGIC_VERIFICATION).exists())
+
+    def test_build_logic_pins_exist_only_during_a_suite_run(self):
+        target = self.root / runner._BUILD_LOGIC_VERIFICATION
+        with runner._build_logic_verification(self.root):
+            self.assertEqual(b"<verification-metadata/>", target.read_bytes())
+        self.assertFalse(target.parent.exists())
+        with self.assertRaises(RuntimeError), runner._build_logic_verification(self.root):
+            raise RuntimeError("suite interrupted")
+        self.assertFalse(target.parent.exists())
+        target.parent.mkdir()
+        target.write_bytes(b"foreign")
+        with self.assertRaisesRegex(ValueError, "must not exist"), runner._build_logic_verification(self.root):
+            pass
+        self.assertEqual(b"foreign", target.read_bytes())
 
     def test_prefetch_suites_share_one_retry_deadline(self):
         (self.root / "gradlew").write_text("synthetic")
