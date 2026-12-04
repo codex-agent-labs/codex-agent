@@ -63,7 +63,6 @@ class CodexRuntimeEventTest {
     fun slowEventConsumersFailExplicitlyInsteadOfBlockingTheRuntimeReader(): Unit = runBlocking {
         val slowEntered = CompletableDeferred<Unit>()
         val releaseSlow = CompletableDeferred<Unit>()
-        val burstSent = CompletableDeferred<Unit>()
         val process = FakeCodexRuntime { message, server ->
             when (message.method) {
                 "initialize" -> server.respond(message.id, buildJsonObject {})
@@ -72,7 +71,7 @@ class CodexRuntimeEventTest {
                         message.id,
                         buildJsonObject { putJsonObject("turn") { put("id", "turn-1") } },
                     )
-                    repeat(256) {
+                    repeat(OVERFLOW_BURST) {
                         server.notify(
                             "item/agentMessage/delta",
                             buildJsonObject {
@@ -83,14 +82,25 @@ class CodexRuntimeEventTest {
                             },
                         )
                     }
-                    burstSent.complete(Unit)
                 }
             }
         }
         val client = CodexAgentClient({ process }, requestTimeoutMillis = 1_000)
         // Hang guards only: a reader that blocks instead of failing still never completes and fails here. They are
         // generous because nested Gradle builds on a starved hosted runner overran 5 s (D30, S23 and S35).
+        // The slow observer is released only after the broadcast has offered it the whole burst. The fake runtime
+        // having written the burst is not enough: a lagging reader lets the released observer drain, so it never
+        // overflows (S64). A fast observer that receives the last delta, or overflows itself despite draining at least
+        // as much, proves every send already reached the stalled mailbox, which holds at most 64 events.
         try {
+            val delivered = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(HANG_GUARD_MILLIS) {
+                    var deltas = 0
+                    client.events.first {
+                        it is AgentEvent.Failure || (it is AgentEvent.TextDelta && ++deltas == OVERFLOW_BURST)
+                    }
+                }
+            }
             val overflow = async(start = CoroutineStart.UNDISPATCHED) {
                 withTimeout(HANG_GUARD_MILLIS) {
                     client.events
@@ -104,7 +114,7 @@ class CodexRuntimeEventTest {
             client.sendTurn(ConversationId("thread-1"), AgentTurnRequest("hello"))
             withTimeout(HANG_GUARD_MILLIS) {
                 slowEntered.await()
-                burstSent.await()
+                delivered.await()
             }
             releaseSlow.complete(Unit)
             assertEquals("event_observer_overflow", overflow.await().code)
@@ -229,3 +239,4 @@ class CodexRuntimeEventTest {
 }
 
 private const val HANG_GUARD_MILLIS = 60_000L
+private const val OVERFLOW_BURST = 256
