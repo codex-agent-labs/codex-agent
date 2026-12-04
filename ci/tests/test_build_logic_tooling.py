@@ -60,7 +60,7 @@ class BuildLogicToolingTest(unittest.TestCase):
             self.assertIn("test.systemProperty('codexAgent.releaseToolingJar', jar)", init.read_text())
             self.assertNotIn("maxHeapSize", init.read_text())
             self.assertIn("test.maxParallelForks = Math.min(test.maxParallelForks, 2)", init.read_text())
-            self.assertEqual([str(self.root / "gradlew"), "-p", "gradle/build-logic", "test",
+            self.assertEqual([str(self.root / "gradlew"), "-p", "gradle/build-logic", "test", "--dependency-verification=strict",
                 "-Pkotlin.daemon.jvmargs=-Xmx2g",
                 "-Dorg.gradle.jvmargs=-Xmx768m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8",
                 "--max-workers=2", "--configuration-cache",
@@ -98,7 +98,7 @@ class BuildLogicToolingTest(unittest.TestCase):
         self.assertEqual(["-p", "gradle/build-logic", "test"], commands[0][1:4])
         self.assertNotIn("--tests", commands[0])
         self.assertEqual([str(self.root / "gradlew"), "-p", "runtime/build-logic", "test",
-                          "-Pkotlin.daemon.jvmargs=-Xmx2g", runner._GRADLE_JVM_ARGS, runner._MAX_WORKERS,
+                          "--dependency-verification=strict", "-Pkotlin.daemon.jvmargs=-Xmx2g", runner._GRADLE_JVM_ARGS, runner._MAX_WORKERS,
                           "--no-build-cache",
                           "-PcodexAgent.hostedRuntimeBuildLogicSuite=true"], commands[1])
         self.assertFalse(any("verifiedTestTooling" in value or "init-script" in value for value in commands[1]))
@@ -288,7 +288,8 @@ class BuildLogicToolingTest(unittest.TestCase):
                          [command[1:6 if "-x" in command else 5] for command in commands])
         for command, call in zip(commands, retry.call_args_list):
             self.assertEqual(str(self.root / "gradlew"), command[0])
-            for flag in ("--no-daemon", "--no-configuration-cache", "--no-build-cache", "--init-script"):
+            for flag in ("--dependency-verification=strict", "--no-daemon", "--no-configuration-cache",
+                         "--no-build-cache", "--init-script"):
                 self.assertIn(flag, command)
             for forbidden in ("test", "--offline", "--tests") + tuple(a for a in command if a.startswith("-DcodexAgent")):
                 self.assertNotIn(forbidden, command)
@@ -297,6 +298,26 @@ class BuildLogicToolingTest(unittest.TestCase):
             self.assertGreater(call.kwargs["deadline"], runner._PREFETCH_RETRY_DEADLINE_SECONDS - 60)
         self.assertIn("it.name in ['runtimeClasspath', 'testRuntimeClasspath']", runner._PREFETCH_INIT)
         self.assertIn("lenient(false)", runner._PREFETCH_INIT)
+
+    def test_a_strict_suite_reads_the_central_mirror_after_central_refuses(self):
+        seen = []
+
+        def answer(command, cwd):
+            seen.append(command)
+            return (1, self.S44_REFUSAL) if len(seen) == 1 else (0, "BUILD SUCCESSFUL")
+        with patch.object(runner, "_run_once", side_effect=answer):
+            self.assertEqual(0, runner._run_with_resolution_retry(
+                ["gradlew", "--dependency-verification=strict", "test"], self.root, sleep=lambda _: None,
+                clock=lambda: 0))
+        self.assertEqual(["gradlew", "--dependency-verification=strict", "test"], seen[0])
+        self.assertEqual("-I", seen[1][1])
+        self.assertTrue(seen[1][2].endswith("maven-central-mirror.init.gradle"))
+
+    def test_both_build_logic_builds_pin_every_dependency(self):
+        for build in ("gradle/build-logic", "runtime/build-logic"):
+            text = (Path(__file__).resolve().parents[2] / build / "gradle/verification-metadata.xml").read_text()
+            self.assertIn("<verify-metadata>true</verify-metadata>", text)
+            self.assertIn('name="kotlin-test-junit" version="2.4.0"', text)
 
     def test_prefetch_suites_share_one_retry_deadline(self):
         (self.root / "gradlew").write_text("synthetic")
