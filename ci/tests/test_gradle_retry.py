@@ -13,6 +13,14 @@ REFUSED_CENTRAL = """FAILURE: Build failed with an exception.
    > Could not resolve org.jetbrains.kotlin:kotlin-stdlib:2.2.0.
       > Could not GET 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.0/kotlin-stdlib-2.2.0.pom'. Received status code 429 from server: Too Many Requests
 """
+DISTRIBUTION_DNS_LOST = """Fetching distribution.
+Downloading https://services.gradle.org/distributions/gradle-9.7.1-bin.zip
+
+Attempt 1/1 failed. Reason: services.gradle.org
+Exception in thread "main" java.net.UnknownHostException: services.gradle.org
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:572)
+	at org.gradle.wrapper.Download.download(SourceFile:1)
+"""
 REFUSED_PORTAL = REFUSED_CENTRAL.replace("repo.maven.apache.org/maven2", "plugins.gradle.org/m2").replace("429", "503")
 
 
@@ -50,6 +58,25 @@ class GradleRetryTest(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertEqual([["./gradlew", "task"]] * 3, calls)
         self.assertEqual([60, 120], slept)
+
+    def test_lost_distribution_download_is_repeated_until_the_wrapper_starts(self):
+        code, calls, slept = self.drive([(1, DISTRIBUTION_DNS_LOST), (0, "Gradle 9.7.1")],
+                                        ("./gradlew", "--version"))
+        self.assertEqual((0, [["./gradlew", "--version"]] * 2, [60]), (code, calls, slept))
+        refused = DISTRIBUTION_DNS_LOST.replace(
+            'Exception in thread "main" java.net.UnknownHostException: services.gradle.org',
+            'Exception in thread "main" java.io.IOException: Server returned HTTP response code: 503 for URL: '
+            'https://services.gradle.org/distributions/gradle-9.7.1-bin.zip')
+        self.assertTrue(gradle_retry.transient_failure(refused))
+
+    def test_distribution_failures_off_the_network_are_never_repeated(self):
+        for text in (DISTRIBUTION_DNS_LOST.replace("Downloading https://services.gradle.org", "Downloading https://example.org"),
+                     DISTRIBUTION_DNS_LOST + "Verification of Gradle distribution failed!",
+                     "Downloading https://services.gradle.org/distributions/gradle-9.7.1-bin.zip\n"
+                     "Exception in thread \"main\" java.lang.RuntimeException: zip END header not found"):
+            with self.subTest(text=text[-60:]):
+                self.assertFalse(gradle_retry.transient_failure(text))
+                self.assertEqual(1, len(self.drive([(1, text)])[1]))
 
     def test_unverified_command_never_switches_repositories(self):
         code, calls, _ = self.drive([(1, REFUSED_CENTRAL), (0, "ok")])
@@ -99,6 +126,12 @@ class GradleRetryTest(unittest.TestCase):
         for task in (":build-logic:releaseToolingJar", "runtimePackageToolingJar"):
             line = next(line for line in action.splitlines() if task in line and "gradlew" in line)
             self.assertIn("python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew", line)
+        self.assertIn("gradle_output=$(python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --version --no-daemon)",
+                      action)
+        for path in (".github/actions/setup-kmp/action.yml", ".github/workflows/portable-reuse-proof.yml"):
+            text = (ROOT / path).read_text(encoding="utf-8")
+            self.assertIn("run: python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --version\n", text)
+            self.assertNotIn("run: ./gradlew --version", text)
         lanes = (ROOT / "ci/run-lane.sh").read_text(encoding="utf-8")
         self.assertEqual([], re.findall(r"(?<![\w/\"])\./gradlew\b", lanes.split('case "$lane" in', 1)[1]))
         self.assertIn('gradlew() { python3 -B "$PWD/.github/actions/run-ci-lane/gradle_retry.py" ./gradlew "$@"; }', lanes)

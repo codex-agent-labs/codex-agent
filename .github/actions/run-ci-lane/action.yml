@@ -178,7 +178,7 @@ runs:
         XCODE_REQUESTED: ${{ inputs.xcode-version }}
       shell: bash
       run: |
-        gradle_output=$(./gradlew --version --no-daemon)
+        gradle_output=$(python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --version --no-daemon)
         gradle=$(printf '%s\n' "$gradle_output" | tr -d '\r' | awk '/^Gradle / { print $2; exit }')
         kotlin=$(awk -F'"' '/^kotlin = / { print $2; exit }' gradle/libs.versions.toml)
         java_output=$(java -XshowSettings:properties -version 2>&1)

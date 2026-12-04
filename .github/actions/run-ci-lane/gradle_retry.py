@@ -5,7 +5,9 @@ to one worker for 11 min; S57: 429 for kotlin-stdlib while the Contract tooling 
 classpath). Gradle stops at the first refusal, so one refused fetch failed a whole campaign.
 
 The command is repeated only when its output shows a dependency resolution that failed on HTTP 429/5xx or
-a network timeout. Test failures, dependency-verification refusals and every other failure return at once.
+a network timeout, or the wrapper's own download of the checksum-pinned Gradle distribution failed on the
+network (S59 job 144781464383: the macOS runner lost DNS for services.gradle.org; the wrapper made a
+single attempt). A distribution that fails its sha256 verification is never repeated. Test failures, dependency-verification refusals and every other failure return at once.
 A strictly verified command (--dependency-verification=strict) that saw Maven Central itself refuse reads
 the remaining attempts through Google's public Maven Central mirror; verification still pins every
 artifact and metadata file by sha256, so only the source of the bytes changes. Unverified commands never
@@ -31,7 +33,12 @@ STRICT = "--dependency-verification=strict"
 _REFUSED_FETCH = re.compile(r"Could not (?:GET|HEAD) 'https://[^'\s]+'\. Received status code (?:429|5[0-9][0-9])")
 _CENTRAL_REFUSED = re.compile(
     r"Could not (?:GET|HEAD) 'https://repo\.maven\.apache\.org/maven2/[^'\s]*'\. Received status code (?:429|5[0-9][0-9])")
-_NETWORK_FAILURES = ("Read timed out", "Connect timed out", "Connection reset")
+_NETWORK_FAILURES = ("Read timed out", "Connect timed out", "Connection reset", "UnknownHostException")
+_DISTRIBUTION_DOWNLOAD = re.compile(r"^Downloading https://services\.gradle\.org/distributions/\S+$", re.MULTILINE)
+_DISTRIBUTION_NETWORK_FAILURE = re.compile(
+    r"Exception in thread \"main\" java\.net\.(?:UnknownHostException|ConnectException|SocketTimeoutException|"
+    r"SocketException|NoRouteToHostException)\b"
+    r"|Server returned HTTP response code: (?:429|5[0-9][0-9]) for URL: https://services\.gradle\.org/")
 
 
 def transient_resolution_failure(text: str) -> bool:
@@ -42,6 +49,18 @@ def transient_resolution_failure(text: str) -> bool:
             or re.search(r"There were failing tests|tests completed, [0-9]+ failed", text)):
         return False
     return _REFUSED_FETCH.search(text) is not None or any(marker in text for marker in _NETWORK_FAILURES)
+
+
+def transient_distribution_failure(text: str) -> bool:
+    """True only when the wrapper failed on the network while downloading the pinned Gradle distribution."""
+    if "FAILURE: Build failed" in text or "Verification of Gradle distribution failed" in text:
+        return False
+    return (_DISTRIBUTION_DOWNLOAD.search(text) is not None
+            and _DISTRIBUTION_NETWORK_FAILURE.search(text) is not None)
+
+
+def transient_failure(text: str) -> bool:
+    return transient_resolution_failure(text) or transient_distribution_failure(text)
 
 
 def maven_central_refused(text: str) -> bool:
@@ -78,14 +97,14 @@ def run(command: list[str], *, runner=run_once, sleep=time.sleep, clock=time.mon
     with tempfile.TemporaryDirectory(prefix="gradle-retry-") as directory:
         for attempt, delay in enumerate((*delays, None), start=1):
             code, text = runner(current)
-            if (code == 0 or delay is None or not transient_resolution_failure(text)
+            if (code == 0 or delay is None or not transient_failure(text)
                     or clock() - started + delay > deadline):
                 return code
             if not mirrored and STRICT in command and maven_central_refused(text):
                 current, mirrored = mirror(list(command), directory), True
                 print("gradle-retry: Maven Central refused this runner; remaining attempts read its "
                       "mirror under strict dependency verification", flush=True)
-            print(f"gradle-retry: attempt {attempt} failed on a refused dependency fetch; retrying in {delay}s",
+            print(f"gradle-retry: attempt {attempt} failed on a refused network fetch; retrying in {delay}s",
                   flush=True)
             sleep(delay)
     raise AssertionError("unreachable")
