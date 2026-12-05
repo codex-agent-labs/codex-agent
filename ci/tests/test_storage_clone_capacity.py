@@ -308,6 +308,23 @@ class HeadroomTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "existing workspace"):
             transport.sdk_ios_worker_preflight("ios-arm64", [Path(tempfile.gettempdir()) / "missing-p91"])
 
+    def test_compact_capture_budgets_only_the_archive_regardless_of_clones(self):
+        roots = [tempfile.gettempdir(), tempfile.gettempdir()]
+        seen = []
+
+        def record(root, required, *, stage):
+            seen.append((stage, required))
+            return 1
+        with mock.patch.object(transport, "require_volume_headroom", side_effect=record):
+            for clones in (True, False):
+                with mock.patch.object(transport, "native_clone_capable", return_value=clones):
+                    transport.apple_capture_preflight(roots[0], roots[1], self.PACKAGE, phase="binary",
+                                                      compact=True)
+        self.assertEqual([("apple-binary-compact-capture", self.PACKAGE + transport._HEADROOM_RESERVE)] * 2,
+                         seen)
+        with self.assertRaisesRegex(ValueError, "boolean"):
+            transport.apple_capture_preflight(roots[0], roots[1], self.PACKAGE, phase="binary", compact=1)
+
     def test_clone_probe_reports_unsupported_hosts(self):
         with mock.patch.object(restore, "_native_clone_operation", return_value=None):
             self.assertFalse(transport.native_clone_capable(tempfile.gettempdir()))

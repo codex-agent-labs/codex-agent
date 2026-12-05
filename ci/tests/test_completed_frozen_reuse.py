@@ -1,8 +1,10 @@
 """Completed semantic reuse with synthetic native/Git observations, never hosted acceptance."""
 import copy
 from contextlib import ExitStack, contextmanager
+import inspect
 import io
 import os
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -1717,6 +1719,76 @@ class CompletedFrozenReuseTest(unittest.TestCase):
                     finally:
                         release.set()
                     self.assertFalse(paths[0].exists())
+
+    def test_changed_inputs_fall_back_to_cold_build_but_scope_disagreement_still_fails(self):
+        # S32 (campaign 46306893786): a batch that changes Contract metadata inputs must build cold, not abort
+        # the plan. Only QualificationInputsChanged falls back; any other incompatibility still raises.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            plan_path, policy_path = root / 'plan.json', root / 'policy.json'
+            policy = dict(schemaVersion=1, kind='completed-frozen-reuse', consumerCommit='c' * 40,
+                verifierPolicySha256=POLICY, artifactId=71, artifactSha256='sha256:' + 'e' * 64,
+                runId=72, runAttempt=1, signerCommit='b' * 40, sourceCommit='a' * 40)
+            plan_path.write_bytes(b'current plan')
+            inventory.write_canonical_json(policy_path, policy)
+            values = dict(plan=plan_path, repository_root=root, completed_frozen_policy=policy_path)
+            changed = qualification.QualificationInputsChanged(
+                'Requalification requires unchanged complete Contract evidence')
+            self.assertIsInstance(changed, qualification.QualificationIncompatible)
+            for defer in (False, True):
+                with self.subTest(defer=defer), \
+                        patch.object(product_reuse, '_validate_plan', return_value={'validationCommit': 'd' * 40}), \
+                        patch.object(qualification, 'fetch_completed_frozen', side_effect=changed), \
+                        patch.object(qualification.sys, 'stderr', new_callable=io.StringIO) as log:
+                    with qualification.completed_frozen_options(dict(values), defer=defer) as options:
+                        if defer:
+                            self.assertIsNone(options['completed_frozen_future'].result(timeout=5))
+                        else:
+                            self.assertEqual({}, options)
+                    self.assertIn('::warning::[route:completed-reuse:inputs-changed] reused=false: '
+                                  'Requalification requires unchanged complete Contract evidence', log.getvalue())
+                scope = qualification.QualificationIncompatible('consumer differs [scope:consumer]')
+                with self.subTest(defer=defer, failure='scope'), \
+                        patch.object(product_reuse, '_validate_plan', return_value={'validationCommit': 'd' * 40}), \
+                        patch.object(qualification, 'fetch_completed_frozen', side_effect=scope):
+                    with self.assertRaisesRegex(qualification.QualificationIncompatible, 'scope:consumer'):
+                        with qualification.completed_frozen_options(dict(values), defer=defer) as options:
+                            if defer:
+                                options['completed_frozen_future'].result(timeout=5)
+
+    def test_declined_completed_reuse_publishes_no_contract_resume_controls(self):
+        # S34 (job 141524608921): after the cold fallback declined completed reuse, the controls command still
+        # demanded a completed capability and crashed. Declined reuse means the Contract was built in-run: publish
+        # nothing. Without any completed policy the command still refuses.
+        @contextmanager
+        def declined(arguments, **_):
+            yield {}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            destination = root / 'controls'
+            argv = ['prepare-contract-resume-controls', '--plan', str(root / 'plan.json'), '--discovery-root',
+                    str(root / 'discovery'), '--state-root', str(root / 'state'), '--destination', str(destination)]
+            with patch.object(qualification, 'completed_frozen_options', declined), \
+                    patch.object(product_reuse, 'prepare_contract_resume_controls') as prepare, \
+                    patch.object(product_reuse.sys, 'stderr', new_callable=io.StringIO) as log:
+                self.assertEqual(0, product_reuse.main([*argv, '--completed-frozen-policy', str(root / 'p.json')]))
+                prepare.assert_not_called()
+                self.assertFalse(destination.exists())
+                self.assertIn('[route:completed-reuse:inputs-changed] Contract resume controls not prepared',
+                              log.getvalue())
+                with self.assertRaises(SystemExit):
+                    product_reuse.main(argv)
+                prepare.assert_not_called()
+        workflow = (Path(__file__).resolve().parents[2] / '.github/workflows/contract-validation.yml').read_text()
+        self.assertIn("if: steps.prepare_resume_controls.outputs.prepared == 'true'", workflow)
+
+    def test_restriction_reports_input_drift_with_the_cold_build_subclass(self):
+        source = inspect.getsource(qualification._restrict_completed_reuse)
+        for message in ('changes public trust', 'changes current authorities or versions',
+                        'requires unchanged complete Contract evidence'):
+            with self.subTest(message=message):
+                self.assertRegex(source, r'raise QualificationInputsChanged\("Requalification ' + re.escape(message))
+        self.assertNotIn('raise QualificationIncompatible(', source)
 
     def test_sdk_join_requires_exact_completed_receipts_and_signed_checkpoint(self):
         with tempfile.TemporaryDirectory() as temporary:

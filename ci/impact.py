@@ -11,23 +11,23 @@ from pathlib import Path
 
 if __package__:
     from .legacy_lanes import LANES
-    from .product_legacy import project_legacy_lanes
+    from .product_legacy import RETIRED_LANES, project_legacy_lanes
     from .products.inventory import (
         changed_git_paths as changed_paths,
         git_inventory as inventory,
         run_git,
     )
-    from .products.registry import PHASE_INSTANCE_IDS
+    from .products.registry import NATIVE_BINDINGS, PHASE_INSTANCE_IDS
     from .products.selection import classify_paths
 else:
     from legacy_lanes import LANES
-    from product_legacy import project_legacy_lanes
+    from product_legacy import RETIRED_LANES, project_legacy_lanes
     from products.inventory import (  # type: ignore[no-redef]
         changed_git_paths as changed_paths,
         git_inventory as inventory,
         run_git,
     )
-    from products.registry import PHASE_INSTANCE_IDS
+    from products.registry import NATIVE_BINDINGS, PHASE_INSTANCE_IDS
     from products.selection import classify_paths
 
 
@@ -501,7 +501,9 @@ def _legacy_lane_states(
             "legacy-projection-fallback"
         )
         for lane in LANES:
-            require_production(root, lanes, lane, reason)
+            # 9.5.1: retired lanes are never selected (their duties run in the phase pipeline).
+            if lane not in RETIRED_LANES:
+                require_production(root, lanes, lane, reason)
             lanes[lane]["reuseAllowed"] = selection.reuse_allowed
     else:
         for lane, action in projection.actions:
@@ -535,6 +537,8 @@ def _legacy_lane_states(
                     downstream, ("build", "test", "metadata"),
                 )):
                     for upstream, action in upstreams:
+                        if upstream in RETIRED_LANES:
+                            continue  # 9.5.1: consumers take SDK inputs from product-resume
                         propagated |= require_action(
                             root, lanes, upstream, action, f"required-by:{downstream}",
                         )
@@ -676,6 +680,17 @@ def plan(
     return result
 
 
+def native_wrappers_required(result: dict[str, object]) -> bool:
+    """9.5.1: SDK native-wrapper validation follows the SDK native-binding phases, not retired desktop lanes."""
+    if not result["remoteBuildAuthorized"]:
+        return False
+    if result["full"]:
+        return True
+    selection = classify_paths(result["changedPaths"])
+    return any(instance.product == "sdk" and instance.component in NATIVE_BINDINGS and instance.phase != "metadata"
+               for instance in selection.instances)
+
+
 def write_github_outputs(path: Path, result: dict[str, object]) -> None:
     validate_remote_build_authorization(result)
     lines = [
@@ -718,7 +733,7 @@ def write_github_outputs(path: Path, result: dict[str, object]) -> None:
     ]
     lines.append(f"desktop_matrix={json.dumps(desktop_matrix, separators=(',', ':'))}")
     lines.append(f"any_desktop={str(any(any(result['lanes'][lane][action] for action in ('build', 'test', 'metadata')) for lane in DESKTOP_LANES)).lower()}")
-    lines.append(f"native_wrappers={str(all(result['lanes'][lane]['build'] and result['lanes'][lane]['test'] for lane in NATIVE_WRAPPER_LANES)).lower()}")
+    lines.append(f"native_wrappers={str(native_wrappers_required(result)).lower()}")
     lines.append(f"any_apple={str(any(any(result['lanes'][lane][action] for action in ('build', 'test', 'metadata')) for lane in APPLE_LANES)).lower()}")
     with path.open("a", encoding="utf-8") as output:
         output.write("\n".join(lines) + "\n")

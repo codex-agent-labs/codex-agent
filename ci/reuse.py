@@ -7,8 +7,11 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
+import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -44,8 +47,62 @@ def api_request(url: str, token: str) -> bytes:
         },
     )
     opener = urllib.request.build_opener(OriginBoundRedirectHandler())
-    with opener.open(request, timeout=60) as response:
-        return response.read()
+    for attempt in range(RATE_LIMIT_ATTEMPTS):
+        try:
+            with opener.open(request, timeout=60) as response:
+                return response.read()
+        except urllib.error.HTTPError as error:
+            delay = describe_refusal(error, url)
+            if delay is None or attempt + 1 == RATE_LIMIT_ATTEMPTS:
+                raise
+            error.close()
+            time.sleep(delay)
+    raise AssertionError("unreachable")
+
+
+RATE_LIMIT_ATTEMPTS = 4
+_RATE_LIMIT_WAIT_CAP = 900
+_IMMUTABLE_NOT_FOUND_WAIT = 15.0
+_IMMUTABLE_READ = re.compile(r"/repos/[^/]+/[^/]+/(?:compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}"
+                             r"|commits/[0-9a-f]{40}|git/(?:commits|trees|blobs|tags)/[0-9a-f]{40})")
+_REFUSAL_HEADERS = ("x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-used",
+                    "x-ratelimit-reset", "x-ratelimit-resource", "retry-after", "x-github-request-id")
+
+
+def describe_refusal(error: urllib.error.HTTPError, url: str) -> float | None:
+    """Print why GitHub refused ``url``; return the wait for a documented rate limit, else None.
+
+    A refusal is never retried unless GitHub said it is a rate limit: a retry-after header, an
+    exhausted primary quota (remaining 0), or a 403/429 body naming a rate limit.
+    """
+    headers = error.headers or {}
+    seen = {name: headers.get(name) for name in _REFUSAL_HEADERS if headers.get(name) is not None}
+    # The refusal may come from a redirect target (artifact zip -> signed blob host). Only GitHub
+    # API refusals print a path and body: a signed host's error body can echo the request
+    # signature details, and these logs are public.
+    final = urllib.parse.urlsplit(error.geturl() or url)
+    api = final.scheme == "https" and final.netloc == "api.github.com"
+    try:
+        body = (error.read(600) or b"").decode("utf-8", "replace") if api else ""
+    except Exception:  # The refusal itself is what matters; its body is best-effort.
+        body = ""
+    path = final.path if api else "transport"
+    print(f"github-refusal status={error.code} path={path} headers={json.dumps(seen, sort_keys=True)} "
+          f"body={json.dumps(' '.join(body.split())[:400])}", file=sys.stderr, flush=True)
+    if error.code == 404 and _IMMUTABLE_READ.fullmatch(path):
+        # An exact-SHA read of a public object cannot legitimately vanish; S53 saw one transient
+        # 404 on compare/<sha>...<sha> that every replay and sibling job served. Bounded by
+        # RATE_LIMIT_ATTEMPTS; a persistent 404 still raises unchanged.
+        return _IMMUTABLE_NOT_FOUND_WAIT
+    if error.code not in {403, 429}:
+        return None
+    if (retry_after := seen.get("retry-after", "")).isdecimal():
+        return min(float(retry_after) + 1, _RATE_LIMIT_WAIT_CAP)
+    if seen.get("x-ratelimit-remaining") == "0" and seen.get("x-ratelimit-reset", "").isdecimal():
+        return min(max(float(seen["x-ratelimit-reset"]) - time.time(), 0) + 5, _RATE_LIMIT_WAIT_CAP)
+    if "rate limit" in body.lower():
+        return 60.0
+    return None
 
 
 def api_json(url: str, token: str) -> dict[str, object]:

@@ -302,7 +302,7 @@ jobs:
           node-version: '24.18.0'
       - name: Provision only the checksum-pinned Gradle launcher
         shell: bash
-        run: ./gradlew --version
+        run: python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --version
       - id: prepare
         name: Authenticate one shared consumed-input set for this host
         shell: bash

@@ -34,6 +34,7 @@ from impact import (  # noqa: E402
     validate_legacy_lane_projection,
     write_github_outputs,
 )
+from product_legacy import RETIRED_LANES  # noqa: E402
 from evidence import main as evidence_main  # noqa: E402
 from receipt import (  # noqa: E402
     aggregate,
@@ -60,27 +61,12 @@ from validation_reuse import (  # noqa: E402
 
 
 class RunLaneContractTest(unittest.TestCase):
-    def test_runtime_package_callers_forward_original_manifest_version(self):
-        sources = ((CI_ROOT.parent / ".github/actions/run-ci-lane/action.yml", 2),
-                   (CI_ROOT / "run-lane.sh", 1))
-        for path, count in sources:
+    def test_runtime_package_staging_left_the_lane_driver_with_the_retired_lanes(self):
+        # 9.5.1: the Runtime binary/package handoff runs only in the Runtime phase pipeline.
+        for path in (CI_ROOT.parent / ".github/actions/run-ci-lane/action.yml", CI_ROOT / "run-lane.sh"):
             source = path.read_text()
-            self.assertEqual(count, source.count("-PcodexAgent.runtimeBinaryStage="))
-            self.assertEqual(count, source.count("-PcodexAgent.runtimeBinaryVersion="))
-            extracts = re.findall(r"python3 -c '([^']*load_canonical_json[^']*)'", source)
-            self.assertEqual(count, len(extracts))
-            with tempfile.TemporaryDirectory() as temporary:
-                manifest = Path(temporary) / "output-manifest.json"
-                manifest.write_text('{"productVersion":"0.2.0"}\n')
-                for script in extracts:
-                    result = subprocess.run([sys.executable, "-B", "-c", script, str(manifest)],
-                                            cwd=CI_ROOT.parent, text=True, capture_output=True)
-                    self.assertEqual(0, result.returncode, result.stderr)
-                    self.assertEqual("0.2.0\n", result.stdout)
-                manifest.write_text('{"productVersion":"0.2.0","productVersion":"0.2.1"}\n')
-                result = subprocess.run([sys.executable, "-B", "-c", extracts[0], str(manifest)],
-                                        cwd=CI_ROOT.parent, text=True, capture_output=True)
-                self.assertNotEqual(0, result.returncode)
+            self.assertNotIn("-PcodexAgent.runtimeBinaryStage=", source)
+            self.assertNotIn("-PcodexAgent.runtimeBinaryVersion=", source)
 
     def test_contract_binary_is_finalized_only_from_the_elected_phase_plan(self) -> None:
         action = (CI_ROOT.parent / ".github/actions/run-ci-lane/action.yml").read_text(
@@ -230,12 +216,10 @@ class RunLaneContractTest(unittest.TestCase):
         event_guard = "needs.plan.outputs.event_authorized == 'true'"
         planner_guard = "needs.plan.outputs.remote_build_authorized == 'true'"
         for name in (
-            "product",
             "contract-validation",
             "product-resume",
             "android",
             "android-runtime-evidence",
-            "desktop",
             "apple",
             "consumers",
             "sdk-javascript",
@@ -262,7 +246,7 @@ class RunLaneContractTest(unittest.TestCase):
         )
         self.assertLess(
             workflow.index("- id: product-reuse"),
-            workflow.index("\n  product:"),
+            workflow.index("\n  contract-validation:"),
         )
         product_reuse = plan_job.split("- id: product-reuse", 1)[1].split(
             "- uses: actions/upload-artifact@", 1,
@@ -293,7 +277,7 @@ class RunLaneContractTest(unittest.TestCase):
             plan_job,
         )
         for name in (
-            "product", "android", "android-runtime-evidence", "desktop", "apple", "consumers",
+            "android", "android-runtime-evidence", "apple", "consumers",
             "sdk-javascript", "merge-gate",
         ):
             self.assertNotIn("product_target_jobs_required", job(name))
@@ -650,14 +634,19 @@ class RunLaneContractTest(unittest.TestCase):
         self.assertNotIn(":codex-agent-core:auditCrossLanguageBindingParity", contracts)
         self.assertNotIn(":codex-agent-core:verifyCrossLanguageApiCoverage", contracts)
 
-    def test_node_js_stages_only_Runtime_binding_validation(self) -> None:
+    def test_retired_runtime_lanes_are_unknown_to_the_lane_driver(self) -> None:
+        # 9.5.1: a retired lane reaching the driver fails closed instead of running legacy tasks.
         driver = (CI_ROOT / "run-lane.sh").read_text(encoding="utf-8")
-        node_js = driver.split("  node-js)", 1)[1].split("  node-wasm)", 1)[0]
-        self.assertIn('if [ "$build" = true ] || [ "$test_lane" = true ]; then', node_js)
-        self.assertEqual(1, node_js.count(":codex-agent-runtime-desktop:writeNodeJsBindingValidationOutputManifest"))
-        self.assertNotIn(":codex-agent-sdk:", node_js)
-        self.assertNotIn(":codex-agent-runtime-desktop:verifyPackedNpmConsumers", node_js)
-        self.assertNotIn(":codex-agent-runtime-desktop:jsNodeTest", node_js)
+        from product_legacy import RETIRED_LANES
+        for lane in RETIRED_LANES:
+            self.assertNotIn(f"\n  {lane})", driver)
+        self.assertIn('  *) echo "Unknown CI lane: $lane" >&2; exit 2 ;;', driver)
+        for lane in sorted(RETIRED_LANES):
+            env = {**os.environ, "CI_VALIDATION_COMMIT": "0" * 40, "CI_VALIDATION_TREE": "0" * 40}
+            result = subprocess.run(["bash", str(CI_ROOT / "run-lane.sh"), lane], cwd=CI_ROOT.parent,
+                                    env=env, text=True, capture_output=True)
+            self.assertEqual(2, result.returncode, lane)
+            self.assertIn(f"Unknown CI lane: {lane}", result.stderr)
 
     def test_swift_tests_run_the_single_transitive_apple_binding_receipt_gate(self) -> None:
         driver = (CI_ROOT / "run-lane.sh").read_text(encoding="utf-8")
@@ -675,7 +664,7 @@ class RunLaneContractTest(unittest.TestCase):
         assemble = 'java -jar "$release_tool" assemble-c-abi-binding-receipt'
         audit = 'java -jar "$release_tool" audit-cross-language-bindings'
 
-        for dependency in ("product", "desktop", "apple", "sdk-javascript", "sdk-native-wrappers"):
+        for dependency in ("apple", "sdk-javascript", "sdk-native-wrappers"):
             self.assertIn(dependency, caller.split("    needs:", 1)[1].split("    uses:", 1)[0])
         for condition in (
             "needs.plan.outputs.event_authorized == 'true'",
@@ -987,10 +976,11 @@ class ImpactPlanTest(GitFixture):
                 base = target
                 self.assertTrue(result["lanes"]["contracts"]["build"])
                 self.assertTrue(result["lanes"]["contracts"]["test"])
-                self.assertTrue(result["lanes"]["node-js"]["test"])
                 self.assertTrue(result["lanes"]["ios-swift-tests"]["test"])
                 self.assertTrue(result["full"] or "required-by:ios-swift-tests" in result["lanes"]["contracts"]["reasons"])
-                self.assertTrue(result["full"] or "required-by:ios-swift-tests" in result["lanes"]["node-js"]["reasons"])
+                # 9.5.1: the JS/C ABI binding receipts come from the phase pipeline (sdk-parity), not retired lanes.
+                self.assertFalse(any(result["lanes"][lane][action] for lane in RETIRED_LANES
+                                     for action in ("build", "test", "metadata")))
 
     def test_rename_is_classified_by_its_destination(self) -> None:
         old = "codex-agent-runtime-desktop/src/jsMain/kotlin/Old.kt"
@@ -1014,7 +1004,8 @@ class ImpactPlanTest(GitFixture):
         )
 
         self.assertEqual([], result["unknownPaths"])
-        self.assertTrue(result["lanes"]["node-js"]["build"])
+        self.assertTrue(result["lanes"]["consumer-node-js"]["build"])
+        self.assertFalse(result["lanes"]["node-js"]["build"])
 
     def test_rename_from_unclassified_source_forces_full_validation(self) -> None:
         base = self.commit("legacy/old.txt", "old\n")
@@ -1062,7 +1053,8 @@ class ImpactPlanTest(GitFixture):
         )
 
         self.assertEqual([], result["unknownPaths"])
-        self.assertTrue(result["lanes"]["node-js"]["build"])
+        self.assertTrue(result["lanes"]["consumer-node-js"]["build"])
+        self.assertFalse(result["lanes"]["node-js"]["build"])
 
     def test_deleted_unclassified_input_forces_full_validation(self) -> None:
         base = self.commit("legacy/removed.txt", "old\n")
@@ -1110,7 +1102,7 @@ class ImpactPlanTest(GitFixture):
         base = self.base
         cases = (
             (".github/workflows/promote.yml", "metadata-only\n", "contracts", "metadata"),
-            ("codex-agent-runtime-desktop/src/linuxMain/kotlin/Runtime.kt", "platform-only\n", "desktop-linux-x64", "build"),
+            ("codex-agent-runtime-desktop/src/linuxMain/kotlin/Runtime.kt", "platform-only\n", "consumer-desktop", "build"),
         )
         for relative, contents, owner, action in cases:
             with self.subTest(relative=relative):
@@ -1121,8 +1113,10 @@ class ImpactPlanTest(GitFixture):
                 self.assertTrue(result["lanes"]["ios-swift-tests"]["test"])
                 self.assertTrue(all(
                     any(result["lanes"][lane][item] for item in ("build", "test", "metadata"))
-                    for lane in M8_OWNER_LANES
+                    for lane in M8_OWNER_LANES - RETIRED_LANES
                 ))
+                self.assertFalse(any(result["lanes"][lane][item] for lane in M8_OWNER_LANES & RETIRED_LANES
+                                     for item in ("build", "test", "metadata")))
 
     def test_c_abi_sdk_legal_inputs_are_owned_by_all_five_desktop_lanes(self) -> None:
         root = CI_ROOT.parent
@@ -1166,7 +1160,7 @@ class ImpactPlanTest(GitFixture):
                 self.assertTrue(result["lanes"]["consumer-android"]["build"])
                 self.assertTrue(result["lanes"]["ios-package"]["build"])
                 if product == "sdk":
-                    self.assertTrue(result["lanes"]["node-js"]["build"])
+                    self.assertFalse(result["lanes"]["node-js"]["build"])  # retired (9.5.1)
                     self.assertTrue(result["lanes"]["consumer-node-js"]["build"])
 
     def test_runtime_version_selects_every_current_runtime_owner(self) -> None:
@@ -1175,13 +1169,12 @@ class ImpactPlanTest(GitFixture):
             "0.3.0\n",
         )
         self.assertEqual([], result["unknownPaths"])
-        expected = {
-            "portable", "node-js", "node-wasm",
-            "desktop-macos-arm64", "desktop-macos-x64",
-            "desktop-linux-arm64", "desktop-linux-x64", "desktop-windows-x64",
-            "consumer-desktop", "consumer-node-js", "consumer-node-wasm",
-        }
+        expected = {"consumer-desktop", "consumer-node-js", "consumer-node-wasm"}
         self.assertTrue(all(result["lanes"][lane]["build"] for lane in expected))
+        self.assertTrue(result["lanes"]["ios-swift-tests"]["test"])
+        # 9.5.1: the Runtime lanes are retired; the Runtime phase pipeline owns these duties.
+        self.assertFalse(any(result["lanes"][lane][action] for lane in RETIRED_LANES
+                             for action in ("build", "test", "metadata")))
 
     def test_queue_disabled_bootstrap_full_plan_requires_android_evidence(self) -> None:
         result, _, _ = self.make_plan(
@@ -1196,44 +1189,22 @@ class ImpactPlanTest(GitFixture):
     def test_js_and_wasm_are_independent(self) -> None:
         js_path = "codex-agent-runtime-desktop/src/jsMain/kotlin/Main.kt"
         result, plan_path, _ = self.make_plan(js_path)
-        self.assertTrue(result["lanes"]["portable"]["build"])
-        self.assertTrue(result["lanes"]["node-js"]["build"])
-        self.assertTrue(result["lanes"]["contracts"]["build"])
-        self.assertFalse(result["lanes"]["node-wasm"]["build"])
+        self.assertTrue(result["lanes"]["consumer-node-js"]["build"])
+        self.assertFalse(result["lanes"]["consumer-node-wasm"]["build"])
+        self.assertTrue(result["lanes"]["contracts"]["build"])  # via the M8 coordinator closure
+        self.assertFalse(any(result["lanes"][lane][action] for lane in RETIRED_LANES
+                             for action in ("build", "test", "metadata")))
         contracts_inventory = plan_path.parent / "inventories/contracts/production-inputs.git-tree"
         self.assertNotIn(f"\t{js_path}\n", contracts_inventory.read_text(encoding="utf-8"))
-        for lane in (name for name in LANES if name.startswith("desktop-")):
-            self.assertTrue(result["lanes"][lane]["build"])
-            self.assertTrue(result["lanes"][lane]["test"])
-        self.assertTrue(result["lanes"]["consumer-desktop"]["build"])
-        output = self.root / "selection.out"
-        subprocess.run([
-            sys.executable, str(CI_ROOT / "lane_selection.py"), "--plan", str(plan_path),
-            "--lane", "desktop-linux-x64", "--github-output", str(output),
-        ], check=True)
-        selection = dict(line.split("=", 1) for line in output.read_text().splitlines())
-        self.assertEqual("true", selection["node_js"])
-        self.assertEqual("true", selection["node_wasm"])
 
-    def test_wasm_change_keeps_js_product_independent_but_desktop_evidence_complete(self) -> None:
+    def test_wasm_change_keeps_js_product_independent(self) -> None:
         result, plan_path, _ = self.make_plan(
             "codex-agent-runtime-desktop/src/wasmJsMain/kotlin/Main.kt"
         )
-        self.assertTrue(result["lanes"]["portable"]["build"])
-        self.assertFalse(result["lanes"]["node-js"]["build"])
-        self.assertFalse(result["lanes"]["node-wasm"]["build"])
-        for lane in (name for name in LANES if name.startswith("desktop-")):
-            self.assertTrue(result["lanes"][lane]["build"])
-            self.assertTrue(result["lanes"][lane]["test"])
-        self.assertTrue(result["lanes"]["consumer-desktop"]["build"])
-        output = self.root / "selection.out"
-        subprocess.run([
-            sys.executable, str(CI_ROOT / "lane_selection.py"), "--plan", str(plan_path),
-            "--lane", "desktop-linux-x64", "--github-output", str(output),
-        ], check=True)
-        selection = dict(line.split("=", 1) for line in output.read_text().splitlines())
-        self.assertEqual("true", selection["node_js"])
-        self.assertEqual("true", selection["node_wasm"])
+        self.assertTrue(result["lanes"]["consumer-node-wasm"]["build"])
+        self.assertFalse(result["lanes"]["consumer-node-js"]["build"])
+        self.assertFalse(any(result["lanes"][lane][action] for lane in RETIRED_LANES
+                             for action in ("build", "test", "metadata")))
 
     def test_real_runner_pathspecs_keep_js_and_wasm_product_inputs_independent(self) -> None:
         root = CI_ROOT.parent
@@ -1271,9 +1242,11 @@ class ImpactPlanTest(GitFixture):
             self.assertTrue(matches(lane, "test", js))
             self.assertTrue(matches(lane, "test", wasm))
 
-    def test_runtime_source_change_invalidates_portable_runner(self) -> None:
+    def test_runtime_source_change_selects_every_runtime_consumer_not_the_retired_runner(self) -> None:
         result, _, _ = self.make_plan("codex-agent-runtime-desktop/src/commonMain/kotlin/Main.kt")
-        self.assertTrue(result["lanes"]["portable"]["build"])
+        for lane in ("consumer-desktop", "consumer-node-js", "consumer-node-wasm"):
+            self.assertTrue(result["lanes"][lane]["build"])
+        self.assertFalse(result["lanes"]["portable"]["build"])
 
     def test_test_only_does_not_build_or_propagate(self) -> None:
         result, _, _ = self.make_plan("codex-agent-runtime-android/src/test/kotlin/Test.kt")
@@ -1307,7 +1280,7 @@ class ImpactPlanTest(GitFixture):
         self.assertTrue(result["lanes"]["ios-package"]["build"])
         self.assertTrue(all(
             any(result["lanes"][lane][action] for action in ("build", "test", "metadata"))
-            for lane in M8_OWNER_LANES
+            for lane in M8_OWNER_LANES - RETIRED_LANES
         ))
 
     def test_swift_wrapper_change_keeps_framework_production_compatible(self) -> None:
@@ -1360,10 +1333,9 @@ class ImpactPlanTest(GitFixture):
         )
         self.assertTrue(result["lanes"]["ios-swift-tests"]["test"])
         self.assertTrue(result["lanes"]["contracts"]["test"])
-        self.assertTrue(result["lanes"]["node-js"]["test"])
-        for lane in (name for name in LANES if name.startswith("desktop-")):
-            self.assertTrue(result["lanes"][lane]["build"], lane)
-            self.assertTrue(result["lanes"][lane]["test"], lane)
+        # 9.5.1: the JS and native receipts/host proofs come from the phase pipeline; retired lanes stay off.
+        self.assertFalse(any(result["lanes"][lane][action] for lane in RETIRED_LANES
+                             for action in ("build", "test", "metadata")))
 
     def test_privacy_workflow_uses_only_framework_artifacts_and_complete_gate(self) -> None:
         apple = (CI_ROOT.parent / ".github/workflows/apple-runtime-evidence.yml").read_text(encoding="utf-8")
@@ -1402,7 +1374,7 @@ class ImpactPlanTest(GitFixture):
         self.assertIn("fail-fast: false", sdk_consumers)
         gate = workflow[workflow.index("\n  merge-gate:"):]
         self.assertIn(
-            "needs: [workflow-lint, plan, product, contract-validation, contract-phase10-pgp-authority, contract-phase10-maven, contract-phase10-output-record, product-resume, runtime-linux-arm64-supervisor, runtime-workers-1, runtime-collect-1, runtime-workers-2, runtime-collect-2, runtime-workers-3, runtime-collect-3, runtime-workers-4, runtime-collect-4, runtime-continuation, runtime-signing-prepare-native, runtime-native-attestation, runtime-aggregate, runtime-collect-5, runtime-aggregate-continuation, runtime-signing-prepare-aggregate, runtime-aggregate-attestation, runtime-phase10-maven, sdk-inputs, sdk-ios-binary-plan, sdk-ios-binary, sdk-collect-3, android, android-runtime-evidence, desktop, retained-native-source, retained-apple-source, retained-apple-package, sdk-native-wrappers, apple, consumers, retained-consumers, sdk-javascript, sdk-native-packages, sdk-ios-packages, sdk-javascript-metadata-result, sdk-native-result, sdk-android-binary-result, sdk-android-package-result, sdk-android-validation-result, sdk-android-metadata-result, sdk-completion, sdk-completion-full-reuse, sdk-catalog, sdk-parity, workflow-source-reuse, workflow-source-shards, workflow-source-checks]",
+            "needs: [workflow-lint, plan, contract-validation, contract-phase10-pgp-authority, contract-phase10-maven, contract-phase10-output-record, product-resume, runtime-linux-arm64-supervisor, runtime-workers-1, runtime-collect-1, runtime-workers-2, runtime-collect-2, runtime-workers-3, runtime-collect-3, runtime-workers-4, runtime-collect-4, runtime-continuation, runtime-signing-prepare-native, runtime-native-attestation, runtime-aggregate, runtime-collect-5, runtime-aggregate-continuation, runtime-signing-prepare-aggregate, runtime-aggregate-attestation, runtime-phase10-maven, sdk-inputs, sdk-ios-binary-plan, sdk-ios-binary, sdk-collect-3, android, android-runtime-evidence, retained-native-source, retained-apple-source, retained-apple-package, sdk-native-wrappers, apple, consumers, retained-consumers, sdk-javascript, sdk-native-packages, sdk-ios-packages, sdk-javascript-metadata-result, sdk-native-result, sdk-android-binary-result, sdk-android-package-result, sdk-android-validation-result, sdk-android-metadata-result, sdk-completion, sdk-completion-full-reuse, sdk-catalog, sdk-parity, workflow-source-reuse, workflow-source-shards, workflow-source-checks]",
             gate,
         )
         self.assertIn("pattern: codex-agent-ci-*", gate)
@@ -1412,7 +1384,8 @@ class ImpactPlanTest(GitFixture):
         unknown, _, unknown_target = self.make_plan("unclassified/input.txt")
         self.assertTrue(unknown["full"])
         self.assertEqual(["unclassified/input.txt"], unknown["unknownPaths"])
-        self.assertTrue(all(state["build"] for state in unknown["lanes"].values()))
+        self.assertTrue(all(state["build"] for lane, state in unknown["lanes"].items() if lane not in RETIRED_LANES))
+        self.assertFalse(any(unknown["lanes"][lane]["build"] for lane in RETIRED_LANES))
         self.assertTrue(all(not state["reuseAllowed"] for state in unknown["lanes"].values()))
 
         planner, planner_path, planner_target = self.make_plan(
@@ -1457,10 +1430,9 @@ class ImpactPlanTest(GitFixture):
             "codex-agent-bindings/python/src/codex_agent/_ffi.py",
             "wrapper changed\n",
         )
-        self.assertTrue(all(
-            result["lanes"][lane]["build"] and result["lanes"][lane]["test"]
-            for lane in NATIVE_WRAPPER_LANES
-        ))
+        # 9.5.1: native_wrappers follows the SDK native-binding phases; the desktop lanes are retired.
+        self.assertFalse(any(result["lanes"][lane]["build"] for lane in NATIVE_WRAPPER_LANES))
+        self.assertTrue(result["lanes"]["consumer-desktop"]["build"])
         output = self.root / "github-output-native-wrappers"
         write_github_outputs(output, result)
         values = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
@@ -1471,14 +1443,16 @@ class ImpactPlanTest(GitFixture):
 
         self.assertEqual([], result["unknownPaths"])
         self.assertTrue(result["full"])
-        self.assertTrue(all(state["build"] for state in result["lanes"].values()))
+        self.assertTrue(all(state["build"] for lane, state in result["lanes"].items() if lane not in RETIRED_LANES))
+        self.assertFalse(any(result["lanes"][lane]["build"] for lane in RETIRED_LANES))
         self.assertTrue(
             all(state["reuseAllowed"] for state in result["lanes"].values())
         )
 
     def test_shared_production_change_selects_every_lane(self) -> None:
         result, _, _ = self.make_plan("common/Api.kt")
-        self.assertTrue(all(state["build"] for state in result["lanes"].values()))
+        self.assertTrue(all(state["build"] for lane, state in result["lanes"].items() if lane not in RETIRED_LANES))
+        self.assertFalse(any(result["lanes"][lane]["build"] for lane in RETIRED_LANES))
 
     def test_contract_owner_change_runs_the_m8_coordinator(self) -> None:
         result, _, _ = self.make_plan("configured/contracts.txt")
@@ -1486,7 +1460,7 @@ class ImpactPlanTest(GitFixture):
         self.assertTrue(result["lanes"]["ios-swift-tests"]["test"])
         self.assertTrue(all(
             any(result["lanes"][lane][action] for action in ("build", "test", "metadata"))
-            for lane in M8_OWNER_LANES
+            for lane in M8_OWNER_LANES - RETIRED_LANES
         ))
 
     def test_jvm_only_change_uses_full_legacy_fallback_for_unrepresentable_facade_validation(self) -> None:

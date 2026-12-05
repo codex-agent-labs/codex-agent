@@ -60,6 +60,14 @@ tasks.processResources {
 
 tasks.withType<Test>().configureEach {
     maxParallelForks = 2
+    // 9.5.1 hosted suite: the genuine-Contract isolation case needs an externally provided Contract
+    // execution closure (CODEX_AGENT_RUNTIME_TEST_CONTRACT_INPUT) that no hosted job supplies yet
+    // (deferred D38). Only that one named case is excluded, and only when the hosted runner asks.
+    if (providers.gradleProperty("codexAgent.hostedRuntimeBuildLogicSuite").orNull == "true") {
+        filter.excludeTestsMatching(
+            "RuntimeIsolationFixtureTest.standalone Runtime authenticates genuine Contract and requires artifact-only Runtime predecessors",
+        )
+    }
 }
 
 val candidateCommit = providers.gradleProperty("codexAgent.candidateCommit")

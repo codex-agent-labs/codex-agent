@@ -1750,6 +1750,8 @@ def observed_validation_contributions(plan, *, repository_root, trusted_workflow
             from reuse_qualification import completed_frozen_options
             completed = native_scope.enter_context(completed_frozen_options({
                 "completed_frozen_policy": completed_frozen_policy, "repository_root": root, "plan": plan}))
+            if "completed_frozen" not in completed:
+                raise ValueError("Retained validation requires admitted completed reuse; current inputs changed")
             if source_lanes:
                 source_results = _observed_source_validations(completed["completed_frozen"],
                     lanes=source_lanes, native_reader=reader, swift_reader=swift_reader,

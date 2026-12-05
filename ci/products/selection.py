@@ -941,6 +941,7 @@ def _control_selection(path: str) -> set[PhaseInstanceId] | None:
         ".github/workflows/promote.yml": set(ALL_METADATA),
         ".github/workflows/publish.yml": set(ALL_METADATA),
         ".github/workflows/release-candidate.yml": set(ALL_METADATA),
+        ".github/workflows/cache-warm.yml": set(),  # Strict-verified dependency cache only, never product bytes.
     }
     if path in workflows:
         return workflows[path]
@@ -1262,6 +1263,8 @@ def _classify(path: str) -> set[PhaseInstanceId] | None:
         return _runtime(("node-js",))
     if path == "runtime/gradle/kotlin-js-store/wasm/package-lock.json":
         return _runtime(("node-wasm",))
+    if _is_prefix(path, "runtime/gradle/kotlin-js-store/wasm-tooling/"):
+        return _runtime(("node-wasm",))  # wasmJsNodeTest tooling lock
     if path == "gradle/kotlin-js-store/package-lock.json":
         return _runtime(("node-js",))
     if path == "gradle/kotlin-js-store/wasm/package-lock.json":

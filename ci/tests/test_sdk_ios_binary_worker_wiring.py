@@ -224,7 +224,7 @@ class SdkIosBinaryWorkerWiringTest(unittest.TestCase):
         self.assertIn("DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer", binary)
 
     def test_sdk_recovery_excludes_runtime_execution_signing_and_phase10(self):
-        names = ('product', 'android', 'android-runtime-evidence', 'desktop', 'consumers',
+        names = ('android', 'android-runtime-evidence', 'consumers',
                  'runtime-linux-arm64-supervisor', 'runtime-signing-prepare-native',
                  'runtime-native-attestation', 'runtime-aggregate',
                  'runtime-signing-prepare-aggregate', 'runtime-aggregate-attestation',

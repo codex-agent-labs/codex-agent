@@ -95,11 +95,11 @@ jobs:
           cache-read-only: "true"
       - if: inputs.diagnosticFixture != 'csharp-package-determinism'
         name: Resolve declared plugin inputs before offline fixture checks
-        run: ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g --no-configuration-cache --stacktrace
+        run: python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g --no-configuration-cache --stacktrace
       - if: inputs.diagnosticFixture != 'csharp-package-determinism'
         name: Capture nested offline fixture failures without product orchestration
         run: >-
-          ./gradlew -p gradle/build-logic test
+          python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew -p gradle/build-logic test
           --tests '*AppleBinaryPackageGraphTest'
           --tests '*AppleCanonicalPackageGraphTest'
           --tests '*ContractIsolationFixtureTest'

@@ -498,6 +498,24 @@ class ProductWorkerCheckoutTest(unittest.TestCase):
                     adapter.PhaseInstanceId("runtime", component, "package", component), package_environment)
                 self.assertEqual("true", package_environment["npm_config_offline"])
 
+    def test_only_node_wasm_validation_fetches_its_sha512_locked_test_tooling(self):
+        tooling = Path(__file__).resolve().parents[2] / "runtime/gradle/kotlin-js-store/wasm-tooling"
+        packages = json.loads((tooling / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+        entries = {name: package for name, package in packages.items() if name}
+        self.assertTrue(entries)
+        for name, package in entries.items():
+            self.assertTrue(package["resolved"].startswith("https://registry.npmjs.org/"), name)
+            self.assertTrue(package["integrity"].startswith("sha512-"), name)
+        for component, fetches in (("node-wasm", "false"), ("node-js", "true")):
+            environment = {"CODEX_AGENT_VERIFIED_DEPENDENCY_FETCH": "true", "npm_config_offline": "true"}
+            adapter._allow_locked_runtime_node_fetch(
+                adapter.PhaseInstanceId("runtime", component, "validation", "linux-x64"), environment)
+            self.assertEqual(fetches, environment["npm_config_offline"], component)
+        unverified = {"npm_config_offline": "true"}
+        adapter._allow_locked_runtime_node_fetch(
+            adapter.PhaseInstanceId("runtime", "node-wasm", "validation", "linux-x64"), unverified)
+        self.assertEqual("true", unverified["npm_config_offline"])
+
     def test_shared_guard_rejects_untracked_sdk_sources_without_rejecting_user_notes(self):
         with tempfile.TemporaryDirectory(prefix="product-checkout-fixture-") as temporary:
             root = Path(temporary)

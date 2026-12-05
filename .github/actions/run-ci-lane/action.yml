@@ -178,7 +178,7 @@ runs:
         XCODE_REQUESTED: ${{ inputs.xcode-version }}
       shell: bash
       run: |
-        gradle_output=$(./gradlew --version --no-daemon)
+        gradle_output=$(python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --version --no-daemon)
         gradle=$(printf '%s\n' "$gradle_output" | tr -d '\r' | awk '/^Gradle / { print $2; exit }')
         kotlin=$(awk -F'"' '/^kotlin = / { print $2; exit }' gradle/libs.versions.toml)
         java_output=$(java -XshowSettings:properties -version 2>&1)
@@ -401,7 +401,7 @@ runs:
         mode=production
         [ "$FULL_REUSED" != true ] || mode=full
         evidence="$GITHUB_WORKSPACE/build/ci/reuse/$mode/payload/codex-agent-runtime-ios/build/apple-slice-exports"
-        ./gradlew --stacktrace -PcodexAgent.candidateCommit="$VALIDATION_COMMIT" \
+        python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --stacktrace -PcodexAgent.candidateCommit="$VALIDATION_COMMIT" \
           "-P$property=$evidence" ":codex-agent-runtime-ios:$task"
     - name: Transport selected production reuse to downstream jobs
       if: >-
@@ -421,7 +421,14 @@ runs:
         steps.production.outputs.reused == 'true'
       shell: bash
       run: |
-        cp -R build/ci/reuse/production/payload/. .
+        # A production stage that writes no files (ios-swift-tests, S65) restores a receipt without payload/.
+        # validate_receipt already matched every listed artifact to the restored tree; an absent payload is
+        # admitted only when that receipt lists none.
+        if [ -d build/ci/reuse/production/payload ]; then
+          cp -R build/ci/reuse/production/payload/. .
+        else
+          python3 -I -B -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1]))["artifacts"] == [] else "Reused production receipt lists artifacts but restored no payload")' build/ci/reuse/production/lane-receipt.json
+        fi
         if [ -d build/ci/reuse/production/payload/maven ]; then
           printf 'MAVEN_REPOSITORY=%s/build/ci/reuse/production/payload/maven\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
         fi
@@ -454,11 +461,11 @@ runs:
         if [ "${{ inputs.contract-tooling-only }}" = true ]; then
           case "${{ inputs.tooling-purpose }}" in
             full)
-              ./gradlew --init-script "$PWD/.github/actions/run-ci-lane/release_tooling.init.gradle" :build-logic:releaseToolingJar --info --stacktrace
+              python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --init-script "$PWD/.github/actions/run-ci-lane/release_tooling.init.gradle" :build-logic:releaseToolingJar --info --stacktrace
               python3 -B -m unittest ci.tests.test_tooling_apple_classpath
               ;;
             runtime-package)
-              ./gradlew --dependency-verification=strict --no-daemon -p runtime/build-logic --init-script "$PWD/.github/actions/run-ci-lane/runtime_package_tooling.init.gradle" runtimePackageToolingJar --info --stacktrace
+              python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --dependency-verification=strict --no-daemon -p runtime/build-logic --init-script "$PWD/.github/actions/run-ci-lane/runtime_package_tooling.init.gradle" runtimePackageToolingJar --info --stacktrace
               python3 -B -m unittest ci.tests.test_runtime_package_tooling
               ;;
             *) exit 1 ;;
@@ -466,39 +473,6 @@ runs:
         else
           ci/run-lane.sh "${{ inputs.lane }}"
         fi
-    - id: portable-runtime-products
-      name: Stage the exact portable Runtime binary and package products
-      if: >-
-        inputs.lane == 'portable' && inputs.reuse-only != 'true' &&
-        inputs.production-prepared != 'true' && steps.reuse.outputs.reused != 'true' &&
-        steps.production.outputs.reused != 'true' && steps.production-execution.outcome == 'success'
-      continue-on-error: true
-      env:
-        VALIDATION_COMMIT: ${{ inputs.validation-commit }}
-        VALIDATION_TREE: ${{ inputs.validation-tree }}
-      shell: bash
-      run: |
-        for component in jvm node-js node-wasm; do
-          ./gradlew ciProductPhase \
-            -PcodexAgent.product=runtime \
-            -PcodexAgent.component="$component" \
-            -PcodexAgent.phase=binary \
-            -PcodexAgent.candidateCommit="$VALIDATION_COMMIT" \
-            -PcodexAgent.candidateTree="$VALIDATION_TREE" \
-            --stacktrace
-          binary=$PWD/codex-agent-runtime-desktop/build/product-stage/runtime/$component/binary
-          test -f "$binary/output-manifest.json"
-          binary_version=$(python3 -c 'from pathlib import Path; from ci.products.inventory import load_canonical_json; import sys; print(load_canonical_json(Path(sys.argv[1]))["productVersion"])' "$binary/output-manifest.json")
-          ./gradlew ciProductPhase \
-            -PcodexAgent.product=runtime \
-            -PcodexAgent.component="$component" \
-            -PcodexAgent.phase=package \
-            -PcodexAgent.runtimeBinaryStage="$binary" \
-            -PcodexAgent.runtimeBinaryVersion="$binary_version" \
-            -PcodexAgent.candidateCommit="$VALIDATION_COMMIT" \
-            -PcodexAgent.candidateTree="$VALIDATION_TREE" \
-            --stacktrace
-        done
     - id: contract-product
       name: Stage the exact Contract binary product
       if: >-
@@ -511,7 +485,7 @@ runs:
         VALIDATION_TREE: ${{ inputs.validation-tree }}
       shell: bash
       run: |
-        ./gradlew ciProductPhase \
+        python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew ciProductPhase \
           -PcodexAgent.product=contract \
           -PcodexAgent.component=contract \
           -PcodexAgent.phase=binary \
@@ -561,66 +535,12 @@ runs:
         path: build/product-phase/contract-contract-binary-common
         compression-level: 0
         retention-days: 90
-    - name: Stage the exact Desktop Runtime binary product
-      if: >-
-        startsWith(inputs.lane, 'desktop-') && inputs.reuse-only != 'true' &&
-        inputs.production-prepared != 'true' && steps.reuse.outputs.reused != 'true' &&
-        steps.production.outputs.reused != 'true' && steps.production-execution.outcome == 'success'
-      env:
-        LANE: ${{ inputs.lane }}
-        VALIDATION_COMMIT: ${{ inputs.validation-commit }}
-        VALIDATION_TREE: ${{ inputs.validation-tree }}
-      shell: bash
-      run: |
-        component=${LANE#desktop-}
-        ./gradlew ciProductPhase \
-          -PcodexAgent.product=runtime \
-          -PcodexAgent.component="$component" \
-          -PcodexAgent.phase=binary \
-          -PcodexAgent.candidateCommit="$VALIDATION_COMMIT" \
-          -PcodexAgent.candidateTree="$VALIDATION_TREE" \
-          --stacktrace
-    - name: Stage the exact Desktop Runtime package handoff
-      if: >-
-        startsWith(inputs.lane, 'desktop-') && inputs.reuse-only != 'true' &&
-        steps.reuse.outputs.reused != 'true' &&
-        (inputs.production-prepared == 'true' ||
-        (steps.production.outputs.reused != 'true' && steps.production-execution.outcome == 'success')) &&
-        (inputs.force-build == 'true' || steps.selection.outputs.build == 'true' ||
-        steps.selection.outputs.test == 'true')
-      env:
-        LANE: ${{ inputs.lane }}
-        RUNTIME_BINARY_STAGE: ${{ inputs.runtime-binary-stage }}
-        VALIDATION_COMMIT: ${{ inputs.validation-commit }}
-        VALIDATION_TREE: ${{ inputs.validation-tree }}
-      shell: bash
-      run: |
-        component=${LANE#desktop-}
-        binary=${RUNTIME_BINARY_STAGE:-$PWD/codex-agent-runtime-desktop/build/product-stage/runtime/$component/binary}
-        canonical=$PWD/codex-agent-runtime-desktop/build/product-stage/runtime/$component/binary
-        test -f "$binary/output-manifest.json"
-        if [[ "$binary" != "$canonical" ]]; then
-          PYTHONDONTWRITEBYTECODE=1 python3 -m ci.products receipt snapshot-tree \
-            --source "$binary" --destination "$canonical"
-          binary=$canonical
-        fi
-        binary_version=$(python3 -c 'from pathlib import Path; from ci.products.inventory import load_canonical_json; import sys; print(load_canonical_json(Path(sys.argv[1]))["productVersion"])' "$binary/output-manifest.json")
-        ./gradlew ciProductPhase \
-          -PcodexAgent.product=runtime \
-          -PcodexAgent.component="$component" \
-          -PcodexAgent.phase=package \
-          -PcodexAgent.runtimeBinaryStage="$binary" \
-          -PcodexAgent.runtimeBinaryVersion="$binary_version" \
-          -PcodexAgent.candidateCommit="$VALIDATION_COMMIT" \
-          -PcodexAgent.candidateTree="$VALIDATION_TREE" \
-          --stacktrace
     - id: execution
       if: >-
         inputs.contract-tooling-only != 'true' && inputs.build-only != 'true' &&
         inputs.reuse-only != 'true' && steps.reuse.outputs.reused != 'true' &&
         !(inputs.lane == 'consumer-android' && inputs.android-installed-consumer == 'true' && steps.production-execution.outcome == 'success') &&
         steps.production-execution.outcome != 'failure' &&
-        steps.portable-runtime-products.outcome != 'failure' &&
         (inputs.force-build == 'true' || steps.selection.outputs.test == 'true' ||
         steps.selection.outputs.metadata == 'true' ||
         (steps.selection.outputs.build != 'true' && steps.production.outputs.reused != 'true'))
@@ -637,59 +557,11 @@ runs:
         CI_VALIDATION_TREE: ${{ inputs.validation-tree }}
       shell: bash
       run: ci/run-lane.sh "${{ inputs.lane }}"
-    - id: runtime-validation-handoff
-      name: Stage the exact Desktop Runtime validation handoff
-      if: >-
-        startsWith(inputs.lane, 'desktop-') && inputs.reuse-only != 'true' &&
-        steps.reuse.outputs.reused != 'true' &&
-        steps.production-execution.outcome != 'failure' && steps.execution.outcome == 'success' &&
-        (inputs.force-build == 'true' || steps.selection.outputs.test == 'true')
-      continue-on-error: true
-      env:
-        LANE: ${{ inputs.lane }}
-        VALIDATION_COMMIT: ${{ inputs.validation-commit }}
-        VALIDATION_TREE: ${{ inputs.validation-tree }}
-      shell: bash
-      run: |
-        component=${LANE#desktop-}
-        package=$PWD/codex-agent-runtime-desktop/build/product-stage/runtime/$component/package
-        test -f "$package/output-manifest.json"
-        ./gradlew ciProductPhase \
-          -PcodexAgent.product=runtime \
-          -PcodexAgent.component="$component" \
-          -PcodexAgent.phase=validation \
-          -PcodexAgent.runtimePackageStage="$package" \
-          -PcodexAgent.candidateCommit="$VALIDATION_COMMIT" \
-          -PcodexAgent.candidateTree="$VALIDATION_TREE" \
-          --stacktrace
-        case "$component" in
-          macos-arm64) target=macosArm64 ;;
-          macos-x64) target=macosX64 ;;
-          linux-arm64) target=linuxArm64 ;;
-          linux-x64) target=linuxX64 ;;
-          windows-x64) target=mingwX64 ;;
-          *) exit 2 ;;
-        esac
-        for adapter in jvm node-js node-wasm; do
-          adapter_package=$PWD/codex-agent-runtime-desktop/build/product-stage/runtime/$adapter/package
-          test -f "$adapter_package/output-manifest.json"
-          ./gradlew ciProductPhase \
-            -PcodexAgent.product=runtime \
-            -PcodexAgent.component="$adapter" \
-            -PcodexAgent.phase=validation \
-            -PcodexAgent.runtimePackageStage="$adapter_package" \
-            -PcodexAgent.runtimeNativePackageStage="$package" \
-            -PcodexAgent.desktopEvidenceTarget="$target" \
-            -PcodexAgent.candidateCommit="$VALIDATION_COMMIT" \
-            -PcodexAgent.candidateTree="$VALIDATION_TREE" \
-            --stacktrace
-        done
     - name: Stage reusable production after a later validation failure
       if: >-
         inputs.reuse-only != 'true' && steps.reuse.outputs.reused != 'true' &&
         (inputs.production-prepared == 'true' || steps.production-execution.outcome == 'success') &&
-        (steps.execution.outcome == 'failure' ||
-        steps.runtime-validation-handoff.outcome == 'failure')
+        steps.execution.outcome == 'failure'
       env:
         LANE: ${{ inputs.lane }}
         TREE: ${{ inputs.validation-tree }}
@@ -707,8 +579,7 @@ runs:
       if: >-
         inputs.reuse-only != 'true' && steps.reuse.outputs.reused != 'true' &&
         (inputs.production-prepared == 'true' || steps.production-execution.outcome == 'success') &&
-        (steps.execution.outcome == 'failure' ||
-        steps.runtime-validation-handoff.outcome == 'failure')
+        steps.execution.outcome == 'failure'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         if-no-files-found: error
@@ -736,9 +607,7 @@ runs:
     - if: >-
         inputs.reuse-only != 'true' && steps.reuse.outputs.reused != 'true' &&
         steps.production-execution.outcome != 'failure' &&
-        steps.portable-runtime-products.outcome != 'failure' &&
-        steps.execution.outcome != 'failure' &&
-        steps.runtime-validation-handoff.outcome != 'failure'
+        steps.execution.outcome != 'failure'
       env:
         LANE: ${{ inputs.lane }}
         PREPARED_PRODUCTION: ${{ inputs.production-prepared }}
@@ -778,9 +647,7 @@ runs:
         steps.reuse.outputs.reused == 'true' ||
         (inputs.reuse-only != 'true' &&
         steps.production-execution.outcome != 'failure' &&
-        steps.portable-runtime-products.outcome != 'failure' &&
-        steps.execution.outcome != 'failure' &&
-        steps.runtime-validation-handoff.outcome != 'failure')
+        steps.execution.outcome != 'failure')
       env:
         REUSED: ${{ steps.reuse.outputs.reused }}
         REUSED_NAME: ${{ steps.reuse.outputs.artifact_name }}
@@ -800,9 +667,7 @@ runs:
         steps.reuse.outputs.reused == 'true' ||
         (inputs.reuse-only != 'true' &&
         steps.production-execution.outcome != 'failure' &&
-        steps.portable-runtime-products.outcome != 'failure' &&
-        steps.execution.outcome != 'failure' &&
-        steps.runtime-validation-handoff.outcome != 'failure')
+        steps.execution.outcome != 'failure')
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         if-no-files-found: error
@@ -893,8 +758,6 @@ runs:
         steps.contract-product.outcome == 'failure' ||
         steps.contract-product-shard.outcome == 'failure' ||
         steps.contract-product-shard-upload.outcome == 'failure' ||
-        steps.portable-runtime-products.outcome == 'failure' ||
-        steps.execution.outcome == 'failure' ||
-        steps.runtime-validation-handoff.outcome == 'failure')
+        steps.execution.outcome == 'failure')
       shell: bash
       run: exit 1

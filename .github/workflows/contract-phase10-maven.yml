@@ -94,6 +94,9 @@ jobs:
         id: prepare
         env:
           TRUSTED_SOURCE_SHA: ${{ steps.authority.outputs.source_sha }}
+          # Original Contract runs reference contract-validation at the protected
+          # publisher revision, which differs from the reviewed source after rotation.
+          TRUSTED_WORKFLOW_SHA: ${{ inputs.trustedWorkflowSha }}
           EXPECTED_PGP_KEY_SHA256: ${{ steps.authority.outputs.pgp_key_sha256 }}
           CONTRACT_INPUTS_ID: ${{ inputs.contractInputsArtifactId }}
           CONTRACT_INPUTS_SHA256: ${{ inputs.contractInputsArtifactSha256 }}
@@ -102,11 +105,12 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          [[ "$TRUSTED_WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
           prepared=$(python3 -B trusted-source/ci/contract_phase10_maven_caller.py prepare \
             --repository-root "$GITHUB_WORKSPACE/trusted-source" \
             --destination "$RUNNER_TEMP/contract-phase10-maven-prepared" \
             --trusted-source-sha "$TRUSTED_SOURCE_SHA" \
-            --trusted-workflow-sha "$TRUSTED_SOURCE_SHA" \
+            --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" \
             --artifact-id "$CONTRACT_INPUTS_ID" \
             --artifact-sha256 "$CONTRACT_INPUTS_SHA256" \
             --validation-tree "$VALIDATION_TREE" \

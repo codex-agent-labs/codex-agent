@@ -87,7 +87,9 @@ jobs:
           force-build: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' }}
           contract-tooling-only: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' && fromJSON(inputs.planOutputs).contract_next_phase != 'binary' }}
           tooling-purpose: ${{ inputs.toolingPurpose }}
-          reuse-disabled: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' }}
+          # S33 (46314669358): a binary election must emit this run's phase shard, which a production reuse from
+          # another run (e.g. the tooling refresh on the same tree) skips. Build it here.
+          reuse-disabled: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' || fromJSON(inputs.planOutputs).contract_next_phase == 'binary' }}
           plan-artifact: ${{ fromJSON(inputs.planOutputs).plan_artifact }}
           validation-commit: ${{ fromJSON(inputs.planOutputs).validation_commit }}
           validation-tree: ${{ fromJSON(inputs.planOutputs).validation_tree }}
@@ -394,7 +396,7 @@ jobs:
           VALIDATION_TREE: ${{ fromJSON(inputs.planOutputs).validation_tree }}
         shell: bash
         run: |
-          ./gradlew ciProductPhase \
+          python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew ciProductPhase \
             -PcodexAgent.product=contract \
             -PcodexAgent.component=contract \
             -PcodexAgent.phase=package \
@@ -483,7 +485,7 @@ jobs:
           package_receipt=$PWD/build/contract-handoff/package/receipt/phase-receipt.json
           binary_digest=sha256:$(sha256sum "$binary_receipt" | cut -d' ' -f1)
           package_digest=sha256:$(sha256sum "$package_receipt" | cut -d' ' -f1)
-          ./gradlew ciProductPhase \
+          python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew ciProductPhase \
             -PcodexAgent.product=contract \
             -PcodexAgent.component=contract \
             -PcodexAgent.phase=validation \
@@ -572,7 +574,7 @@ jobs:
           VALIDATION_TREE: ${{ fromJSON(inputs.planOutputs).validation_tree }}
         shell: bash
         run: |
-          ./gradlew ciProductPhase \
+          python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew ciProductPhase \
             -PcodexAgent.product=contract \
             -PcodexAgent.component=contract \
             -PcodexAgent.phase=metadata \
@@ -638,6 +640,7 @@ jobs:
           printf 'state=%s\nnext_phase=%s\ncontract_complete=%s\n' \
             "$state" "$next_phase" "$complete" >> "$GITHUB_OUTPUT"
       - name: Prepare native-authenticated Contract resume controls
+        id: prepare_resume_controls
         if: env.CODEX_AGENT_COMPLETED_REUSE_POLICY != ''
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -647,8 +650,11 @@ jobs:
             --state-root "${{ steps.select_final_state.outputs.state }}" \
             --destination build/contract-resume-controls \
             --completed-frozen-policy "$CODEX_AGENT_COMPLETED_REUSE_POLICY"
+          # Absent only when the approved completed reuse no longer covers the current inputs (S35).
+          if [ -d build/contract-resume-controls ]; then prepared=true; else prepared=false; fi
+          printf 'prepared=%s\n' "$prepared" >> "$GITHUB_OUTPUT"
       - id: upload_resume_controls
-        if: env.CODEX_AGENT_COMPLETED_REUSE_POLICY != ''
+        if: steps.prepare_resume_controls.outputs.prepared == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error

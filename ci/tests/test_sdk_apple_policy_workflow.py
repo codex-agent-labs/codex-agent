@@ -57,9 +57,14 @@ class SdkApplePolicyWorkflowTest(unittest.TestCase):
                             'policy-revision: ${{ needs.plan.outputs.validation_commit }}',
                         ):
                             self.assertIn(binding, step)
-                        consumers = [part for part in self.steps(job)
-                                     if 'python3 -B .github/actions/run-ci-lane/build-logic-tests.py' in part]
+                        runner = 'python3 -B .github/actions/run-ci-lane/build-logic-tests.py'
+                        consumers = [part for part in self.steps(job) if runner in part and '--tooling-policy' in part]
                         self.assertEqual(1, len(consumers))
+                        # S50: the dependency prefetch also runs the helper but never consumes tooling.
+                        others = [part for part in self.steps(job) if runner in part and part not in consumers]
+                        self.assertEqual(1, len(others))
+                        self.assertIn(f'{runner} --prefetch-dependencies --repository-root "$GITHUB_WORKSPACE"', others[0])
+                        self.assertNotIn('test-tooling', others[0])
                         self.assertLess(job.index(step), job.index(consumers[0]))
                         for binding in (
                             'TEST_TOOLING_POLICY: ${{ steps.test-tooling.outputs.tooling-policy }}',

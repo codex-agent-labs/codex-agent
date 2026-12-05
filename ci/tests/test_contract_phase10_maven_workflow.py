@@ -86,6 +86,12 @@ class ContractPhase10MavenWorkflowTest(unittest.TestCase):
         self.assertIn('test "$CALLER_SOURCE_SHA" = "$PROTECTED_SOURCE_SHA"', workflow)
         self.assertIn('test "$CALLER_PGP_KEY_SHA256" = "$PROTECTED_PGP_KEY_SHA256"', workflow)
         self.assertIn("ref: ${{ steps.authority.outputs.source_sha }}", workflow)
+        # The original Contract run pins contract-validation at the publisher revision,
+        # never at the reviewed source revision (they differ after every rotation).
+        self.assertIn("TRUSTED_WORKFLOW_SHA: ${{ inputs.trustedWorkflowSha }}", workflow)
+        self.assertIn('--trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA"', workflow)
+        self.assertNotIn('--trusted-workflow-sha "$TRUSTED_SOURCE_SHA"', workflow)
+        self.assertIn('[[ "$TRUSTED_WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1', workflow)
         self.assertIn("--artifact-id \"$CONTRACT_INPUTS_ID\"", workflow)
         self.assertIn("--artifact-sha256 \"$CONTRACT_INPUTS_SHA256\"", workflow)
         self.assertIn("--expected-pgp-key-sha256 \"$EXPECTED_PGP_KEY_SHA256\"", workflow)

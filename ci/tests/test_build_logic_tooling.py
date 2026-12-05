@@ -25,6 +25,9 @@ class BuildLogicToolingTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="build-logic-tooling-test-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        pins = self.root / runner._BUILD_LOGIC_PINS
+        pins.parent.mkdir(parents=True)
+        pins.write_bytes(b"<verification-metadata/>")
         evidence = self.root / "evidence"
         evidence.mkdir()
         (evidence / "original.jar").write_bytes(b"synthetic original; never executed")
@@ -48,7 +51,7 @@ class BuildLogicToolingTest(unittest.TestCase):
     def test_fixed_command_uses_private_jar_last_for_whole_subprocess_and_preserves_exit(self):
         observed = {}
 
-        def execute(command, **kwargs):
+        def execute(command, cwd):
             jar = Path(next(value.split("=", 1)[1] for value in command
                             if value.startswith("-DcodexAgent.verifiedTestTooling=")))
             init = Path(command[command.index("--init-script") + 1])
@@ -58,17 +61,21 @@ class BuildLogicToolingTest(unittest.TestCase):
             self.assertEqual(runner._INIT, init.read_text())
             self.assertIn("test.classpath = test.classpath + project.files(jar)", init.read_text())
             self.assertIn("test.systemProperty('codexAgent.releaseToolingJar', jar)", init.read_text())
-            self.assertEqual([str(self.root / "gradlew"), "-p", "gradle/build-logic", "test",
-                "-Pkotlin.daemon.jvmargs=-Xmx2g", "--configuration-cache",
+            self.assertNotIn("maxHeapSize", init.read_text())
+            self.assertIn("test.maxParallelForks = Math.min(test.maxParallelForks, 2)", init.read_text())
+            self.assertEqual([str(self.root / "gradlew"), "-p", "gradle/build-logic", "test", "--dependency-verification=strict",
+                "-Pkotlin.daemon.jvmargs=-Xmx2g",
+                "-Dorg.gradle.jvmargs=-Xmx768m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8",
+                "--max-workers=2", "--configuration-cache",
                 "--configuration-cache-problems=fail", "--no-build-cache", "-x", "releaseToolingJar",
                 "--init-script", str(init), f"-DcodexAgent.verifiedTestTooling={jar}",
                 "--tests", "SdkVerificationTaskGraphTest"], command)
-            self.assertEqual({"cwd": self.root, "check": False}, kwargs)
-            return subprocess.CompletedProcess(command, 7)
+            self.assertEqual(self.root, cwd)
+            return 7, ""
 
         with patch.object(tooling, "_verify_capture", side_effect=lambda root, *args: root / "original.jar") as signature, \
                 patch.object(tooling, "_verify_tooling_policy") as policy, \
-                patch.object(runner.subprocess, "run", side_effect=execute):
+                patch.object(runner, "_run_once", side_effect=execute):
             self.assertEqual(7, runner.run(**self.options, tests=["SdkVerificationTaskGraphTest"]))
         self.assertEqual((self.root, observed["jar"].parents[1] / "pinned.pub", "release",
                           Path(self.policy["keyring"]), Path(self.policy["keysDirectory"]), None),
@@ -78,16 +85,109 @@ class BuildLogicToolingTest(unittest.TestCase):
         self.assertFalse(observed["jar"].exists())
         self.assertFalse(observed["init"].exists())
 
-    def test_real_capture_exit_rejects_mutation_even_after_failed_gradle(self):
-        def execute(command, **kwargs):
-            jar = Path(next(value.split("=", 1)[1] for value in command
-                            if value.startswith("-DcodexAgent.verifiedTestTooling=")))
-            jar.write_bytes(b"mutated private executable")
-            return subprocess.CompletedProcess(command, 7)
+    def test_a_full_run_also_tests_runtime_build_logic_without_the_jar(self):
+        commands = []
+
+        def execute(command, cwd):
+            commands.append(command)
+            self.assertEqual(self.root, cwd)
+            return {1: 0, 2: 5}[len(commands)], ""
 
         with patch.object(tooling, "_verify_capture", side_effect=lambda root, *args: root / "original.jar"), \
                 patch.object(tooling, "_verify_tooling_policy"), \
-                patch.object(runner.subprocess, "run", side_effect=execute), \
+                patch.object(runner, "_run_once", side_effect=execute):
+            self.assertEqual(5, runner.run(**self.options))
+        self.assertEqual(2, len(commands))
+        self.assertEqual(["-p", "gradle/build-logic", "test"], commands[0][1:4])
+        self.assertNotIn("--tests", commands[0])
+        self.assertEqual([str(self.root / "gradlew"), "-p", "runtime/build-logic", "test",
+                          "--dependency-verification=strict", "-Pkotlin.daemon.jvmargs=-Xmx2g", runner._GRADLE_JVM_ARGS, runner._MAX_WORKERS,
+                          "--no-build-cache",
+                          "-PcodexAgent.hostedRuntimeBuildLogicSuite=true"], commands[1])
+        self.assertFalse(any("verifiedTestTooling" in value or "init-script" in value for value in commands[1]))
+
+    def test_the_first_failing_exit_is_preserved_and_both_suites_still_run(self):
+        commands = []
+
+        def execute(command, cwd):
+            commands.append(command)
+            return 7 if len(commands) == 1 else 0, ""
+
+        with patch.object(tooling, "_verify_capture", side_effect=lambda root, *args: root / "original.jar"), \
+                patch.object(tooling, "_verify_tooling_policy"), \
+                patch.object(runner, "_run_once", side_effect=execute):
+            self.assertEqual(7, runner.run(**self.options))
+        self.assertEqual(2, len(commands))
+
+    def test_actions_runs_are_wrapped_in_the_memory_monitor_and_local_runs_are_not(self):
+        entered = []
+
+        class Monitor:
+            def __enter__(self):
+                entered.append("enter")
+
+            def __exit__(self, *exc):
+                entered.append("exit")
+                return False
+
+        def execute(command, cwd):
+            entered.append("gradle")
+            return 0, ""
+
+        with patch.object(tooling, "_verify_capture", side_effect=lambda root, *args: root / "original.jar"), \
+                patch.object(tooling, "_verify_tooling_policy"), \
+                patch.object(runner, "_MemoryMonitor", Monitor), \
+                patch.object(runner, "_run_once", side_effect=execute):
+            self.assertEqual(0, runner.run(**self.options))
+            self.assertEqual(["gradle", "gradle"], entered)
+            entered.clear()
+            with patch.dict("os.environ", {"GITHUB_ACTIONS": "true"}):
+                self.assertEqual(0, runner.run(**self.options))
+            # One monitor spans both suites (Contract and Runtime build logic).
+            self.assertEqual(["enter", "gradle", "gradle", "exit"], entered)
+
+    def test_memory_monitor_samples_memory_processes_and_only_new_oom_lines(self):
+        outputs = {
+            "free": "              total        used\nMem:          15995        9000\nSwap:          4095           0\n",
+            "ps": "".join(f"{pid} {pid * 10} 5 java -Xmx{pid}m\n" for pid in range(1, 20)),
+            "sudo": "[Sat] Out of memory: Killed process 42 (java)\n[Sat] eth0: link up\n",
+        }
+        with patch.object(runner, "_capture", side_effect=lambda argv, timeout=20: outputs[argv[0]]):
+            emitted = []
+            monitor = runner._MemoryMonitor(interval=3600, emit=emitted.append)
+            with monitor:
+                pass
+        self.assertEqual(2, len(emitted))
+        first, last = (text.splitlines() for text in emitted)
+        self.assertTrue(all(line.startswith("[memory-monitor] ") for line in first + last))
+        self.assertIn("[memory-monitor] Mem:          15995        9000", first)
+        self.assertEqual(9, sum(" java -Xmx" in line for line in first))
+        self.assertIn("[memory-monitor] [Sat] Out of memory: Killed process 42 (java)", first)
+        self.assertNotIn("link up", emitted[0])
+        self.assertIn("[memory-monitor] kernel OOM lines: 1 new", first)
+        self.assertIn("[memory-monitor] kernel OOM lines: none new", last)
+
+    def test_memory_monitor_failures_never_escape(self):
+        emitted = []
+        with patch.object(runner, "_capture", side_effect=RuntimeError("boom")):
+            with runner._MemoryMonitor(interval=3600, emit=emitted.append):
+                pass
+        self.assertEqual(2, len(emitted))
+        self.assertTrue(all("sample failed" in text for text in emitted))
+
+    def test_capture_reports_missing_commands_instead_of_raising(self):
+        self.assertIn("unavailable", runner._capture(["/nonexistent/codex-agent-memory-probe"]))
+
+    def test_real_capture_exit_rejects_mutation_even_after_failed_gradle(self):
+        def execute(command, cwd):
+            for value in command:
+                if value.startswith("-DcodexAgent.verifiedTestTooling="):
+                    Path(value.split("=", 1)[1]).write_bytes(b"mutated private executable")
+            return 7, ""
+
+        with patch.object(tooling, "_verify_capture", side_effect=lambda root, *args: root / "original.jar"), \
+                patch.object(tooling, "_verify_tooling_policy"), \
+                patch.object(runner, "_run_once", side_effect=execute), \
                 self.assertRaisesRegex(ValueError, "changed during use"):
             runner.run(**self.options)
 
@@ -95,7 +195,7 @@ class BuildLogicToolingTest(unittest.TestCase):
         with patch.object(tooling, "_verify_capture", side_effect=lambda root, *args: root / "original.jar"), \
                 patch.object(tooling, "_verify_tooling_policy"), \
                 patch.object(tooling, "regular_file_inventory", wraps=tooling.regular_file_inventory) as inventory, \
-                patch.object(runner.subprocess, "run", side_effect=OSError("launch failed")), \
+                patch.object(runner, "_run_once", side_effect=OSError("launch failed")), \
                 self.assertRaisesRegex(OSError, "launch failed"):
             runner.run(**self.options)
         self.assertEqual(4, inventory.call_count)
@@ -122,6 +222,186 @@ class BuildLogicToolingTest(unittest.TestCase):
             runner.main(["--repository-root", str(self.root), "--tooling-policy", str(self.policy_path),
                          "--policy-revision", "a" * 40, "releaseToolingJar"])
         execute.assert_not_called()
+
+    S44_REFUSAL = (
+        "> Task :compileTestKotlin FAILED\nFAILURE: Build failed with an exception.\n"
+        "> Could not resolve all files for configuration ':testCompileClasspath'.\n"
+        "   > Could not resolve org.jetbrains.kotlin:kotlin-test-junit:2.4.0.\n"
+        "      > Could not GET 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-test-junit/2.4.0/"
+        "kotlin-test-junit-2.4.0.pom'. Received status code 429 from server: Too Many Requests\n")
+
+    def test_only_a_refused_dependency_fetch_is_transient(self):
+        self.assertTrue(runner._transient_resolution_failure(self.S44_REFUSAL))
+        self.assertTrue(runner._transient_resolution_failure(
+            self.S44_REFUSAL.replace("status code 429 from server: Too Many Requests", "status code 503 from server")))
+        timed_out = ("FAILURE: Build failed with an exception.\n> Could not resolve all files for configuration "
+                     "':testCompileClasspath'.\n   > Could not GET 'https://repo.maven.apache.org/x.pom'.\n"
+                     "      > Read timed out\n")
+        self.assertTrue(runner._transient_resolution_failure(timed_out))
+        for text in (
+                self.S44_REFUSAL.replace("429 from server: Too Many Requests", "404 from server: Not Found"),
+                self.S44_REFUSAL.replace("https://", "http://"),
+                self.S44_REFUSAL + "Dependency verification failed for configuration ':testCompileClasspath'\n",
+                self.S44_REFUSAL + "There were failing tests. See the report.\n",
+                self.S44_REFUSAL + "12 tests completed, 1 failed\n",
+                self.S44_REFUSAL.replace("FAILURE: Build failed with an exception.\n", ""),
+                "FAILURE: Build failed with an exception.\n> Task :test FAILED\nRead timed out\n"):
+            with self.subTest(text=text[-60:]):
+                self.assertFalse(runner._transient_resolution_failure(text))
+
+    def test_a_refused_fetch_is_retried_with_backoff_and_anything_else_is_not(self):
+        sleeps = []
+        with patch.object(runner, "_run_once", side_effect=[(1, self.S44_REFUSAL), (1, self.S44_REFUSAL), (0, "")]) as once:
+            self.assertEqual(0, runner._run_with_resolution_retry(["gradlew"], self.root, sleep=sleeps.append,
+                                                                   clock=lambda: 0))
+        self.assertEqual(3, once.call_count)
+        self.assertEqual([30, 90], sleeps)
+        for answers in ([(5, "FAILURE: Build failed with an exception.\n12 tests completed, 1 failed\n")], [(0, "")]):
+            sleeps = []
+            with self.subTest(answers=answers), patch.object(runner, "_run_once", side_effect=answers) as once:
+                self.assertEqual(answers[0][0], runner._run_with_resolution_retry(
+                    ["gradlew"], self.root, sleep=sleeps.append, clock=lambda: 0))
+            self.assertEqual((1, []), (once.call_count, sleeps))
+
+    def test_resolution_retries_are_bounded_and_fit_the_step_budget(self):
+        sleeps = []
+        with patch.object(runner, "_run_once", return_value=(1, self.S44_REFUSAL)) as once:
+            self.assertEqual(1, runner._run_with_resolution_retry(["gradlew"], self.root, sleep=sleeps.append,
+                                                                   clock=lambda: 0))
+        self.assertEqual(len(runner._RESOLUTION_DELAYS_SECONDS) + 1, once.call_count)
+        self.assertEqual(list(runner._RESOLUTION_DELAYS_SECONDS), sleeps)
+        # Retries start only while a healthy 12-minute run still fits the 25-minute step timeout.
+        self.assertLessEqual(runner._RESOLUTION_RETRY_DEADLINE_SECONDS + 12 * 60, 25 * 60)
+        times = iter([0, 9 * 60 + 45])
+        sleeps = []
+        with patch.object(runner, "_run_once", return_value=(1, self.S44_REFUSAL)) as once:
+            self.assertEqual(1, runner._run_with_resolution_retry(["gradlew"], self.root, sleep=sleeps.append,
+                                                                   clock=lambda: next(times)))
+        self.assertEqual((1, []), (once.call_count, sleeps))
+
+    def test_prefetch_resolves_both_suites_without_tests_or_the_tooling_jar(self):
+        (self.root / "gradlew").write_text("synthetic")
+        with patch.object(runner, "_run_with_resolution_retry", return_value=0) as retry, \
+                patch.object(runner, "verified_tooling_capture") as capture:
+            self.assertEqual(0, runner.prefetch(repository_root=self.root))
+        capture.assert_not_called()
+        commands = [call.args[0] for call in retry.call_args_list]
+        self.assertEqual([["-p", "gradle/build-logic", "testClasses", "-x", "releaseToolingJar"],
+                          ["-p", "runtime/build-logic", "testClasses", "-PcodexAgent.hostedRuntimeBuildLogicSuite=true"]],
+                         [command[1:6 if "-x" in command else 5] for command in commands])
+        for command, call in zip(commands, retry.call_args_list):
+            self.assertEqual(str(self.root / "gradlew"), command[0])
+            for flag in ("--dependency-verification=strict", "--no-daemon", "--no-configuration-cache",
+                         "--no-build-cache", "--init-script"):
+                self.assertIn(flag, command)
+            for forbidden in ("test", "--offline", "--tests") + tuple(a for a in command if a.startswith("-DcodexAgent")):
+                self.assertNotIn(forbidden, command)
+            self.assertEqual(runner._PREFETCH_DELAYS_SECONDS, call.kwargs["delays"])
+            self.assertLessEqual(call.kwargs["deadline"], runner._PREFETCH_RETRY_DEADLINE_SECONDS)
+            self.assertGreater(call.kwargs["deadline"], runner._PREFETCH_RETRY_DEADLINE_SECONDS - 60)
+        self.assertIn("it.name in ['runtimeClasspath', 'testRuntimeClasspath']", runner._PREFETCH_INIT)
+        self.assertIn("lenient(false)", runner._PREFETCH_INIT)
+
+    def test_a_strict_suite_reads_the_central_mirror_after_central_refuses(self):
+        seen = []
+
+        def answer(command, cwd):
+            seen.append(command)
+            return (1, self.S44_REFUSAL) if len(seen) == 1 else (0, "BUILD SUCCESSFUL")
+        with patch.object(runner, "_run_once", side_effect=answer):
+            self.assertEqual(0, runner._run_with_resolution_retry(
+                ["gradlew", "--dependency-verification=strict", "test"], self.root, sleep=lambda _: None,
+                clock=lambda: 0))
+        self.assertEqual(["gradlew", "--dependency-verification=strict", "test"], seen[0])
+        self.assertEqual("-I", seen[1][1])
+        self.assertTrue(seen[1][2].endswith("maven-central-mirror.init.gradle"))
+
+    def test_both_build_logic_suites_pin_every_dependency(self):
+        repository = Path(__file__).resolve().parents[2]
+        for path in (runner._BUILD_LOGIC_PINS, "runtime/build-logic/gradle/verification-metadata.xml"):
+            text = (repository / path).read_text()
+            self.assertIn("<verify-metadata>true</verify-metadata>", text)
+            self.assertIn('name="kotlin-test-junit" version="2.4.0"', text)
+        # Composite and tooling builds of gradle/build-logic never see the suite pins.
+        self.assertFalse((repository / runner._BUILD_LOGIC_VERIFICATION).exists())
+
+    def test_build_logic_pins_exist_only_during_a_suite_run(self):
+        target = self.root / runner._BUILD_LOGIC_VERIFICATION
+        with runner._build_logic_verification(self.root):
+            self.assertEqual(b"<verification-metadata/>", target.read_bytes())
+        self.assertFalse(target.parent.exists())
+        with self.assertRaises(RuntimeError), runner._build_logic_verification(self.root):
+            raise RuntimeError("suite interrupted")
+        self.assertFalse(target.parent.exists())
+        target.parent.mkdir()
+        target.write_bytes(b"foreign")
+        with self.assertRaisesRegex(ValueError, "must not exist"), runner._build_logic_verification(self.root):
+            pass
+        self.assertEqual(b"foreign", target.read_bytes())
+
+    def test_prefetch_suites_share_one_retry_deadline(self):
+        (self.root / "gradlew").write_text("synthetic")
+        now = [0.0]
+
+        def first_suite_waits(*args, **kwargs):
+            now[0] += 20 * 60
+            return 0
+        with patch.object(runner, "_run_with_resolution_retry", side_effect=first_suite_waits) as retry:
+            self.assertEqual(0, runner.prefetch(repository_root=self.root, clock=lambda: now[0]))
+        self.assertEqual([25 * 60, 5 * 60], [call.kwargs["deadline"] for call in retry.call_args_list])
+
+    def test_prefetch_stops_at_the_first_failing_suite(self):
+        (self.root / "gradlew").write_text("synthetic")
+        with patch.object(runner, "_run_with_resolution_retry", return_value=4) as retry:
+            self.assertEqual(4, runner.prefetch(repository_root=self.root))
+        self.assertEqual(1, retry.call_count)
+
+    def test_prefetch_retries_refusals_longer_and_both_suites_fit_the_job_budget(self):
+        sleeps = []
+        with patch.object(runner, "_run_once", return_value=(1, self.S44_REFUSAL)) as once:
+            self.assertEqual(1, runner._run_with_resolution_retry(
+                ["gradlew"], self.root, sleep=sleeps.append, clock=lambda: 0,
+                delays=runner._PREFETCH_DELAYS_SECONDS, deadline=runner._PREFETCH_RETRY_DEADLINE_SECONDS))
+        self.assertEqual(list(runner._PREFETCH_DELAYS_SECONDS), sleeps)
+        self.assertEqual(len(runner._PREFETCH_DELAYS_SECONDS) + 1, once.call_count)
+        self.assertGreater(sum(runner._PREFETCH_DELAYS_SECONDS), sum(runner._RESOLUTION_DELAYS_SECONDS))
+        # One deadline shared by both suites, plus setup (5), a healthy test step (12) and compiles, stays under
+        # the 55-minute job.
+        self.assertLessEqual(runner._PREFETCH_RETRY_DEADLINE_SECONDS + (5 + 12 + 10) * 60, 55 * 60)
+        with patch.object(runner, "_run_once", return_value=(1, "FAILURE: Build failed with an exception.\n"
+                                                                "e: Unresolved reference: x\n")) as once:
+            self.assertEqual(1, runner._run_with_resolution_retry(
+                ["gradlew"], self.root, sleep=sleeps.append, clock=lambda: 0,
+                delays=runner._PREFETCH_DELAYS_SECONDS, deadline=runner._PREFETCH_RETRY_DEADLINE_SECONDS))
+        self.assertEqual(1, once.call_count)
+
+    def test_cli_prefetch_takes_only_the_repository_root(self):
+        with patch.object(runner, "prefetch", return_value=0) as execute:
+            self.assertEqual(0, runner.main(["--repository-root", str(self.root), "--prefetch-dependencies"]))
+        execute.assert_called_once_with(repository_root=self.root)
+        for extra in (["--tooling-policy", str(self.policy_path)], ["--policy-revision", "a" * 40],
+                      ["--tests", "SomeTest"]):
+            with self.subTest(extra=extra), patch.object(runner, "prefetch") as execute, \
+                    patch.object(runner, "run") as test_run, self.assertRaises(SystemExit):
+                runner.main(["--repository-root", str(self.root), "--prefetch-dependencies", *extra])
+            execute.assert_not_called(); test_run.assert_not_called()
+        with patch.object(runner, "run") as test_run, self.assertRaises(SystemExit):
+            runner.main(["--repository-root", str(self.root)])
+        test_run.assert_not_called()
+
+    def test_run_once_streams_output_and_keeps_a_bounded_tail(self):
+        import io, sys
+        script = "import sys; sys.stdout.write('x' * 10 + chr(10)); sys.stdout.write('tail line' + chr(10)); sys.exit(3)"
+        buffer = io.BytesIO()
+        class Out:
+            pass
+        out = Out(); out.buffer = buffer
+        with patch.object(runner, "_OUTPUT_TAIL_BYTES", 12), patch.object(runner.sys, "stdout", out):
+            code, tail = runner._run_once([sys.executable, "-c", script], self.root)
+        self.assertEqual(3, code)
+        self.assertEqual("xxxxxxxxxx\ntail line\n".encode(), buffer.getvalue())
+        self.assertEqual("\ntail line\n", tail[-11:])
+        self.assertLessEqual(len(tail), 12)
 
 
 if __name__ == "__main__":

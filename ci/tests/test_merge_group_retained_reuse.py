@@ -901,7 +901,7 @@ class RetainedReuseWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.workflow = (ROOT / ".github/workflows/product-validation.yml").read_text()
-        cls.plan = cls.workflow.split("\n  plan:\n", 1)[1].split("\n  product:\n", 1)[0]
+        cls.plan = cls.workflow.split("\n  plan:\n", 1)[1].split("\n  contract-validation:\n", 1)[0]
         cls.gate = cls.workflow.split("\n  merge-gate:\n", 1)[1]
 
     @staticmethod

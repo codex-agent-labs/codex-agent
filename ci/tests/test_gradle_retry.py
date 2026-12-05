@@ -1,0 +1,181 @@
+import re
+import unittest
+from pathlib import Path
+
+import importlib.util
+
+ROOT = Path(__file__).resolve().parents[2]
+_SPEC = importlib.util.spec_from_file_location("gradle_retry", ROOT / ".github/actions/run-ci-lane/gradle_retry.py")
+gradle_retry = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(gradle_retry)
+REFUSED_CENTRAL = """FAILURE: Build failed with an exception.
+> Could not resolve all files for configuration ':build-logic:releaseToolingRuntime'.
+   > Could not resolve org.jetbrains.kotlin:kotlin-stdlib:2.2.0.
+      > Could not GET 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.0/kotlin-stdlib-2.2.0.pom'. Received status code 429 from server: Too Many Requests
+"""
+DISTRIBUTION_DNS_LOST = """Fetching distribution.
+Downloading https://services.gradle.org/distributions/gradle-9.7.1-bin.zip
+
+Attempt 1/1 failed. Reason: services.gradle.org
+Exception in thread "main" java.net.UnknownHostException: services.gradle.org
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:572)
+	at org.gradle.wrapper.Download.download(SourceFile:1)
+"""
+UNRESOLVED_PLUGIN = """FAILURE: Build failed with an exception.
+
+* Where:
+Build file '/home/runner/work/codex-agent/codex-agent/gradle/build-logic/build.gradle.kts' line: 5
+
+* What went wrong:
+Plugin [id: 'org.gradle.kotlin.kotlin-dsl', version: '6.7.3'] was not found in any of the following sources:
+
+- Gradle Core Plugins (plugin is not in 'org.gradle' namespace)
+- Included Builds (No included builds contain this plugin)
+- Plugin Repositories (could not resolve plugin artifact 'org.gradle.kotlin.kotlin-dsl:org.gradle.kotlin.kotlin-dsl.gradle.plugin:6.7.3')
+  Searched in the following repositories:
+    Google
+    MavenRepo
+    Gradle Central Plugin Repository
+"""
+REFUSED_PORTAL = REFUSED_CENTRAL.replace("repo.maven.apache.org/maven2", "plugins.gradle.org/m2").replace("429", "503")
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+        self.slept = []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+class GradleRetryTest(unittest.TestCase):
+    def drive(self, results, command=("./gradlew", "task"), **overrides):
+        calls, clock = [], Clock()
+
+        def runner(current):
+            calls.append(list(current))
+            return results[len(calls) - 1]
+        mirror = overrides.pop("mirror", lambda command, directory: ["./gradlew", "-I", "mirror.init.gradle",
+                                                                     *command[1:]])
+        code = gradle_retry.run(list(command), runner=runner, sleep=clock.sleep, clock=clock, mirror=mirror,
+                                **overrides)
+        return code, calls, clock.slept
+
+    def test_healthy_build_runs_once_unchanged(self):
+        self.assertEqual((0, [["./gradlew", "task"]], []), self.drive([(0, "BUILD SUCCESSFUL")]))
+
+    def test_refused_fetch_is_repeated_with_backoff_until_success(self):
+        code, calls, slept = self.drive([(1, REFUSED_CENTRAL), (1, REFUSED_PORTAL), (0, "BUILD SUCCESSFUL")])
+        self.assertEqual(0, code)
+        self.assertEqual([["./gradlew", "task"]] * 3, calls)
+        self.assertEqual([60, 120], slept)
+
+    def test_lost_distribution_download_is_repeated_until_the_wrapper_starts(self):
+        code, calls, slept = self.drive([(1, DISTRIBUTION_DNS_LOST), (0, "Gradle 9.7.1")],
+                                        ("./gradlew", "--version"))
+        self.assertEqual((0, [["./gradlew", "--version"]] * 2, [60]), (code, calls, slept))
+        refused = DISTRIBUTION_DNS_LOST.replace(
+            'Exception in thread "main" java.net.UnknownHostException: services.gradle.org',
+            'Exception in thread "main" java.io.IOException: Server returned HTTP response code: 503 for URL: '
+            'https://services.gradle.org/distributions/gradle-9.7.1-bin.zip')
+        self.assertTrue(gradle_retry.transient_failure(refused))
+
+    def test_unresolvable_pinned_plugin_is_repeated_but_not_other_plugin_failures(self):
+        code, calls, slept = self.drive([(1, UNRESOLVED_PLUGIN), (0, "BUILD SUCCESSFUL")])
+        self.assertEqual((0, 2, [60]), (code, len(calls), slept))
+        for text in (UNRESOLVED_PLUGIN.replace("(could not resolve plugin artifact", "(artifact missing"),
+                     UNRESOLVED_PLUGIN + "Dependency verification failed for configuration",
+                     UNRESOLVED_PLUGIN.replace("FAILURE: Build failed with an exception.", "")):
+            with self.subTest(text=text[-50:]):
+                self.assertFalse(gradle_retry.transient_failure(text))
+
+    def test_distribution_failures_off_the_network_are_never_repeated(self):
+        for text in (DISTRIBUTION_DNS_LOST.replace("Downloading https://services.gradle.org", "Downloading https://example.org"),
+                     DISTRIBUTION_DNS_LOST + "Verification of Gradle distribution failed!",
+                     "Downloading https://services.gradle.org/distributions/gradle-9.7.1-bin.zip\n"
+                     "Exception in thread \"main\" java.lang.RuntimeException: zip END header not found"):
+            with self.subTest(text=text[-60:]):
+                self.assertFalse(gradle_retry.transient_failure(text))
+                self.assertEqual(1, len(self.drive([(1, text)])[1]))
+
+    def test_unverified_command_never_switches_repositories(self):
+        code, calls, _ = self.drive([(1, REFUSED_CENTRAL), (0, "ok")])
+        self.assertEqual(0, code)
+        self.assertNotIn("-I", calls[1])
+
+    def test_strict_command_reads_the_mirror_after_central_refuses(self):
+        command = ("./gradlew", "--dependency-verification=strict", "task")
+        code, calls, _ = self.drive([(1, REFUSED_CENTRAL), (1, REFUSED_CENTRAL), (0, "ok")], command)
+        self.assertEqual(0, code)
+        self.assertEqual(list(command), calls[0])
+        self.assertEqual(["./gradlew", "-I", "mirror.init.gradle", "--dependency-verification=strict", "task"],
+                         calls[1])
+        self.assertEqual(calls[1], calls[2])
+
+    def test_strict_command_keeps_central_when_only_another_repository_refused(self):
+        command = ("./gradlew", "--dependency-verification=strict", "task")
+        _, calls, _ = self.drive([(1, REFUSED_PORTAL), (0, "ok")], command)
+        self.assertEqual(list(command), calls[1])
+
+    def test_real_mirror_requires_strict_verification(self):
+        with self.assertRaisesRegex(ValueError, "strictly verified"):
+            gradle_retry._mirrored(["./gradlew", "task"], "/nonexistent")
+
+    def test_non_transient_failures_return_at_once(self):
+        for text in ("FAILURE: Build failed\nCompilation error",
+                     REFUSED_CENTRAL + "Dependency verification failed for configuration",
+                     REFUSED_CENTRAL + "There were failing tests",
+                     "FAILURE: Build failed\nCould not resolve x\nchecksum mismatch"):
+            with self.subTest(text=text[:40]):
+                self.assertEqual((1, 1, []), (lambda r: (r[0], len(r[1]), r[2]))(self.drive([(1, text)])))
+
+    def test_attempts_and_deadline_are_bounded(self):
+        code, calls, slept = self.drive([(1, REFUSED_CENTRAL)] * 8)
+        self.assertEqual((1, 8, [60, 120, 240, 300, 300, 300, 300]), (code, len(calls), slept))
+        self.assertLessEqual(sum(slept), gradle_retry.RETRY_DEADLINE_SECONDS)
+        code, calls, slept = self.drive([(1, REFUSED_CENTRAL)] * 5, deadline=200)
+        self.assertEqual((1, 3, [60, 120]), (code, len(calls), slept))
+
+    def test_windows_starts_the_batch_wrapper_and_posix_the_script(self):
+        script = str(ROOT / "gradlew")
+        self.assertEqual([str(ROOT / "gradlew.bat"), "--version"],
+                         gradle_retry.launcher([script, "--version"], windows=True))
+        self.assertEqual([script, "--version"], gradle_retry.launcher([script, "--version"], windows=False))
+        self.assertEqual(["C:/x/gradlew.bat", "task"], gradle_retry.launcher(["C:/x/gradlew.bat", "task"], windows=True))
+        self.assertTrue((ROOT / "gradlew.bat").is_file())
+
+    def test_only_gradle_wrapper_commands_are_accepted(self):
+        for command in ([], ["bash", "-c", "x"]):
+            with self.subTest(command=command), self.assertRaises(ValueError):
+                gradle_retry.run(command, runner=lambda current: (0, ""))
+
+    def test_ci_gradle_entry_points_use_the_wrapper(self):
+        action = (ROOT / ".github/actions/run-ci-lane/action.yml").read_text(encoding="utf-8")
+        for task in (":build-logic:releaseToolingJar", "runtimePackageToolingJar"):
+            line = next(line for line in action.splitlines() if task in line and "gradlew" in line)
+            self.assertIn("python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew", line)
+        self.assertIn("gradle_output=$(python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --version --no-daemon)",
+                      action)
+        for path in (".github/actions/setup-kmp/action.yml", ".github/workflows/portable-reuse-proof.yml"):
+            text = (ROOT / path).read_text(encoding="utf-8")
+            self.assertIn("run: python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --version\n", text)
+            self.assertNotIn("run: ./gradlew --version", text)
+        # S67: a direct workflow `./gradlew ciProductPhase` failed on one Maven Central 429. Every workflow and
+        # action Gradle invocation goes through the shared retry, so no step meets a refused fetch unrepeated.
+        wrapped = "python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew"
+        for path in sorted((ROOT / ".github").rglob("*.yml")):
+            text = path.read_text(encoding="utf-8").replace(wrapped, "")
+            with self.subTest(path=path.relative_to(ROOT).as_posix()):
+                self.assertEqual([], re.findall(r"(?<![\w/\"'])\./gradlew\b", text))
+        lanes = (ROOT / "ci/run-lane.sh").read_text(encoding="utf-8")
+        self.assertEqual([], re.findall(r"(?<![\w/\"])\./gradlew\b", lanes.split('case "$lane" in', 1)[1]))
+        self.assertIn('gradlew() { python3 -B "$PWD/.github/actions/run-ci-lane/gradle_retry.py" ./gradlew "$@"; }', lanes)
+
+
+if __name__ == "__main__":
+    unittest.main()

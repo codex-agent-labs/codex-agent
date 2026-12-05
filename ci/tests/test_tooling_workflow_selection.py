@@ -154,21 +154,20 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
         self.assertIn("Contract product lane is duplicated", result.stderr)
 
     def test_workflow_uses_selected_matrix_and_forces_only_missing_tooling_contracts(self):
-        # Since 2ef368af the plan output is the reviewed-Runtime refinement of this selection.
-        self.assertIn("      product_matrix: ${{ steps.reviewed-runtime-selection.outputs.product_matrix }}\n",
+        # 9.5.1 retired the reviewed-Runtime refinement: the plan output is this selection again.
+        self.assertIn("      product_matrix: ${{ steps.product-selection.outputs.product_matrix }}\n",
                       self.source)
-        self.assertEqual(1, self.source.count("steps.product-selection.outputs.product_matrix"))
-        reviewed = self.source.split("      - id: reviewed-runtime-selection\n", 1)[1].split("\n      - ", 1)[0]
-        self.assertIn("PRODUCT_MATRIX: ${{ steps.product-selection.outputs.product_matrix }}", reviewed)
+        self.assertNotIn("reviewed-runtime-selection", self.source)
         self.assertIn("contract_matrix: ${{ steps.product-selection.outputs.contract_matrix }}", self.source)
         self.assertIn("ORIGINAL_PRODUCT_MATRIX: ${{ steps.impact.outputs.product_matrix }}", self.selection)
-        product = self.source.split("\n  product:\n", 1)[1].split("\n  contract-validation:\n", 1)[0]
+        # 9.5.1: the product job ran only the retired portable/node lanes and is gone.
+        self.assertNotIn("\n  product:\n", self.source)
         child = (WORKFLOW.parent / "contract-validation.yml").read_text(encoding="utf-8")
         contract = child.split("\n  contract-binary:\n", 1)[1].split("\n  tooling-attestation:\n", 1)[0]
-        self.assertNotIn("matrix.lane == 'contracts'", product)
         self.assertIn("name: product-contracts", contract)
         self.assertIn("force-build: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' }}", contract)
-        self.assertIn("reuse-disabled: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' }}", contract)
+        self.assertIn("reuse-disabled: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' || "
+                      "fromJSON(inputs.planOutputs).contract_next_phase == 'binary' }}", contract)
         self.assertIn("needs: [contract-binary]", child)
         self.assertIn("uses: ./.github/workflows/contract-validation.yml", self.source)
 
@@ -178,7 +177,7 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
         self.assertIn("contract_next_phase == 'binary' ||", job)
         self.assertIn("contract-tooling-only: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' && fromJSON(inputs.planOutputs).contract_next_phase != 'binary' }}", job)
         action = (WORKFLOW.parents[1] / "actions/run-ci-lane/action.yml").read_text()
-        production = action.split("    - id: production-execution\n", 1)[1].split("    - id: portable-runtime-products\n", 1)[0]
+        production = action.split("    - id: production-execution\n", 1)[1].split("    - id: contract-product\n", 1)[0]
         script = production.split("      run: |\n", 1)[1]
         script = textwrap.dedent(script).replace("${{ inputs.contract-tooling-only }}", "true")
         script = script.replace("${{ inputs.tooling-purpose }}", "full")
@@ -193,8 +192,10 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
             checker.chmod(0o755)
             environment = {**os.environ, "PATH": temporary + os.pathsep + os.environ["PATH"]}
             subprocess.run(["bash", "-e", "-c", script], cwd=temporary, env=environment, check=True)
-            self.assertEqual(f"--init-script {Path(temporary).resolve()}/.github/actions/run-ci-lane/release_tooling.init.gradle :build-logic:releaseToolingJar --info --stacktrace\n", log.read_text())
-            self.assertEqual("-B -m unittest ci.tests.test_tooling_apple_classpath\n", checks.read_text())
+            # The tooling build runs through run-ci-lane/gradle_retry.py (S57: Maven Central 429), then the classpath check.
+            self.assertFalse(log.exists())
+            self.assertEqual(f"-B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --init-script {Path(temporary).resolve()}/.github/actions/run-ci-lane/release_tooling.init.gradle :build-logic:releaseToolingJar --info --stacktrace\n"
+                             "-B -m unittest ci.tests.test_tooling_apple_classpath\n", checks.read_text())
             checker.write_text("#!/bin/sh\nexit 7\n")
             failed = subprocess.run(["bash", "-e", "-c", script], cwd=temporary, env=environment)
             self.assertEqual(7, failed.returncode)

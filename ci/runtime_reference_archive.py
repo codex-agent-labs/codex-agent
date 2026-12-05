@@ -15,6 +15,7 @@ import io
 import os
 import socket
 import stat
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -100,7 +101,9 @@ class _Archive(io.RawIOBase):
                     'Authorization': f'Bearer {token_for(url, self.token)}', 'X-GitHub-Api-Version': '2022-11-28'})
             return self.opener.open(urllib.request.Request(url, headers=request_headers), timeout=60)
         waited_for_reset = False
-        for attempt in range(3):
+        secondary_waits = 0
+        attempt = 0
+        while attempt < 3:
             try:
                 try:
                     response = open_range(self.download_url)
@@ -133,9 +136,24 @@ class _Archive(io.RawIOBase):
                         raise http.client.IncompleteRead(bytes(raw), size - len(raw))
                     return bytes(raw)
             except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead) as error:
-                from product_reuse import _primary_rate_limit_delay
+                from product_reuse import (_primary_rate_limit_delay, _secondary_rate_limit_delay,
+                                           _SECONDARY_RATE_LIMIT_WAITS)
                 from runtime_reference_transport import count
                 delay = None if waited_for_reset else _primary_rate_limit_delay(error)
+                # S50: a secondary limit (429 from the API or its signed transport host) backs off
+                # without consuming a transient attempt; its waits are bounded separately.
+                secondary = (None if delay is not None or secondary_waits >= _SECONDARY_RATE_LIMIT_WAITS
+                             else _secondary_rate_limit_delay(error, secondary_waits))
+                if secondary is not None:
+                    report_api_error(error)
+                    error.close()
+                    secondary_waits += 1
+                    count('secondaryRateLimitRetries')
+                    count('secondaryRateLimitWaitSeconds', secondary)
+                    print(f'github-api-rate-limit: waiting {secondary:.3f}s for a secondary rate limit on an archive'
+                          f' range (wait {secondary_waits}/{_SECONDARY_RATE_LIMIT_WAITS})', file=sys.stderr, flush=True)
+                    time.sleep(secondary)
+                    continue
                 transient = (isinstance(error, (TimeoutError, ConnectionError, http.client.IncompleteRead))
                     or isinstance(error, urllib.error.HTTPError) and error.code in {408, 500, 502, 503, 504}
                     or isinstance(error, urllib.error.URLError)
@@ -154,6 +172,7 @@ class _Archive(io.RawIOBase):
                     count('primaryRateLimitRetries')
                     count('primaryRateLimitWaitSeconds', delay)
                 time.sleep(2 ** attempt if delay is None else delay)
+                attempt += 1
 
 
 def download_archive(artifact, token, destination, *, max_bytes):
