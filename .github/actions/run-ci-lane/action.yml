@@ -401,7 +401,7 @@ runs:
         mode=production
         [ "$FULL_REUSED" != true ] || mode=full
         evidence="$GITHUB_WORKSPACE/build/ci/reuse/$mode/payload/codex-agent-runtime-ios/build/apple-slice-exports"
-        ./gradlew --stacktrace -PcodexAgent.candidateCommit="$VALIDATION_COMMIT" \
+        python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --stacktrace -PcodexAgent.candidateCommit="$VALIDATION_COMMIT" \
           "-P$property=$evidence" ":codex-agent-runtime-ios:$task"
     - name: Transport selected production reuse to downstream jobs
       if: >-
@@ -485,7 +485,7 @@ runs:
         VALIDATION_TREE: ${{ inputs.validation-tree }}
       shell: bash
       run: |
-        ./gradlew ciProductPhase \
+        python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew ciProductPhase \
           -PcodexAgent.product=contract \
           -PcodexAgent.component=contract \
           -PcodexAgent.phase=binary \

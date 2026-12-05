@@ -165,6 +165,13 @@ class GradleRetryTest(unittest.TestCase):
             text = (ROOT / path).read_text(encoding="utf-8")
             self.assertIn("run: python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --version\n", text)
             self.assertNotIn("run: ./gradlew --version", text)
+        # S67: a direct workflow `./gradlew ciProductPhase` failed on one Maven Central 429. Every workflow and
+        # action Gradle invocation goes through the shared retry, so no step meets a refused fetch unrepeated.
+        wrapped = "python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew"
+        for path in sorted((ROOT / ".github").rglob("*.yml")):
+            text = path.read_text(encoding="utf-8").replace(wrapped, "")
+            with self.subTest(path=path.relative_to(ROOT).as_posix()):
+                self.assertEqual([], re.findall(r"(?<![\w/\"'])\./gradlew\b", text))
         lanes = (ROOT / "ci/run-lane.sh").read_text(encoding="utf-8")
         self.assertEqual([], re.findall(r"(?<![\w/\"])\./gradlew\b", lanes.split('case "$lane" in', 1)[1]))
         self.assertIn('gradlew() { python3 -B "$PWD/.github/actions/run-ci-lane/gradle_retry.py" ./gradlew "$@"; }', lanes)

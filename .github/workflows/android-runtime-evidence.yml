@@ -371,7 +371,7 @@ jobs:
           packages: platform-tools
       - name: Record evidence against the exact Android lane bytes
         run: >-
-          ./gradlew :tooling:android-runtime-evidence:recordFirebaseAndroidRuntimeEvidence
+          python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew :tooling:android-runtime-evidence:recordFirebaseAndroidRuntimeEvidence
           -PcodexAgent.candidateCommit=${{ inputs.candidateCommit }}
           -PcodexAgent.firebaseMatrixFile="$PWD/build/ci/firebase/matrix.json"
           -PcodexAgent.firebaseResultsDirectory="$PWD/build/ci/firebase/results"
