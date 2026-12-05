@@ -468,6 +468,19 @@ def apple_capture_preflight(prepared_parent, destination_parent, archive_bytes, 
                                    + ("" if clones else "-byte-copy"))
 
 
+# Logical (expanded) size of a reference inventory: inherited files are read from the authenticated
+# predecessor, so this is not an upload size. Runtime and SDK handoffs both carry the prior-failed iOS
+# SDK aliases (S966 for SDK waves; S69 Runtime wave 1: 18.5 GiB with 4.67 GiB prior-failed-sdk), so every
+# reference inventory shares one bound. Upload archive limits and the per-file bound are unchanged.
+EXPANDED_REFERENCE_BYTES = 32 * 1024**3
+REFERENCE_FILE_BYTES = 8 * 1024**3
+
+
+def _exceeds_expanded_bounds(inventory):
+    return (sum(row["bytes"] for row in inventory) > EXPANDED_REFERENCE_BYTES
+            or any(row["bytes"] > REFERENCE_FILE_BYTES for row in inventory))
+
+
 def _path(value):
     path = require_relative_path(value, "Runtime reference path")
     if path.split("/")[0] not in _ROOTS or "/" not in path:
@@ -515,10 +528,7 @@ def validate_references(value, state_wave, *, sdk_state_wave=None):
     for record in inventory:
         validate_file_record(record, "Runtime reference file", with_kind=False, allow_empty=True)
         files[_path(record["relativePath"])] = record
-    # SDK carriers retain large iOS aliases; archive and individual-file bounds stay unchanged.
-    expanded_limit = (32 if sdk_state_wave is not None else 16) * 1024**3
-    if (sum(record["bytes"] for record in inventory) > expanded_limit
-            or any(record["bytes"] > 8 * 1024 * 1024 * 1024 for record in inventory)):
+    if _exceeds_expanded_bounds(inventory):
         raise ValueError("Expanded Runtime reference inventory exceeds the transport byte bounds")
     references = require_sorted_unique_records(value["references"], "Runtime references")
     if not references:
@@ -785,8 +795,7 @@ def validate_sdk_runtime_reference(value):
         path = require_relative_path(row['relativePath'], 'SDK Runtime reference path')
         if path.split('/')[0] not in {'runtime-capture', 'sdk-inputs'} or '/' not in path:
             raise ValueError('SDK Runtime reference changes the standard input layout')
-    if (sum(row['bytes'] for row in inventory) > 16 * 1024**3
-            or any(row['bytes'] > 8 * 1024**3 for row in inventory)):
+    if _exceeds_expanded_bounds(inventory):
         raise ValueError('SDK Runtime reference exceeds the byte bound')
     if not any(row['relativePath'].startswith('runtime-capture/original/') for row in inventory):
         raise ValueError('SDK Runtime reference has no original body')
@@ -853,8 +862,7 @@ def validate_original_references(value):
         if record["relativePath"].split("/")[0] not in {"product-resume-inputs", "product-resume-state"}:
             raise ValueError("Original reference inventory has unexpected roots")
         files[_path(record["relativePath"])] = record
-    if (sum(row["bytes"] for row in inventory) > 16 * 1024**3
-            or any(row["bytes"] > 8 * 1024**3 for row in inventory)):
+    if _exceeds_expanded_bounds(inventory):
         raise ValueError("Original reference inventory exceeds the transport byte bounds")
     sources = require_sorted_unique_records(value["sources"], "Original reference sources")
     if len(sources) > {1: 47, 2: 48, 3: 49 + len(SDK_FAMILY_INSTANCES["native-package"])}[value["schemaVersion"]]:
