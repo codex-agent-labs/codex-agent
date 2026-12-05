@@ -20,6 +20,13 @@ runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 
 
+def _read_through_mirror(test, command):
+    """9.5.8: a strict suite reads Maven Central through its mirror from the first attempt."""
+    test.assertEqual("-I", command[1])
+    test.assertTrue(command[2].endswith("maven-central-mirror.init.gradle"))
+    return [command[0], *command[3:]]
+
+
 class BuildLogicToolingTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="build-logic-tooling-test-")
@@ -63,6 +70,7 @@ class BuildLogicToolingTest(unittest.TestCase):
             self.assertIn("test.systemProperty('codexAgent.releaseToolingJar', jar)", init.read_text())
             self.assertNotIn("maxHeapSize", init.read_text())
             self.assertIn("test.maxParallelForks = Math.min(test.maxParallelForks, 2)", init.read_text())
+            command = _read_through_mirror(self, command)
             self.assertEqual([str(self.root / "gradlew"), "-p", "gradle/build-logic", "test", "--dependency-verification=strict",
                 "-Pkotlin.daemon.jvmargs=-Xmx2g",
                 "-Dorg.gradle.jvmargs=-Xmx768m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8",
@@ -98,6 +106,7 @@ class BuildLogicToolingTest(unittest.TestCase):
                 patch.object(runner, "_run_once", side_effect=execute):
             self.assertEqual(5, runner.run(**self.options))
         self.assertEqual(2, len(commands))
+        commands = [_read_through_mirror(self, command) for command in commands]
         self.assertEqual(["-p", "gradle/build-logic", "test"], commands[0][1:4])
         self.assertNotIn("--tests", commands[0])
         self.assertEqual([str(self.root / "gradlew"), "-p", "runtime/build-logic", "test",
@@ -302,19 +311,20 @@ class BuildLogicToolingTest(unittest.TestCase):
         self.assertIn("it.name in ['runtimeClasspath', 'testRuntimeClasspath']", runner._PREFETCH_INIT)
         self.assertIn("lenient(false)", runner._PREFETCH_INIT)
 
-    def test_a_strict_suite_reads_the_central_mirror_after_central_refuses(self):
+    def test_a_strict_suite_reads_the_mirror_first_and_central_after_the_mirror_refuses(self):
         seen = []
+        mirror_refusal = self.S44_REFUSAL.replace("repo.maven.apache.org", "maven-central.storage-download.googleapis.com")
+        self.assertNotEqual(self.S44_REFUSAL, mirror_refusal)
 
         def answer(command, cwd):
             seen.append(command)
-            return (1, self.S44_REFUSAL) if len(seen) == 1 else (0, "BUILD SUCCESSFUL")
+            return (1, mirror_refusal) if len(seen) == 1 else (0, "BUILD SUCCESSFUL")
         with patch.object(runner, "_run_once", side_effect=answer):
             self.assertEqual(0, runner._run_with_resolution_retry(
                 ["gradlew", "--dependency-verification=strict", "test"], self.root, sleep=lambda _: None,
                 clock=lambda: 0))
-        self.assertEqual(["gradlew", "--dependency-verification=strict", "test"], seen[0])
-        self.assertEqual("-I", seen[1][1])
-        self.assertTrue(seen[1][2].endswith("maven-central-mirror.init.gradle"))
+        self.assertEqual(["gradlew", "--dependency-verification=strict", "test"], _read_through_mirror(self, seen[0]))
+        self.assertEqual(["gradlew", "--dependency-verification=strict", "test"], seen[1])
 
     def test_both_build_logic_suites_pin_every_dependency(self):
         repository = Path(__file__).resolve().parents[2]

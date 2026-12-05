@@ -169,10 +169,10 @@ def _run_once(command: list[str], cwd: Path) -> tuple[int, str]:
 def _run_with_resolution_retry(command: list[str], cwd: Path, *, sleep=time.sleep, clock=time.monotonic,
                                delays=_RESOLUTION_DELAYS_SECONDS,
                                deadline=_RESOLUTION_RETRY_DEADLINE_SECONDS) -> int:
-    # The shared CI retry (gradle_retry.py): only refused or lost fetches repeat, and a strictly verified
-    # suite that saw Maven Central itself refuse reads the remaining attempts through its mirror, where
-    # every artifact and metadata file is still pinned by sha256 (S61: Central refused this runner the
-    # kotlin-test-junit POM for over 20 minutes).
+    # The shared CI retry (gradle_retry.py): only refused or lost fetches repeat. A strictly verified suite
+    # reads Maven Central through its mirror from the first attempt and switches host only when the one it
+    # read refused (9.5.8); every artifact and metadata file stays pinned by sha256 (S61: Central refused
+    # this runner the kotlin-test-junit POM for over 20 minutes).
     return _GRADLE_RETRY.run(command, runner=lambda current: _run_once(current, cwd), sleep=sleep, clock=clock,
                              delays=delays, deadline=deadline)
 

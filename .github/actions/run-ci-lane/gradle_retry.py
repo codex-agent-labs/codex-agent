@@ -11,10 +11,12 @@ single attempt), or a pinned plugin could not be resolved at all: Gradle reports
 was not found ... (could not resolve plugin artifact ...)" and drops the network cause (S65 job 145464528931,
 kotlin-dsl 6.7.3, which the portal serves and the same run resolved elsewhere). A distribution that fails its
 sha256 verification is never repeated. Test failures, dependency-verification refusals and every other failure return at once.
-A strictly verified command (--dependency-verification=strict) that saw Maven Central itself refuse reads
-the remaining attempts through Google's public Maven Central mirror; verification still pins every
-artifact and metadata file by sha256, so only the source of the bytes changes. Unverified commands never
-switch repositories. A healthy build runs exactly once, unchanged.
+A strictly verified command (--dependency-verification=strict) reads Maven Central through Google's public
+mirror from its first attempt (9.5.8: GitHub runners share Central's per-IP throttle). Gradle disables a
+refusing repository instead of trying the next one, so failover happens between attempts: when the host
+the attempt read from refuses, the next attempt reads the other one (mirror -> Central -> mirror ...).
+Verification pins every artifact and metadata file by sha256 either way, so only the source of the bytes
+changes. Unverified commands never switch repositories and run exactly as given. A healthy build runs once.
 
 Usage: python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew <arguments...>
 """
@@ -35,8 +37,20 @@ RETRY_DEADLINE_SECONDS = 30 * 60
 OUTPUT_TAIL_BYTES = 1024 * 1024
 STRICT = "--dependency-verification=strict"
 _REFUSED_FETCH = re.compile(r"Could not (?:GET|HEAD) 'https://[^'\s]+'\. Received status code (?:429|5[0-9][0-9])")
-_CENTRAL_REFUSED = re.compile(
-    r"Could not (?:GET|HEAD) 'https://repo\.maven\.apache\.org/maven2/[^'\s]*'\. Received status code (?:429|5[0-9][0-9])")
+CENTRAL_HOST = "repo.maven.apache.org"
+MIRROR_HOST = "maven-central.storage-download.googleapis.com"
+
+
+def _host_refused(host: str) -> re.Pattern[str]:
+    return re.compile(rf"Could not (?:GET|HEAD) 'https://{re.escape(host)}/maven2/[^'\s]*'\. "
+                      r"Received status code (?:429|5[0-9][0-9])"
+                      rf"|(?:UnknownHostException|ConnectException|SocketTimeoutException)[^\n]*{re.escape(host)}"
+                      rf"|Could not (?:GET|HEAD) 'https://{re.escape(host)}/[^'\s]*'\.\s*>?\s*"
+                      r"(?:Read timed out|Connect timed out|Connection reset)")
+
+
+_CENTRAL_REFUSED = _host_refused(CENTRAL_HOST)
+_MIRROR_REFUSED = _host_refused(MIRROR_HOST)
 _UNRESOLVED_PLUGIN = re.compile(
     r"Plugin \[id: '[^']+', version: '[^']+'\] was not found in any of the following sources:"
     r"[\s\S]{0,2000}?\(could not resolve plugin artifact '[^']+'\)")
@@ -79,6 +93,10 @@ def maven_central_refused(text: str) -> bool:
     return _CENTRAL_REFUSED.search(text) is not None
 
 
+def mirror_refused(text: str) -> bool:
+    return _MIRROR_REFUSED.search(text) is not None
+
+
 def launcher(command: list[str], *, windows: bool = os.name == "nt") -> list[str]:
     """The wrapper Windows can execute: native Python cannot start the POSIX gradlew script (S60 job
     144827585633, WinError 193), so Windows runs the sibling gradlew.bat, as product_reuse does."""
@@ -113,17 +131,21 @@ def run(command: list[str], *, runner=run_once, sleep=time.sleep, clock=time.mon
     if not command or not Path(command[0]).name.startswith("gradlew"):
         raise ValueError("gradle_retry runs exactly one Gradle wrapper command")
     started = clock()
-    current, mirrored = list(command), False
+    strict = STRICT in command
     with tempfile.TemporaryDirectory(prefix="gradle-retry-") as directory:
+        mirrored_command = mirror(list(command), directory) if strict else None
+        mirrored = strict
         for attempt, delay in enumerate((*delays, None), start=1):
-            code, text = runner(current)
+            code, text = runner(mirrored_command if mirrored else list(command))
             if (code == 0 or delay is None or not transient_failure(text)
                     or clock() - started + delay > deadline):
                 return code
-            if not mirrored and STRICT in command and maven_central_refused(text):
-                current, mirrored = mirror(list(command), directory), True
-                print("gradle-retry: Maven Central refused this runner; remaining attempts read its "
-                      "mirror under strict dependency verification", flush=True)
+            if strict and (mirror_refused(text) if mirrored else maven_central_refused(text)):
+                mirrored = not mirrored
+                print("gradle-retry: " + ("the Maven Central mirror refused this runner; the next attempt reads "
+                                          "Maven Central" if not mirrored else
+                                          "Maven Central refused this runner; the next attempt reads its mirror")
+                      + " under strict dependency verification", flush=True)
             print(f"gradle-retry: attempt {attempt} failed on a refused network fetch; retrying in {delay}s",
                   flush=True)
             sleep(delay)

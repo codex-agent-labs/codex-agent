@@ -37,6 +37,7 @@ Plugin [id: 'org.gradle.kotlin.kotlin-dsl', version: '6.7.3'] was not found in a
     MavenRepo
     Gradle Central Plugin Repository
 """
+REFUSED_MIRROR = REFUSED_CENTRAL.replace("repo.maven.apache.org", "maven-central.storage-download.googleapis.com")
 REFUSED_PORTAL = REFUSED_CENTRAL.replace("repo.maven.apache.org/maven2", "plugins.gradle.org/m2").replace("429", "503")
 
 
@@ -106,21 +107,38 @@ class GradleRetryTest(unittest.TestCase):
     def test_unverified_command_never_switches_repositories(self):
         code, calls, _ = self.drive([(1, REFUSED_CENTRAL), (0, "ok")])
         self.assertEqual(0, code)
-        self.assertNotIn("-I", calls[1])
+        self.assertEqual([["./gradlew", "task"]] * 2, calls)
 
-    def test_strict_command_reads_the_mirror_after_central_refuses(self):
+    def test_strict_command_reads_the_mirror_from_its_first_attempt(self):
+        # 9.5.8: hosted runners share Central's per-IP throttle; a healthy strict build never asks Central.
         command = ("./gradlew", "--dependency-verification=strict", "task")
-        code, calls, _ = self.drive([(1, REFUSED_CENTRAL), (1, REFUSED_CENTRAL), (0, "ok")], command)
+        mirrored = ["./gradlew", "-I", "mirror.init.gradle", "--dependency-verification=strict", "task"]
+        self.assertEqual((0, [mirrored], []), self.drive([(0, "ok")], command))
+
+    def test_strict_command_alternates_hosts_only_when_the_host_it_read_refused(self):
+        command = ("./gradlew", "--dependency-verification=strict", "task")
+        mirrored = ["./gradlew", "-I", "mirror.init.gradle", "--dependency-verification=strict", "task"]
+        code, calls, _ = self.drive([(1, REFUSED_MIRROR), (1, REFUSED_CENTRAL), (1, REFUSED_PORTAL), (0, "ok")],
+                                    command)
         self.assertEqual(0, code)
-        self.assertEqual(list(command), calls[0])
-        self.assertEqual(["./gradlew", "-I", "mirror.init.gradle", "--dependency-verification=strict", "task"],
-                         calls[1])
-        self.assertEqual(calls[1], calls[2])
+        # mirror refused -> Central; Central refused -> mirror; only the portal refused -> stay on the mirror.
+        self.assertEqual([mirrored, list(command), mirrored, mirrored], calls)
 
-    def test_strict_command_keeps_central_when_only_another_repository_refused(self):
-        command = ("./gradlew", "--dependency-verification=strict", "task")
-        _, calls, _ = self.drive([(1, REFUSED_PORTAL), (0, "ok")], command)
-        self.assertEqual(list(command), calls[1])
+    def test_a_host_refusal_is_attributed_only_to_that_host(self):
+        self.assertTrue(gradle_retry.mirror_refused(REFUSED_MIRROR))
+        self.assertFalse(gradle_retry.maven_central_refused(REFUSED_MIRROR))
+        self.assertTrue(gradle_retry.maven_central_refused(REFUSED_CENTRAL))
+        self.assertFalse(gradle_retry.mirror_refused(REFUSED_CENTRAL))
+        lost = ("FAILURE: Build failed with an exception.\n> Could not resolve x:y:1.\n"
+                "> Could not GET 'https://maven-central.storage-download.googleapis.com/maven2/x/y/1/y-1.pom'.\n"
+                "   > Read timed out\n")
+        self.assertTrue(gradle_retry.mirror_refused(lost))
+        self.assertTrue(gradle_retry.transient_failure(lost))
+
+    def test_mirror_host_is_the_one_the_init_script_writes(self):
+        source = (ROOT / "ci/product_reuse.py").read_text(encoding="utf-8")
+        self.assertIn(f'_MAVEN_CENTRAL_MIRROR = "https://{gradle_retry.MIRROR_HOST}/maven2/"', source)
+        self.assertIn(f'_MAVEN_CENTRAL = "https://{gradle_retry.CENTRAL_HOST}/maven2/"', source)
 
     def test_real_mirror_requires_strict_verification(self):
         with self.assertRaisesRegex(ValueError, "strictly verified"):
