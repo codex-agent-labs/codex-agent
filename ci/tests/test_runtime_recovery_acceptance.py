@@ -52,6 +52,11 @@ REVIEWED_RUNTIME_CHANGES = frozenset({
     "CodexAgentCLifecycleTest.kt",
     "codex-agent-runtime-desktop/src/nativeTest/kotlin/io/github/codex_agent_labs/codexagent/capi/"
     "CodexAgentCSuspendConversationOperationsTest.kt",
+    # S67: kotlin-dsl resolves only from the Gradle Plugin Portal (exclusiveContent), so a Maven Central 429 on its
+    # marker no longer fails plugin resolution; same plugin bytes from the same host.
+    "runtime/build-logic/settings.gradle.kts",
+    "gradle/build-logic/settings.gradle.kts",
+    "settings.gradle.kts",
 })
 # D2 (9.5.4 batch): the only reviewed difference from the pinned SDK selector bytes is the cache-warm.yml
 # registration, which selects no phase. The selector pin admits exactly this line until the D39 re-pin.
