@@ -7,7 +7,10 @@ classpath). Gradle stops at the first refusal, so one refused fetch failed a who
 The command is repeated only when its output shows a dependency resolution that failed on HTTP 429/5xx or
 a network timeout, or the wrapper's own download of the checksum-pinned Gradle distribution failed on the
 network (S59 job 144781464383: the macOS runner lost DNS for services.gradle.org; the wrapper made a
-single attempt). A distribution that fails its sha256 verification is never repeated. Test failures, dependency-verification refusals and every other failure return at once.
+single attempt), or a pinned plugin could not be resolved at all: Gradle reports "Plugin [id: ..., version: ...]
+was not found ... (could not resolve plugin artifact ...)" and drops the network cause (S65 job 145464528931,
+kotlin-dsl 6.7.3, which the portal serves and the same run resolved elsewhere). A distribution that fails its
+sha256 verification is never repeated. Test failures, dependency-verification refusals and every other failure return at once.
 A strictly verified command (--dependency-verification=strict) that saw Maven Central itself refuse reads
 the remaining attempts through Google's public Maven Central mirror; verification still pins every
 artifact and metadata file by sha256, so only the source of the bytes changes. Unverified commands never
@@ -34,6 +37,9 @@ STRICT = "--dependency-verification=strict"
 _REFUSED_FETCH = re.compile(r"Could not (?:GET|HEAD) 'https://[^'\s]+'\. Received status code (?:429|5[0-9][0-9])")
 _CENTRAL_REFUSED = re.compile(
     r"Could not (?:GET|HEAD) 'https://repo\.maven\.apache\.org/maven2/[^'\s]*'\. Received status code (?:429|5[0-9][0-9])")
+_UNRESOLVED_PLUGIN = re.compile(
+    r"Plugin \[id: '[^']+', version: '[^']+'\] was not found in any of the following sources:"
+    r"[\s\S]{0,2000}?\(could not resolve plugin artifact '[^']+'\)")
 _NETWORK_FAILURES = ("Read timed out", "Connect timed out", "Connection reset", "UnknownHostException")
 _DISTRIBUTION_DOWNLOAD = re.compile(r"^Downloading https://services\.gradle\.org/distributions/\S+$", re.MULTILINE)
 _DISTRIBUTION_NETWORK_FAILURE = re.compile(
@@ -43,11 +49,16 @@ _DISTRIBUTION_NETWORK_FAILURE = re.compile(
 
 
 def transient_resolution_failure(text: str) -> bool:
-    """True only for a build that failed resolving dependencies on a refused or timed-out fetch."""
-    if "FAILURE: Build failed" not in text or "Could not resolve" not in text:
+    """True only for a build that failed resolving dependencies on a refused or timed-out fetch, or that could
+    not resolve a pinned plugin artifact at all (Gradle hides that cause)."""
+    if "FAILURE: Build failed" not in text:
         return False
     if ("Dependency verification failed" in text or "verification-metadata" in text
             or re.search(r"There were failing tests|tests completed, [0-9]+ failed", text)):
+        return False
+    if _UNRESOLVED_PLUGIN.search(text):
+        return True
+    if "Could not resolve" not in text:
         return False
     return _REFUSED_FETCH.search(text) is not None or any(marker in text for marker in _NETWORK_FAILURES)
 

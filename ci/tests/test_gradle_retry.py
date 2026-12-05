@@ -21,6 +21,22 @@ Exception in thread "main" java.net.UnknownHostException: services.gradle.org
 	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:572)
 	at org.gradle.wrapper.Download.download(SourceFile:1)
 """
+UNRESOLVED_PLUGIN = """FAILURE: Build failed with an exception.
+
+* Where:
+Build file '/home/runner/work/codex-agent/codex-agent/gradle/build-logic/build.gradle.kts' line: 5
+
+* What went wrong:
+Plugin [id: 'org.gradle.kotlin.kotlin-dsl', version: '6.7.3'] was not found in any of the following sources:
+
+- Gradle Core Plugins (plugin is not in 'org.gradle' namespace)
+- Included Builds (No included builds contain this plugin)
+- Plugin Repositories (could not resolve plugin artifact 'org.gradle.kotlin.kotlin-dsl:org.gradle.kotlin.kotlin-dsl.gradle.plugin:6.7.3')
+  Searched in the following repositories:
+    Google
+    MavenRepo
+    Gradle Central Plugin Repository
+"""
 REFUSED_PORTAL = REFUSED_CENTRAL.replace("repo.maven.apache.org/maven2", "plugins.gradle.org/m2").replace("429", "503")
 
 
@@ -68,6 +84,15 @@ class GradleRetryTest(unittest.TestCase):
             'Exception in thread "main" java.io.IOException: Server returned HTTP response code: 503 for URL: '
             'https://services.gradle.org/distributions/gradle-9.7.1-bin.zip')
         self.assertTrue(gradle_retry.transient_failure(refused))
+
+    def test_unresolvable_pinned_plugin_is_repeated_but_not_other_plugin_failures(self):
+        code, calls, slept = self.drive([(1, UNRESOLVED_PLUGIN), (0, "BUILD SUCCESSFUL")])
+        self.assertEqual((0, 2, [60]), (code, len(calls), slept))
+        for text in (UNRESOLVED_PLUGIN.replace("(could not resolve plugin artifact", "(artifact missing"),
+                     UNRESOLVED_PLUGIN + "Dependency verification failed for configuration",
+                     UNRESOLVED_PLUGIN.replace("FAILURE: Build failed with an exception.", "")):
+            with self.subTest(text=text[-50:]):
+                self.assertFalse(gradle_retry.transient_failure(text))
 
     def test_distribution_failures_off_the_network_are_never_repeated(self):
         for text in (DISTRIBUTION_DNS_LOST.replace("Downloading https://services.gradle.org", "Downloading https://example.org"),

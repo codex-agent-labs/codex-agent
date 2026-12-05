@@ -421,7 +421,14 @@ runs:
         steps.production.outputs.reused == 'true'
       shell: bash
       run: |
-        cp -R build/ci/reuse/production/payload/. .
+        # A production stage that writes no files (ios-swift-tests, S65) restores a receipt without payload/.
+        # validate_receipt already matched every listed artifact to the restored tree; an absent payload is
+        # admitted only when that receipt lists none.
+        if [ -d build/ci/reuse/production/payload ]; then
+          cp -R build/ci/reuse/production/payload/. .
+        else
+          python3 -I -B -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1]))["artifacts"] == [] else "Reused production receipt lists artifacts but restored no payload")' build/ci/reuse/production/lane-receipt.json
+        fi
         if [ -d build/ci/reuse/production/payload/maven ]; then
           printf 'MAVEN_REPOSITORY=%s/build/ci/reuse/production/payload/maven\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
         fi
