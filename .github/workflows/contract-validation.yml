@@ -396,7 +396,7 @@ jobs:
           VALIDATION_TREE: ${{ fromJSON(inputs.planOutputs).validation_tree }}
         shell: bash
         run: |
-          ./gradlew ciProductPhase \
+          python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew ciProductPhase \
             -PcodexAgent.product=contract \
             -PcodexAgent.component=contract \
             -PcodexAgent.phase=package \
@@ -485,7 +485,7 @@ jobs:
           package_receipt=$PWD/build/contract-handoff/package/receipt/phase-receipt.json
           binary_digest=sha256:$(sha256sum "$binary_receipt" | cut -d' ' -f1)
           package_digest=sha256:$(sha256sum "$package_receipt" | cut -d' ' -f1)
-          ./gradlew ciProductPhase \
+          python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew ciProductPhase \
             -PcodexAgent.product=contract \
             -PcodexAgent.component=contract \
             -PcodexAgent.phase=validation \
@@ -574,7 +574,7 @@ jobs:
           VALIDATION_TREE: ${{ fromJSON(inputs.planOutputs).validation_tree }}
         shell: bash
         run: |
-          ./gradlew ciProductPhase \
+          python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew ciProductPhase \
             -PcodexAgent.product=contract \
             -PcodexAgent.component=contract \
             -PcodexAgent.phase=metadata \
