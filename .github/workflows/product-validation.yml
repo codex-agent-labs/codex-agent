@@ -670,9 +670,16 @@ jobs:
       - name: Provision declared plugins for offline build-logic fixtures
         if: '!inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && needs.plan.outputs.event_authorized == ''true'' && needs.plan.outputs.remote_build_authorized == ''true'''
         # No daemon: the root build's 6 GiB daemon must not stay resident beside the build-logic tests.
-        # Online plugin resolution on a cold main cache: plugin and Maven Central repositories refuse transiently
-        # (kotlin-dsl, 9.5). The shared Gradle retry repeats the same command, unchanged, on refused fetches only.
-        run: python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g --no-daemon --no-configuration-cache --stacktrace
+        # Online plugin resolution on a cold main cache (main caches are evicted): Maven Central refused this
+        # runner for the whole 30-minute retry window (S71). Configuration-time resolution is strictly verified
+        # against cold-generated root pins (sha256, cross-checked against a second source), so the shared retry
+        # reads Maven Central's mirror first and switches hosts only on refusal. The pins apply to this step only.
+        run: |
+          set -euo pipefail
+          test ! -e gradle/verification-metadata.xml
+          cp .github/actions/run-ci-lane/root-configuration-verification-metadata.xml gradle/verification-metadata.xml
+          trap 'rm -f gradle/verification-metadata.xml' EXIT
+          python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g --no-daemon --no-configuration-cache --dependency-verification=strict --stacktrace
       - name: Prefetch build-logic test dependencies into the local Gradle cache
         if: '!inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && needs.plan.outputs.event_authorized == ''true'' && needs.plan.outputs.remote_build_authorized == ''true'''
         # S49: a *.gradle.kts change misses the exact main dependency cache key, and Maven Central then refused

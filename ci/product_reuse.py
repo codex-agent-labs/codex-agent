@@ -10303,13 +10303,23 @@ class _StreamedZipMembers:
             raise ValueError("Original upload ZIP stream ended before every member")
 
 
+def _mark_sparse(path):
+    """NTFS files are not sparse unless flagged: writing a late span would allocate every earlier
+    byte (a 16.5 GB projection on a 28 GB Windows runner, S71). POSIX filesystems need no flag."""
+    if os.name == "nt":
+        subprocess.run(["fsutil", "sparse", "setflag", str(path)], check=True,
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+
+
 def _stream_upload_projection(artifact, *, token, etag, download_url, members, spans, sparse, max_bytes):
     """Hash the whole official body once; keep only selected byte spans on disk."""
     from runtime_reference_archive import _Archive, _DOWNLOAD_BLOCK_BYTES
     import hashlib
     size = artifact["size_in_bytes"]
     bound = max(16 * 1024**3, max_bytes)
-    with sparse.open("xb") as output:
+    sparse.open("xb").close()
+    _mark_sparse(sparse)
+    with sparse.open("r+b") as output:
         output.truncate(size)
         digest = hashlib.sha256()
 
@@ -10358,7 +10368,7 @@ def _stream_upload_projection(artifact, *, token, etag, download_url, members, s
 
 @measured
 def _project_sdk_ios_package_upload(artifact, token, original, scratch, environment, limits):
-    """Plan-time compact P: full outer SHA and member CRCs, but only shard/ bytes on disk.
+    """Compact binary or package capture: full outer SHA and member CRCs, but only shard/ bytes on disk.
 
     The whole 20 GB upload is streamed through SHA-256 and per-member CRC/size
     checks without being stored. Consumers still authenticate the complete
@@ -10462,6 +10472,11 @@ def captured_sdk_ios_package_for_admission(plan_path, destination, *, package_re
         finally:
             if regular_file_inventory(prepared, allow_empty=True) != expected:
                 raise ValueError("Original Apple admission capture changed during use")
+
+
+def _windows_runner():
+    from products.inventory import _is_windows
+    return _is_windows()
 
 
 @contextmanager
@@ -10591,8 +10606,11 @@ def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
                 raise ValueError("SDK original qualification has an unsupported projection")
             for row in retained:
                 _copy_exact(source / row["relativePath"], original / row["relativePath"], row)
-        elif phase == "package" and compact_recovery and transport_archive is None:
-            # Plan/product-resume need only the shard: never store the whole upload there.
+        elif (compact_recovery and not qualify_original and transport_archive is None
+                and (phase == "package" or _windows_runner())):
+            # Plan/product-resume need only the shard: never store the whole upload there. S71: a
+            # stored 16.5 GB binary upload plus its full verification snapshot exhausted 28-31 GB
+            # Windows runners. The streamed projection still hashes the full upload and every CRC.
             streamed_projection = True
             retained = _project_sdk_ios_package_upload(artifact, token, original, prepared.parent,
                 environment, _ios_upload_zip_limits(phase))

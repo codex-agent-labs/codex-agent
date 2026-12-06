@@ -459,7 +459,8 @@ def apple_capture_preflight(prepared_parent, destination_parent, archive_bytes, 
     if type(compact) is not bool:
         raise ValueError("Compact Apple capture flag must be boolean")
     if compact:
-        return require_volume_headroom(Path(prepared_parent), archive_bytes + _HEADROOM_RESERVE,
+        # verified_zip_contents snapshots the whole archive before parsing it (S71: 2x archive peak).
+        return require_volume_headroom(Path(prepared_parent), 2 * archive_bytes + _HEADROOM_RESERVE,
                                        stage=f"apple-{phase}-compact-capture")
     paths = [Path(prepared_parent), Path(destination_parent)]
     clones = len({path.stat().st_dev for path in paths}) == 1 and native_clone_capable(*paths)
