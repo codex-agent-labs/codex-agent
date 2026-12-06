@@ -48,7 +48,8 @@ class BuildLogicToolingTest(unittest.TestCase):
         self.options = dict(repository_root=self.root, tooling_policy=self.policy_path,
                             policy_revision="a" * 40)
         self.addCleanup(patch.stopall)
-        patch.dict("os.environ", {"GITHUB_ACTIONS": "false"}).start()
+        self.gradle_home = self.root / "gradle-home"
+        patch.dict("os.environ", {"GITHUB_ACTIONS": "false", "GRADLE_USER_HOME": str(self.gradle_home)}).start()
 
     def test_new_runner_and_test_have_no_product_input_owners(self):
         paths = (SCRIPT.relative_to(ROOT).as_posix(), Path(__file__).relative_to(ROOT).as_posix())
@@ -348,6 +349,46 @@ class BuildLogicToolingTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must not exist"), runner._build_logic_verification(self.root):
             pass
         self.assertEqual(b"foreign", target.read_bytes())
+
+    def test_offline_fixtures_see_mirror_cache_entries_only_during_a_suite_run(self):
+        # S72: entries a mirrored fetch stored are keyed to the mirror; offline fixtures declare Central.
+        view = self.gradle_home / "init.d" / runner._OFFLINE_MIRROR_VIEW_NAME
+        seen = []
+
+        def execute(command, cwd):
+            seen.append(view.read_text())
+            return 0, ""
+
+        with patch.object(tooling, "_verify_capture", side_effect=lambda root, *args: root / "original.jar"), \
+                patch.object(tooling, "_verify_tooling_policy"), \
+                patch.object(runner, "_run_once", side_effect=execute):
+            self.assertEqual(0, runner.run(**self.options))
+        self.assertEqual([runner._OFFLINE_MIRROR_VIEW] * 2, seen)
+        self.assertFalse(view.parent.exists())
+        text = runner._OFFLINE_MIRROR_VIEW
+        self.assertTrue(text.split("\n")[1:4] == ["if (!gradle.startParameter.offline) {", "    return", "}"])
+        self.assertIn("def central = 'https://repo.maven.apache.org/maven2'", text)
+        self.assertIn(f"new URI('https://{runner._GRADLE_RETRY.MIRROR_HOST}/maven2/')", text)
+        for handler in ("settings.buildscript", "settings.pluginManagement", "settings.dependencyResolutionManagement",
+                        "project.buildscript", "project"):
+            self.assertIn(f"view({handler}.repositories)", text)
+
+    def test_the_offline_mirror_view_never_replaces_a_foreign_script_and_is_removed_on_failure(self):
+        directory = self.gradle_home / "init.d"
+        directory.mkdir(parents=True)
+        (directory / "gradle-actions.init.gradle").write_text("// foreign")
+        with self.assertRaises(RuntimeError), runner._offline_mirror_view():
+            raise RuntimeError("suite interrupted")
+        self.assertEqual(["gradle-actions.init.gradle"], sorted(p.name for p in directory.iterdir()))
+        (directory / runner._OFFLINE_MIRROR_VIEW_NAME).write_text("// stale")
+        with self.assertRaisesRegex(ValueError, "must not exist"), runner._offline_mirror_view():
+            pass
+        self.assertEqual("// stale", (directory / runner._OFFLINE_MIRROR_VIEW_NAME).read_text())
+
+    def test_prefetch_does_not_install_the_offline_mirror_view(self):
+        with patch.object(runner, "_run_with_resolution_retry", return_value=0):
+            self.assertEqual(0, runner.prefetch(repository_root=self.root))
+        self.assertFalse((self.gradle_home / "init.d").exists())
 
     def test_prefetch_suites_share_one_retry_deadline(self):
         (self.root / "gradlew").write_text("synthetic")

@@ -147,6 +147,63 @@ def _build_logic_verification(repository: Path):
             target.parent.rmdir()
 
 
+# S72 (job 145960940745): Gradle keys cached metadata by repository URL. A strictly verified fetch reads
+# Maven Central through its mirror (9.5.8), so the root plugin provisioning and the suite prefetch cache
+# entries under the mirror, and the suite's offline TestKit fixtures, which declare Maven Central, found
+# "No cached version ... available for offline mode". For one suite run, an offline-only init script in the
+# fixtures' Gradle user home also consults the mirror wherever Maven Central is declared. It runs only in
+# offline builds, so it never fetches and changes nothing online; strict pins still check every file.
+_OFFLINE_MIRROR_VIEW_NAME = "codex-agent-maven-central-mirror-offline.init.gradle"
+_OFFLINE_MIRROR_VIEW = f"""// Written by build-logic-tests.py for one suite run; offline builds only.
+if (!gradle.startParameter.offline) {{
+    return
+}}
+def central = 'https://{_GRADLE_RETRY.CENTRAL_HOST}/maven2'
+def mirror = new URI('https://{_GRADLE_RETRY.MIRROR_HOST}/maven2/')
+def view = {{ handler ->
+    handler.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).whenObjectAdded {{ repository ->
+        if (repository.url.toString().replaceAll('/+$', '') == central) {{
+            handler.maven {{ url = mirror }}
+        }}
+    }}
+}}
+beforeSettings {{ settings ->
+    view(settings.buildscript.repositories)
+    view(settings.pluginManagement.repositories)
+    view(settings.dependencyResolutionManagement.repositories)
+}}
+allprojects {{ project ->
+    view(project.buildscript.repositories)
+    view(project.repositories)
+}}
+"""
+
+
+def _gradle_user_home() -> Path:
+    # The fixtures' own rule (ContractIsolationFixtureTest, SdkVerificationTaskGraphTest).
+    configured = os.environ.get("GRADLE_USER_HOME")
+    return Path(configured) if configured else Path.home() / ".gradle"
+
+
+@contextlib.contextmanager
+def _offline_mirror_view():
+    """Let the suite's offline fixtures read cache entries that a mirrored fetch stored, for one run."""
+    directory = _gradle_user_home() / "init.d"
+    target = directory / _OFFLINE_MIRROR_VIEW_NAME
+    if target.exists() or target.is_symlink():
+        raise ValueError("The offline Maven Central mirror view must not exist outside a suite run")
+    created = not directory.exists()
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        with target.open("x", encoding="utf-8") as handle:
+            handle.write(_OFFLINE_MIRROR_VIEW)
+        yield
+    finally:
+        target.unlink(missing_ok=True)
+        if created and not any(directory.iterdir()):
+            directory.rmdir()
+
+
 def _transient_resolution_failure(text: str) -> bool:
     # One classifier for every CI Gradle retry (gradle_retry.py): refused (429/5xx) or lost (timeout, reset,
     # unknown host) fetches only; test failures and verification refusals never.
@@ -250,7 +307,7 @@ def run(*, repository_root: Path, tooling_policy: Path, policy_revision: str, te
             required_trust_domain="release", keyring=Path(policy["keyring"]),
             keys_directory=Path(policy["keysDirectory"]), policy_revision=policy_revision,
             use="full") as jar:
-        with _build_logic_verification(repository), \
+        with _build_logic_verification(repository), _offline_mirror_view(), \
                 tempfile.TemporaryDirectory(prefix="build-logic-tests-") as temporary:
             init = Path(temporary) / "verified-tooling.init.gradle"
             init.write_text(_INIT, encoding="utf-8")
