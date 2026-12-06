@@ -97,6 +97,22 @@ class ReuseRefusalTest(unittest.TestCase):
         self.assertEqual(reuse.RATE_LIMIT_ATTEMPTS, opener.open.call_count)
         self.assertEqual([mock.call(15.0)] * (reuse.RATE_LIMIT_ATTEMPTS - 1), sleep.call_args_list)
 
+    def test_a_lost_connection_or_server_error_is_repeated_a_bounded_number_of_times(self):
+        # S71 job 145894847852: one DNS failure ended a worker; S70 saw GitHub 502s.
+        for error in (urllib.error.URLError(OSError(8, 'nodename nor servname provided')),
+                      ConnectionResetError(), TimeoutError(), refusal(502), refusal(503)):
+            with self.subTest(error=type(error).__name__):
+                result, sleeps, calls = self.run_with([error, _Response(b'{}')])
+                self.assertEqual((b'{}', [mock.call(5.0)], 2), (result, sleeps, calls))
+        opener = mock.Mock()
+        opener.open.side_effect = [urllib.error.URLError('down')] * reuse.RATE_LIMIT_ATTEMPTS
+        with mock.patch.object(reuse.urllib.request, 'build_opener', return_value=opener), \
+                mock.patch.object(reuse.time, 'sleep') as sleep, self.assertRaises(urllib.error.URLError):
+            reuse.api_request(URL, 't')
+        self.assertEqual(reuse.RATE_LIMIT_ATTEMPTS, opener.open.call_count)
+        self.assertEqual([mock.call(5.0), mock.call(15.0), mock.call(30.0)], sleep.call_args_list)
+        self.assertIn('github-network-retry attempt=1 error=URLError', self.stderr.getvalue())
+
     def test_a_redirected_transport_refusal_never_prints_its_body_or_location(self):
         blob = 'https://productionresultssa1.blob.core.windows.net/x/y?sig=SECRETSIG&se=1'
         error = urllib.error.HTTPError(blob, 403, 'refused', email.message.Message(),
