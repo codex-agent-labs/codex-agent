@@ -32,6 +32,10 @@ _DOWNLOAD_BLOCK_BYTES = 32 * 1024 * 1024
 _PARALLEL_DOWNLOAD_MIN_BYTES = 256 * 1024 * 1024
 
 
+# S71 job 145894847852: a macOS runner's DNS failed for longer than the old 1+2 s of range retries.
+# Same transient budget as product_reuse.api_json; rate-limit waits are bounded separately.
+_RANGE_NETWORK_DELAYS = (1, 2, 4, 8, 16, 30, 30)
+
 class _Archive(io.RawIOBase):
     def __init__(self, artifact, token, *, max_bytes=16 * 1024**3):
         if type(max_bytes) is not int or not 0 < max_bytes <= 32 * 1024**3:
@@ -103,7 +107,7 @@ class _Archive(io.RawIOBase):
         waited_for_reset = False
         secondary_waits = 0
         attempt = 0
-        while attempt < 3:
+        while attempt <= len(_RANGE_NETWORK_DELAYS):
             try:
                 try:
                     response = open_range(self.download_url)
@@ -159,10 +163,10 @@ class _Archive(io.RawIOBase):
                     or isinstance(error, urllib.error.URLError)
                     and isinstance(error.reason, (TimeoutError, ConnectionError, socket.gaierror)))
                 if isinstance(error, urllib.error.HTTPError):
-                    if delay is not None and attempt < 2:
+                    if delay is not None and attempt < len(_RANGE_NETWORK_DELAYS):
                         report_api_error(error)
                     error.close()
-                if not transient and delay is None or attempt == 2:
+                if not transient and delay is None or attempt == len(_RANGE_NETWORK_DELAYS):
                     if isinstance(error, http.client.IncompleteRead):
                         raise ValueError(f'Reference archive range was truncated: received {len(error.partial)}, '
                                          f'expected {size}; range {begin}-{end}, attempts {attempt + 1}') from error
@@ -171,7 +175,7 @@ class _Archive(io.RawIOBase):
                     waited_for_reset = True
                     count('primaryRateLimitRetries')
                     count('primaryRateLimitWaitSeconds', delay)
-                time.sleep(2 ** attempt if delay is None else delay)
+                time.sleep(_RANGE_NETWORK_DELAYS[attempt] if delay is None else delay)
                 attempt += 1
 
 

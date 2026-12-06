@@ -417,10 +417,13 @@ class ReferenceDownloadTest(unittest.TestCase):
             stream = transport._Archive(artifact, 'unused-fixture-token')
             with self.assertRaises(urllib.error.HTTPError):
                 stream.read(4)
-            self.assertEqual(3, factory.return_value.open.call_count)
+            # S71: a runner's DNS outage outlasted 1+2 s; the budget matches product_reuse.api_json.
+            delays = transport._RANGE_NETWORK_DELAYS
+            self.assertEqual((1, 2, 4, 8, 16, 30, 30), delays)
+            self.assertEqual(len(delays) + 1, factory.return_value.open.call_count)
             self.assertEqual(0, stream.tell())
-            self.assertEqual([mock.call(1), mock.call(2)], sleep.call_args_list)
-            for content, content_range, attempts in ((b'ab', 'bytes 0-3/4', 3),
+            self.assertEqual([mock.call(delay) for delay in delays], sleep.call_args_list)
+            for content, content_range, attempts in ((b'ab', 'bytes 0-3/4', len(delays) + 1),
                     (b'abcde', 'bytes 0-3/4', 1), (b'abcd', 'bytes 0-2/4', 1)):
                 def response_for_range(*args, **kwargs):
                     response = io.BytesIO(content)
