@@ -69,7 +69,7 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
     def test_workflow_build_logic_runs_only_the_guarded_standalone_build_logic_tests(self):
         normalized = " ".join(self.job.split())
         self.assertEqual(1, self.job.count("./gradlew"))
-        self.assertIn("run: python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g", self.job)
+        self.assertIn("  python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g", self.job)
         helper = ".github/actions/run-ci-lane/build-logic-tests.py"
         command = (f'python3 -B {helper} --repository-root "$GITHUB_WORKSPACE" '
                    '--tooling-policy "$TEST_TOOLING_POLICY" --policy-revision "$TEST_POLICY_REVISION"')
@@ -127,8 +127,18 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
         step = step.split("\n      - name: ", 1)[0]
         # --no-daemon (D16): the root build daemon must not stay resident beside the build-logic tests.
         # S67: the shared retry repeats refused fetches (Maven Central 429) with bounded backoff, unchanged.
-        command = "python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g --no-daemon --no-configuration-cache --stacktrace"
-        self.assertIn(f"        run: {command}\n", step + "\n")
+        # S71: strictly verified against step-scoped root pins, so the retry reads the Central mirror first.
+        command = ("python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g"
+                   " --no-daemon --no-configuration-cache --dependency-verification=strict --stacktrace")
+        self.assertIn(f"          {command}\n", step + "\n")
+        pins = ".github/actions/run-ci-lane/root-configuration-verification-metadata.xml"
+        self.assertIn(f"          cp {pins} gradle/verification-metadata.xml\n", step)
+        self.assertIn("          test ! -e gradle/verification-metadata.xml\n", step)
+        self.assertIn("          trap 'rm -f gradle/verification-metadata.xml' EXIT\n", step)
+        self.assertLess(step.index("trap 'rm -f"), step.index(command))
+        metadata = (ROOT / pins).read_text(encoding="utf-8")
+        self.assertIn("<verify-metadata>true</verify-metadata>", metadata)
+        self.assertNotIn("<trusted-artifacts>", metadata)
         self.assertNotIn("for attempt", step)
         self.assertNotIn("continue-on-error", step)
 
