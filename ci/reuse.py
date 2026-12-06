@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import http.client
 import json
 import os
 import re
@@ -54,28 +53,15 @@ def api_request(url: str, token: str) -> bytes:
                 return response.read()
         except urllib.error.HTTPError as error:
             delay = describe_refusal(error, url)
-            if delay is None and error.code in _TRANSIENT_STATUS:
-                delay = _NETWORK_RETRY_WAITS[attempt]
             if delay is None or attempt + 1 == RATE_LIMIT_ATTEMPTS:
                 raise
             error.close()
             time.sleep(delay)
-        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
-            # S71 job 145894847852: one DNS failure ("nodename nor servname provided") after a
-            # 25-minute rate-limit wait ended a validation worker. Every request here is an
-            # idempotent GET, so a lost connection is repeated a bounded number of times.
-            if attempt + 1 == RATE_LIMIT_ATTEMPTS:
-                raise
-            print(f"github-network-retry attempt={attempt + 1} error={type(error).__name__}: "
-                  f"{getattr(error, 'reason', error)}", file=sys.stderr, flush=True)
-            time.sleep(_NETWORK_RETRY_WAITS[attempt])
     raise AssertionError("unreachable")
 
 
 RATE_LIMIT_ATTEMPTS = 4
 _RATE_LIMIT_WAIT_CAP = 900
-_TRANSIENT_STATUS = frozenset({500, 502, 503, 504})
-_NETWORK_RETRY_WAITS = (5.0, 15.0, 30.0, 30.0)
 _IMMUTABLE_NOT_FOUND_WAIT = 15.0
 _IMMUTABLE_READ = re.compile(r"/repos/[^/]+/[^/]+/(?:compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}"
                              r"|commits/[0-9a-f]{40}|git/(?:commits|trees|blobs|tags)/[0-9a-f]{40})")
