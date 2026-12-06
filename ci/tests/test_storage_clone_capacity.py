@@ -320,7 +320,7 @@ class HeadroomTest(unittest.TestCase):
                 with mock.patch.object(transport, "native_clone_capable", return_value=clones):
                     transport.apple_capture_preflight(roots[0], roots[1], self.PACKAGE, phase="binary",
                                                       compact=True)
-        self.assertEqual([("apple-binary-compact-capture", self.PACKAGE + transport._HEADROOM_RESERVE)] * 2,
+        self.assertEqual([("apple-binary-compact-capture", 2 * self.PACKAGE + transport._HEADROOM_RESERVE)] * 2,
                          seen)
         with self.assertRaisesRegex(ValueError, "boolean"):
             transport.apple_capture_preflight(roots[0], roots[1], self.PACKAGE, phase="binary", compact=1)

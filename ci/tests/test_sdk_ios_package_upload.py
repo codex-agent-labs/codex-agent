@@ -597,6 +597,30 @@ class SdkIosBinaryUploadTest(SdkIosPackageUploadTest):
         self.assertEqual([(len(self.raw), {"phase": "binary", "compact": False})],
                          [(call.args[2], call.kwargs) for call in preflight.call_args_list])
 
+    def test_windows_compact_binary_recovery_streams_only_the_shard(self):
+        # S71 (47586790629): Windows runners (28-31 GB free) stored the 16.5 GB binary upload and
+        # its full verification snapshot and ran out of disk. There the compact binary capture uses
+        # the streamed shard projection; other hosts keep the stored path under a 2x preflight.
+        class Streamed(Exception):
+            pass
+
+        with patch.object(capture, "_project_sdk_ios_package_upload", side_effect=Streamed) as streamed:
+            with patch.object(capture, "_windows_runner", return_value=True):
+                with self.assertRaises(Streamed):
+                    self.call(compact_recovery=True)
+            self.assertEqual(1, streamed.call_count)
+            self.call(compact_recovery=True)
+            self.assertEqual(1, streamed.call_count)
+
+    def test_streamed_projection_file_is_sparse_on_windows_only(self):
+        with patch.object(capture.subprocess, "run") as run:
+            capture._mark_sparse(Path("projected-transport.zip"))
+            run.assert_not_called()
+            with patch.object(capture.os, "name", "nt"):
+                capture._mark_sparse(Path("projected-transport.zip"))
+        self.assertEqual(["fsutil", "sparse", "setflag", "projected-transport.zip"], run.call_args.args[0])
+        self.assertTrue(run.call_args.kwargs["check"])
+
     def test_compact_recovery_rejects_corrupt_unselected_member_crc(self):
         # Official whole digest matches the deliberately corrupted fixture, but
         # every member CRC must still pass, including unextracted native input.
