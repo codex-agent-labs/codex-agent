@@ -498,5 +498,114 @@ assert "ci" not in sys.modules
             checkout.assert_not_called()
 
 
+CENTRAL_429 = ("FAILURE: Build failed with an exception.\n> Could not resolve all files for configuration ':x'.\n"
+               "   > Could not GET 'https://repo.maven.apache.org/maven2/a/b/1/b-1.pom'. Received status code 429"
+               " from server: Too Many Requests\n")
+MIRROR_503 = CENTRAL_429.replace("repo.maven.apache.org", "maven-central.storage-download.googleapis.com").replace(
+    "429", "503")
+VERIFICATION = ("FAILURE: Build failed with an exception.\n> Could not resolve all files.\n"
+                "   > Dependency verification failed for configuration ':x'\n")
+
+
+class StrictOnlineSeedTest(unittest.TestCase):
+    """The shared mirror-first runner every online dependency seed uses (9.5.8, S73)."""
+
+    def run_seed(self, outputs, command=None, clock=None):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        destination = Path(temporary.name).resolve() / 'seed'
+        destination.mkdir()
+        calls, scripts = [], []
+        command = command or ['./gradlew', '-p', 'fixture', 'resolve', '--dependency-verification=strict']
+
+        def fake_run(argv, *, stdout, **kwargs):
+            calls.append(argv)
+            if '-I' in argv:
+                scripts.append(Path(argv[argv.index('-I') + 1]).read_text())
+            stdout.write(outputs[len(calls) - 1].encode())
+            return subprocess.CompletedProcess(argv, 0 if outputs[len(calls) - 1] == 'ok' else 1)
+
+        stderr = __import__('io').StringIO()
+        with patch.object(bootstrap.subprocess, 'run', side_effect=fake_run), \
+                patch.object(bootstrap.time, 'sleep') as sleep, patch('sys.stderr', stderr), \
+                patch.object(bootstrap.time, 'monotonic', side_effect=clock or (lambda: 0.0)):
+            try:
+                bootstrap.run_strict_online_seed(command, cwd=destination.parent, environment={},
+                                                 destination=destination, failure='Seed failed')
+                error = None
+            except ValueError as raised:
+                error = raised
+        return calls, scripts, [call.args[0] for call in sleep.call_args_list], error, stderr.getvalue(), destination
+
+    def test_first_attempt_reads_the_mirror_under_strict_verification(self):
+        calls, scripts, delays, error, _, _ = self.run_seed(['ok'])
+        self.assertIsNone(error)
+        self.assertEqual([], delays)
+        argv = calls[0]
+        self.assertEqual(argv.index('-I') + 2, argv.index('-p'))
+        self.assertIn("https://maven-central.storage-download.googleapis.com/maven2/", scripts[0])
+        self.assertIn("'https://repo.maven.apache.org/maven2'", scripts[0])
+
+    def test_refusals_fail_over_between_hosts_on_the_long_schedule(self):
+        calls, _, delays, error, stderr, destination = self.run_seed([MIRROR_503, CENTRAL_429, 'ok'])
+        self.assertIsNone(error)
+        self.assertEqual([60, 120], delays)
+        self.assertEqual(['-I' in argv for argv in calls], [True, False, True])
+        self.assertIn('the Maven Central mirror refused this runner', stderr)
+        self.assertIn('Maven Central refused this runner; the next attempt reads its mirror', stderr)
+        self.assertEqual(['gradle-attempt-1.log', 'gradle-attempt-2.log', 'gradle.log'],
+                         sorted(path.name for path in destination.glob('gradle*.log')))
+
+    def test_refusals_stop_at_the_deadline_and_print_the_failed_log(self):
+        ticks = iter(range(0, 10_000, 700))
+        calls, _, delays, error, stderr, _ = self.run_seed([CENTRAL_429] * 8, clock=lambda: float(next(ticks)))
+        self.assertRegex(str(error), r'^Seed failed after \d+ attempts; see .*gradle\.log$')
+        self.assertLess(len(calls), 8)
+        self.assertTrue(all(delay >= 60 for delay in delays))
+        self.assertIn('dependency-seed: last ', stderr)
+        self.assertIn("  | FAILURE: Build failed", stderr)
+        self.assertNotIn("\n::", stderr)
+
+    def test_verification_and_other_failures_keep_two_short_repeats_and_never_switch_host(self):
+        calls, _, delays, error, stderr, _ = self.run_seed([VERIFICATION] * 3)
+        self.assertRegex(str(error), r'^Seed failed after 3 attempts; see ')
+        self.assertEqual([10, 30], delays)
+        self.assertTrue(all('-I' in argv for argv in calls))
+        self.assertNotIn('refused this runner', stderr)
+
+    def test_windows_java_launcher_keeps_jvm_arguments_first(self):
+        command = ['C:/jdk/bin/java.exe', '-Xmx64m', '-jar', 'C:/r/gradle/wrapper/gradle-wrapper.jar',
+                   '-p', 'fixture', 'resolve', '--dependency-verification=strict']
+        calls, _, _, error, _, _ = self.run_seed(['ok'], command=command)
+        self.assertIsNone(error)
+        self.assertEqual(command[:4], calls[0][:4])
+        self.assertEqual('-I', calls[0][4])
+        self.assertEqual(command[4:], calls[0][6:])
+
+    def test_unverified_commands_are_refused_before_any_launch(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(bootstrap.subprocess, 'run') as run:
+            with self.assertRaisesRegex(ValueError, 'strictly verified'):
+                bootstrap.run_strict_online_seed(['./gradlew', '-p', 'x', 'resolve'], cwd=Path(temporary),
+                                                 environment={}, destination=Path(temporary), failure='Seed failed')
+            run.assert_not_called()
+
+    def test_refusal_detection_matches_the_lane_retry_policy(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / '.github/actions/run-ci-lane'))
+        self.addCleanup(sys.path.remove, sys.path[0])
+        import gradle_retry
+        samples = (CENTRAL_429, MIRROR_503, VERIFICATION, 'FAILURE: Build failed\n> Task :x FAILED\n',
+                   CENTRAL_429.replace('Received status code 429 from server: Too Many Requests', '> Read timed out'),
+                   'BUILD SUCCESSFUL\n')
+        for text in samples:
+            self.assertEqual(gradle_retry.transient_resolution_failure(text), bootstrap._seed_refused_fetch(text), text)
+            self.assertEqual(gradle_retry.maven_central_refused(text),
+                             bootstrap._SEED_CENTRAL_REFUSED.search(text) is not None, text)
+            self.assertEqual(gradle_retry.mirror_refused(text),
+                             bootstrap._SEED_MIRROR_REFUSED.search(text) is not None, text)
+        self.assertEqual(gradle_retry.DELAYS_SECONDS, bootstrap._SEED_REFUSAL_DELAYS)
+        self.assertEqual(gradle_retry.RETRY_DEADLINE_SECONDS, bootstrap._SEED_REFUSAL_DEADLINE_SECONDS)
+
+
 if __name__ == '__main__':
     unittest.main()
