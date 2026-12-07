@@ -1935,6 +1935,8 @@ def _workflow_main(argv, *, _continuation=None):
                 "preparation_sdk_matrix": canonical_json_bytes(prepared["matrix"]).decode().strip()})
         return result
     except (OSError, ValueError) as error:
+        from products.gradle_bootstrap import report_referenced_logs
+        report_referenced_logs(str(error))
         parser.error(str(error))
 
 
@@ -1960,6 +1962,8 @@ def _capture_transport_main(argv):
         with completed_frozen_options(arguments) as semantic:
             capture_transport(**arguments, **semantic, environ=os.environ, token=os.environ.get("GITHUB_TOKEN", ""))
     except (OSError, ValueError) as error:
+        from products.gradle_bootstrap import report_referenced_logs
+        report_referenced_logs(str(error))
         parser.error(str(error))
     return 0
 
@@ -1997,6 +2001,8 @@ def _ios_binary_main(argv):
             execute_ios_binary(plan, discovery, state, destination, **arguments, **admissions, **semantic,
                 native_uploads=uploads, environ=os.environ, token=os.environ.get("GITHUB_TOKEN", ""))
     except (OSError, ValueError) as error:
+        from products.gradle_bootstrap import report_referenced_logs
+        report_referenced_logs(str(error))
         parser.error(str(error))
     return 0
 
@@ -2022,6 +2028,8 @@ def _parity_main(argv, *, full=False):
             execute = execute_parity if full else execute_java_parity
             execute(plan, discovery, state, destination, **arguments, **admissions, **semantic, environ=os.environ)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        from products.gradle_bootstrap import report_referenced_logs
+        report_referenced_logs(str(error))
         parser.error(str(error))
     return 0
 
@@ -2169,6 +2177,8 @@ def main(argv=None):
             action(plan, discovery, state, destination, **arguments, **admissions, **semantic,
                 environ=os.environ, token=os.environ.get("GITHUB_TOKEN", ""))
     except (OSError, ValueError) as error:
+        from products.gradle_bootstrap import report_referenced_logs
+        report_referenced_logs(str(error))
         parser.error(str(error))
     return 0
 
