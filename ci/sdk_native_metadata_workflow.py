@@ -624,6 +624,8 @@ def main(argv=None) -> int:
         with metadata_admission_options(args) as admissions, completed_frozen_options(arguments) as semantic:
             execute(**arguments, environ=os.environ, token=os.environ.get("GITHUB_TOKEN", ""), **admissions, **semantic)
     except (OSError, ValueError) as error:
+        from products.gradle_bootstrap import report_referenced_logs
+        report_referenced_logs(str(error))
         parser.error(str(error))
     return 0
 

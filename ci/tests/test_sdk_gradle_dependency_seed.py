@@ -537,22 +537,20 @@ class StrictOnlineSeedTest(unittest.TestCase):
                 error = raised
         return calls, scripts, [call.args[0] for call in sleep.call_args_list], error, stderr.getvalue(), destination
 
-    def test_first_attempt_reads_the_mirror_under_strict_verification(self):
+    def test_seed_reads_the_offline_products_repositories_never_a_mirror(self):
         calls, scripts, delays, error, _, _ = self.run_seed(['ok'])
         self.assertIsNone(error)
         self.assertEqual([], delays)
-        argv = calls[0]
-        self.assertEqual(argv.index('-I') + 2, argv.index('-p'))
-        self.assertIn("https://maven-central.storage-download.googleapis.com/maven2/", scripts[0])
-        self.assertIn("'https://repo.maven.apache.org/maven2'", scripts[0])
+        self.assertEqual(['./gradlew', '-p', 'fixture', 'resolve', '--dependency-verification=strict'], calls[0])
+        self.assertEqual([], scripts)
+        self.assertNotIn('storage-download.googleapis.com', Path(bootstrap.__file__).read_text().split(
+            'def run_strict_online_seed')[1].split('def _run_online_seed')[0])
 
-    def test_refusals_fail_over_between_hosts_on_the_long_schedule(self):
-        calls, _, delays, error, stderr, destination = self.run_seed([MIRROR_503, CENTRAL_429, 'ok'])
+    def test_refusals_repeat_on_the_long_schedule_with_the_same_command(self):
+        calls, _, delays, error, _, destination = self.run_seed([CENTRAL_429, MIRROR_503, 'ok'])
         self.assertIsNone(error)
         self.assertEqual([60, 120], delays)
-        self.assertEqual(['-I' in argv for argv in calls], [True, False, True])
-        self.assertIn('the Maven Central mirror refused this runner', stderr)
-        self.assertIn('Maven Central refused this runner; the next attempt reads its mirror', stderr)
+        self.assertTrue(all(argv == calls[0] for argv in calls))
         self.assertEqual(['gradle-attempt-1.log', 'gradle-attempt-2.log', 'gradle.log'],
                          sorted(path.name for path in destination.glob('gradle*.log')))
 
@@ -566,21 +564,11 @@ class StrictOnlineSeedTest(unittest.TestCase):
         self.assertIn("  | FAILURE: Build failed", stderr)
         self.assertNotIn("\n::", stderr)
 
-    def test_verification_and_other_failures_keep_two_short_repeats_and_never_switch_host(self):
-        calls, _, delays, error, stderr, _ = self.run_seed([VERIFICATION] * 3)
+    def test_verification_and_other_failures_keep_two_short_repeats(self):
+        calls, _, delays, error, _, _ = self.run_seed([VERIFICATION] * 3)
         self.assertRegex(str(error), r'^Seed failed after 3 attempts; see ')
         self.assertEqual([10, 30], delays)
-        self.assertTrue(all('-I' in argv for argv in calls))
-        self.assertNotIn('refused this runner', stderr)
-
-    def test_windows_java_launcher_keeps_jvm_arguments_first(self):
-        command = ['C:/jdk/bin/java.exe', '-Xmx64m', '-jar', 'C:/r/gradle/wrapper/gradle-wrapper.jar',
-                   '-p', 'fixture', 'resolve', '--dependency-verification=strict']
-        calls, _, _, error, _, _ = self.run_seed(['ok'], command=command)
-        self.assertIsNone(error)
-        self.assertEqual(command[:4], calls[0][:4])
-        self.assertEqual('-I', calls[0][4])
-        self.assertEqual(command[4:], calls[0][6:])
+        self.assertEqual(3, len(calls))
 
     def test_unverified_commands_are_refused_before_any_launch(self):
         with tempfile.TemporaryDirectory() as temporary, \
@@ -599,12 +587,40 @@ class StrictOnlineSeedTest(unittest.TestCase):
                    'BUILD SUCCESSFUL\n')
         for text in samples:
             self.assertEqual(gradle_retry.transient_resolution_failure(text), bootstrap._seed_refused_fetch(text), text)
-            self.assertEqual(gradle_retry.maven_central_refused(text),
-                             bootstrap._SEED_CENTRAL_REFUSED.search(text) is not None, text)
-            self.assertEqual(gradle_retry.mirror_refused(text),
-                             bootstrap._SEED_MIRROR_REFUSED.search(text) is not None, text)
         self.assertEqual(gradle_retry.DELAYS_SECONDS, bootstrap._SEED_REFUSAL_DELAYS)
         self.assertEqual(gradle_retry.RETRY_DEADLINE_SECONDS, bootstrap._SEED_REFUSAL_DEADLINE_SECONDS)
+
+
+class ReferencedLogReportTest(unittest.TestCase):
+    """S74: a worker that fails "...; see <gradle.log>" prints that log's tail before exiting."""
+
+    def test_named_existing_logs_are_printed_indented_once(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            log = root / 'worker' / 'gradle.log'
+            log.parent.mkdir()
+            log.write_text('::error::not a command\n> No cached version of x available for offline mode.\n')
+            (root / 'link.log').symlink_to(log)
+            stderr = __import__('io').StringIO()
+            with patch('sys.stderr', stderr):
+                bootstrap.report_referenced_logs(
+                    f'iOS SDK binary phase failed with exit code 1; see {log}; again {log}; '
+                    f'link {root / "link.log"}; missing {root / "missing.log"}; relative worker/gradle.log')
+            out = stderr.getvalue()
+            self.assertEqual(1, out.count('worker-failure: last 2 lines of'))
+            self.assertIn('  | ::error::not a command', out)
+            self.assertNotIn('\n::', out)
+            self.assertIn('offline mode', out)
+            self.assertNotIn('link.log', out)
+            self.assertNotIn('missing.log', out)
+
+    def test_every_worker_entrypoint_reports_before_exiting(self):
+        root = Path(__file__).resolve().parents[1]
+        for path in sorted(root.glob('*_workflow.py')):
+            text = path.read_text()
+            exits = text.count('parser.error(str(error))')
+            if exits:
+                self.assertEqual(exits, text.count('report_referenced_logs(str(error))\n'), path.name)
 
 
 if __name__ == '__main__':
