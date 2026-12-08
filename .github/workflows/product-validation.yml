@@ -3016,6 +3016,24 @@ jobs:
           ref: ${{ needs.plan.outputs.validation_commit }}
           fetch-depth: 0
           persist-credentials: false
+      # S80 (2026-12-08): a resumed state of 8 GB plus re-admitted prior Runtime originals exhausted this
+      # runner's disk. Only the selected Xcode is used (KGP C interops), so the other hosted Xcode bundles,
+      # .NET and GHCup are reclaimed first. Capacity is printed before and after, never inferred.
+      - name: Reclaim unused hosted toolchains for Runtime aggregate capacity
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -k "$GITHUB_WORKSPACE"
+          selected="$(cd "$(xcode-select -p)/../.." && pwd -P)"
+          case "$selected" in /Applications/Xcode*.app) ;; *) echo "unexpected selected Xcode: $selected" >&2; exit 1 ;; esac
+          for app in /Applications/Xcode*.app; do
+            if [ -L "$app" ] || [ "$(cd "$app" && pwd -P)" = "$selected" ]; then continue; fi
+            sudo -n rm -rf -- "$app"
+          done
+          sudo -n rm -rf -- /usr/local/share/dotnet "$HOME/.dotnet" "$HOME/.ghcup"
+          test "$(cd "$(xcode-select -p)/../.." && pwd -P)" = "$selected"
+          echo "kept $selected"
+          df -k "$GITHUB_WORKSPACE"
       - uses: codex-agent-labs/codex-agent/.github/actions/restore-reuse-qualification@reuse-authority
         with:
           authority-read-token: ${{ secrets.REUSE_AUTHORITY_READ_TOKEN }}
@@ -3116,6 +3134,12 @@ jobs:
             --sdk-original-workflow-sha "${{ needs.plan.outputs.publisher_sha }}" \
             --expected-build-key "$BUILD_KEY" --variant-trust-root build/runtime-variant-trust \
             --destination build/runtime-aggregate-worker
+      - name: Report Runtime aggregate capacity after failure
+        if: failure()
+        shell: bash
+        run: |
+          df -k "$GITHUB_WORKSPACE" "$RUNNER_TEMP" || true
+          du -sk build/* "$RUNNER_TEMP"/* 2>/dev/null | sort -rn | head -20 || true
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
