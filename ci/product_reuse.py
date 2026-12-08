@@ -10457,7 +10457,7 @@ def captured_sdk_ios_package_for_admission(plan_path, destination, *, package_re
     authenticated bytes survive until context exit. No persisted verdict is issued.
     """
     with _captured_sdk_ios_upload(plan_path, destination, phase="package",
-            receipt_path=package_receipt_path, **arguments) as (prepared, _, expected):
+            receipt_path=package_receipt_path, held=True, **arguments) as (prepared, _, expected):
         archive = prepared / "transport.zip"
         with verification_session() as session:
             cached = session.get("iosPackageUploads", {})
@@ -10483,7 +10483,7 @@ def _windows_runner():
 def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
         artifact_id, artifact_sha256, trusted_workflow_sha, repository_root, environ, token,
         elected_target=None, elected_build_key=None, compact_recovery=False, qualify_original=False,
-        expected_plan_revision=None, transport_archive=None):
+        expected_plan_revision=None, transport_archive=None, held=False):
     from products.sdk_package import _require_capability_output_separate
     from products.signing_isolation import require_no_signing_secret
     bootstrap = receipt_path is None
@@ -10494,6 +10494,8 @@ def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
         raise ValueError("Compact Apple capture requires an exact original binary or package receipt")
     if type(qualify_original) is not bool or qualify_original and (not compact_recovery or phase != "binary"):
         raise ValueError("SDK qualification requires full cold authentication of an original binary")
+    if type(held) is not bool or held and (phase != "package" or compact_recovery or transport_archive is not None):
+        raise ValueError("Held Apple capture requires a full, unpublished original package capture")
     environment = os.environ if environ is None else environ
     if bootstrap:
         require_no_signing_secret(environment)
@@ -10622,7 +10624,8 @@ def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
                     from runtime_reference_transport import apple_capture_preflight
                     apple_capture_preflight(prepared.parent,
                         destination.parent if destination.parent.is_dir() else prepared.parent,
-                        artifact["size_in_bytes"], phase=phase, compact=compact_recovery)
+                        artifact["size_in_bytes"], phase=phase, compact=compact_recovery,
+                        **({"held": True} if held else {}))
                 _reuse_contract_ci_upload(artifact, producer, observed[0]["run"], token,
                     destination=archive, limit=_ios_upload_zip_limits(phase)["max_archive_bytes"], artifact_sha256=artifact_sha256,
                     size=artifact["size_in_bytes"])
@@ -10648,6 +10651,11 @@ def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
                         sum(row["bytes"] for row in retained), phase=f"{phase}-projection")
                 _extract_runtime_original_projection(archive, retained, original)
             else:
+                if held and environment.get("GITHUB_ACTIONS") == "true":
+                    # The verification snapshot is gone and nothing is published:
+                    # budget only the exact authenticated extraction beside the archive.
+                    from runtime_reference_transport import apple_extraction_preflight
+                    apple_extraction_preflight(prepared.parent, sum(row["bytes"] for row in zipped), phase=phase)
                 safe_extract(archive, original)
         verified = verify_phase_shard(original / "shard", instance)
         if bootstrap:

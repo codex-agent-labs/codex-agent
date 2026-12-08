@@ -448,16 +448,28 @@ def sdk_ios_worker_preflight(target, roots, *, package_archive_bytes=MEASURED_IO
                                    + ("" if clones else "-byte-copy"))
 
 
-def apple_capture_preflight(prepared_parent, destination_parent, archive_bytes, *, phase, compact=False):
+def apple_capture_preflight(prepared_parent, destination_parent, archive_bytes, *, phase, compact=False,
+                            held=False):
     """Before downloading an Apple original upload: room for archive + extraction (+ copies).
 
     ``compact`` captures keep only the authenticated archive before projection:
     no full extraction and no published copy of the archive. Their projected
     members are budgeted separately, after authentication, from exact sizes.
+
+    ``held`` captures (cold package admission) are consumed in place and never
+    published: before download they need the archive plus its verification
+    snapshot; their extraction is budgeted exactly by apple_extraction_preflight()
+    once the snapshot is gone (S81: the 4S byte-copy budget refused a 56 GB runner).
     """
     require_integer(archive_bytes, "Apple original archive bytes", 0)
-    if type(compact) is not bool:
-        raise ValueError("Compact Apple capture flag must be boolean")
+    if type(compact) is not bool or type(held) is not bool:
+        raise ValueError("Compact and held Apple capture flags must be boolean")
+    if compact and held:
+        raise ValueError("Held Apple capture is a full, unpublished capture")
+    if held:
+        # verified_zip_contents snapshots the whole archive before parsing it (S71: 2x archive peak).
+        return require_volume_headroom(Path(prepared_parent), 2 * archive_bytes + _HEADROOM_RESERVE,
+                                       stage=f"apple-{phase}-held-capture")
     if compact:
         # verified_zip_contents snapshots the whole archive before parsing it (S71: 2x archive peak).
         return require_volume_headroom(Path(prepared_parent), 2 * archive_bytes + _HEADROOM_RESERVE,
@@ -467,6 +479,13 @@ def apple_capture_preflight(prepared_parent, destination_parent, archive_bytes, 
     required = (2 if clones else 4) * archive_bytes + _HEADROOM_RESERVE
     return require_volume_headroom(paths[0], required, stage=f"apple-{phase}-capture"
                                    + ("" if clones else "-byte-copy"))
+
+
+def apple_extraction_preflight(prepared_parent, extracted_bytes, *, phase):
+    """After authenticating a held capture's archive: room for its exact extracted members."""
+    require_integer(extracted_bytes, "Apple original extracted bytes", 0)
+    return require_volume_headroom(Path(prepared_parent), extracted_bytes + _HEADROOM_RESERVE,
+                                   stage=f"apple-{phase}-held-extraction")
 
 
 # Logical (expanded) size of a reference inventory: inherited files are read from the authenticated
