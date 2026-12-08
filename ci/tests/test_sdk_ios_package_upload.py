@@ -273,7 +273,7 @@ class SdkIosPackageUploadTest(unittest.TestCase):
                 self.call()
 
     @contextmanager
-    def held_package(self):
+    def held_package(self, environ=None):
         with patch.object(capture, "_validate_plan", return_value=self.plan), \
                 patch("reuse.api_request", side_effect=self.api), \
                 patch.object(capture, "download_artifact_to_file",
@@ -281,8 +281,51 @@ class SdkIosPackageUploadTest(unittest.TestCase):
                 capture.captured_sdk_ios_package_for_admission(self.plan_path, self.output,
                     package_receipt_path=self.receipt_path, artifact_id=701,
                     artifact_sha256=self.artifact["digest"], trusted_workflow_sha=self.pin,
-                    repository_root=self.root, environ={}, token="synthetic-token") as held:
+                    repository_root=self.root, environ={} if environ is None else environ,
+                    token="synthetic-token") as held:
             yield held
+
+    def test_held_admission_budgets_archive_snapshot_then_exact_extraction(self):
+        if self.phase != "package":
+            self.skipTest("held admission is package-only")
+        import runtime_reference_transport as transport
+        events = []
+
+        def headroom(root, required, *, stage):
+            # Before download nothing is on disk; before extraction only the authenticated archive is.
+            capture_root = Path(root) / "capture"
+            events.append((stage, required, (capture_root / "transport.zip").is_file(),
+                           (capture_root / "original").exists()))
+            return required
+        with patch.object(transport, "require_volume_headroom", side_effect=headroom):
+            with self.held_package({"GITHUB_ACTIONS": "true"}) as held:
+                extracted = sum(len(raw) for raw in self.files.values())
+                self.assertEqual(extracted, sum(row["bytes"] for row in regular_file_inventory(held / "original", allow_empty=True)))
+        # S81: never the 4S byte-copy publication budget; exact members after authentication.
+        self.assertEqual([("apple-package-held-capture", 2 * len(self.raw) + transport._HEADROOM_RESERVE,
+                           False, False),
+                          ("apple-package-held-extraction", extracted + transport._HEADROOM_RESERVE,
+                           True, False)], events)
+
+    def test_published_capture_keeps_the_copy_budget_and_held_flag_is_package_only(self):
+        if self.phase != "package":
+            self.skipTest("held admission is package-only")
+        import runtime_reference_transport as transport
+        stages = []
+        with patch.object(transport, "require_volume_headroom",
+                          side_effect=lambda root, required, *, stage: stages.append(stage)), \
+                patch.object(transport, "native_clone_capable", return_value=False):
+            self.call(environ={"GITHUB_RUN_ID": "unrelated-current-run", "GITHUB_ACTIONS": "true"})
+        self.assertEqual(["apple-package-capture-byte-copy"], stages)
+        for changes in ({"phase": "binary", "receipt_path": self.receipt_path},
+                        {"phase": "package", "receipt_path": self.receipt_path, "compact_recovery": True},
+                        {"phase": "package", "receipt_path": self.receipt_path, "held": 1}):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "Held Apple capture"):
+                with capture._captured_sdk_ios_upload(self.plan_path, self.work / "unused-held",
+                        artifact_id=701, artifact_sha256=self.artifact["digest"], trusted_workflow_sha=self.pin,
+                        repository_root=self.root, environ={}, token="synthetic-token",
+                        **{"held": True, **changes}):
+                    pass
 
     def test_held_admission_uses_exact_capture_without_publication_or_retained_archive(self):
         if self.phase != "package":

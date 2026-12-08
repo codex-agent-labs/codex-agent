@@ -325,6 +325,30 @@ class HeadroomTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "boolean"):
             transport.apple_capture_preflight(roots[0], roots[1], self.PACKAGE, phase="binary", compact=1)
 
+    def test_held_capture_budgets_archive_snapshot_and_exact_extraction_regardless_of_clones(self):
+        roots = [tempfile.gettempdir(), tempfile.gettempdir()]
+        seen = []
+
+        def record(root, required, *, stage):
+            seen.append((stage, required))
+            return 1
+        with mock.patch.object(transport, "require_volume_headroom", side_effect=record):
+            for clones in (True, False):
+                with mock.patch.object(transport, "native_clone_capable", return_value=clones):
+                    transport.apple_capture_preflight(roots[0], roots[1], self.PACKAGE, phase="package", held=True)
+            transport.apple_extraction_preflight(roots[0], 123, phase="package")
+        self.assertEqual([("apple-package-held-capture", 2 * self.PACKAGE + transport._HEADROOM_RESERVE)] * 2
+                         + [("apple-package-held-extraction", 123 + transport._HEADROOM_RESERVE)], seen)
+        # S81 shape: a 56.3 GB Linux collector fits the held 2S budget for the measured 19.94 GB P.
+        s81 = 19_941_060_050
+        self.assertGreater(56_297_459_712, 2 * s81 + transport._HEADROOM_RESERVE)
+        self.assertLess(56_297_459_712, 4 * s81 + transport._HEADROOM_RESERVE)
+        for flags in ({"held": 1}, {"compact": True, "held": True}):
+            with self.subTest(flags=flags), self.assertRaisesRegex(ValueError, "Held|held"):
+                transport.apple_capture_preflight(roots[0], roots[1], self.PACKAGE, phase="package", **flags)
+        with self.assertRaises(ValueError):
+            transport.apple_extraction_preflight(roots[0], -1, phase="package")
+
     def test_clone_probe_reports_unsupported_hosts(self):
         with mock.patch.object(restore, "_native_clone_operation", return_value=None):
             self.assertFalse(transport.native_clone_capable(tempfile.gettempdir()))
