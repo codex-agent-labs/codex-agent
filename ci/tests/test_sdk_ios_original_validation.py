@@ -528,6 +528,8 @@ class ReferenceOnlyPackageValidationTest(unittest.TestCase):
         self.assertNotIn("package_capture", arguments)
         self.assertEqual(("e" * 40, "mock-token"), (arguments["trusted_workflow_sha"], arguments["token"]))
         self.assertNotIn(self.template, receipt_path.parents)
+        # Held for the wave and never published: the admission capture, not the publication copy.
+        self.assertIs(True, arguments["ephemeral_capture"])
         return self.base.package(plan, receipt_path, **arguments)
 
     def binary(self, plan, receipt_path, **arguments):
@@ -599,12 +601,59 @@ class ReferenceOnlyPackageValidationTest(unittest.TestCase):
                 redirect_stderr(io.StringIO()), self.reference_replay() as replay, \
                 workflow.package_reference_recapture(trusted_workflow_sha="e" * 40,
                     environ={"GITHUB_ACTIONS": "true"}, token="mock-token"), \
-                self.assertRaisesRegex(ValueError, "Insufficient free space for apple-package-reference-recapture-byte-copy"):
+                self.assertRaisesRegex(ValueError, "Insufficient free space for apple-package-reference-recapture-held"):
             with replay():
                 pass
         self.assertNotIn("package-enter", self.events)
         self.assertEqual(4 * 19_941_206_953 + 46 * 1024**3,
                          workflow.package_recapture_required_free_bytes(19_941_206_953, clones=False))
+        # S82: the held recapture keeps only its extraction beside the replay scratch.
+        held = workflow.package_recapture_required_free_bytes(19_941_206_953, clones=False, held=True)
+        self.assertEqual(19_941_206_953 + 46 * 1024**3, held)
+        self.assertEqual(held, workflow.package_recapture_required_free_bytes(19_941_206_953, clones=True, held=True))
+        for flag in (1, None, "true"):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                workflow.package_recapture_required_free_bytes(1, clones=False, held=flag)
+
+    def test_hosted_linux_recapture_reclaims_unused_toolchains_only_when_short(self):
+        from types import SimpleNamespace
+        import io
+        from contextlib import redirect_stdout
+        from ci.product_reuse import _UNUSED_HOSTED_TOOLCHAINS
+        required = workflow.package_recapture_required_free_bytes(19_941_206_953, clones=False, held=True)
+        hosted = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "Linux", "RUNNER_ENVIRONMENT": "github-hosted"}
+        cases = (
+            # (environ, free before, free after reclaim, reclaims, passes)
+            (hosted, 56_297_459_712, required + 1, True, True),
+            (hosted, 56_297_459_712, required - 1, True, False),
+            (hosted, required, required, False, True),
+            ({**hosted, "RUNNER_OS": "macOS"}, 56_297_459_712, required + 1, False, False),
+            ({**hosted, "RUNNER_ENVIRONMENT": "self-hosted"}, 56_297_459_712, required + 1, False, False),
+            ({"RUNNER_OS": "Linux", "RUNNER_ENVIRONMENT": "github-hosted"}, 56_297_459_712, required + 1, False, False),
+        )
+        for environ, before, after, reclaims, passes in cases:
+            free = [before]
+            def run(command, check):
+                self.assertTrue(check)
+                free[0] = after
+            with self.subTest(environ=environ, before=before, after=after), \
+                    patch("runtime_reference_transport.native_clone_capable", return_value=False), \
+                    patch("shutil.disk_usage", side_effect=lambda path: SimpleNamespace(free=free[0])), \
+                    patch("subprocess.run", side_effect=run) as reclaim, redirect_stdout(io.StringIO()) as out:
+                if passes:
+                    workflow.package_recapture_preflight([self.root], stage="apple-package-reference-recapture",
+                                                         held=True, environ=environ)
+                else:
+                    with self.assertRaisesRegex(ValueError, "apple-package-reference-recapture-held"):
+                        workflow.package_recapture_preflight([self.root], stage="apple-package-reference-recapture",
+                                                             held=True, environ=environ)
+                self.assertEqual(reclaims, reclaim.called)
+                if reclaims:
+                    self.assertEqual(["sudo", "-n", "rm", "-rf", "--", *_UNUSED_HOSTED_TOOLCHAINS],
+                                     reclaim.call_args.args[0])
+                self.assertEqual(environ is hosted or environ.get("RUNNER_OS") == "Linux" and "GITHUB_ACTIONS" in environ
+                                 and environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
+                                 "apple-package-recapture-reclaim " in out.getvalue())
 
     def test_collector_holds_one_wave_wide_authority_around_sequential_apple_rows(self):
         import ast
