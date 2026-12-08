@@ -102,8 +102,10 @@ def _run_bounded_gradle(command, *, cwd, env, log, timeout=None, dump_directory=
     return completed.returncode, False
 
 
-# Only a configuration-time resolution failure before any task ran is retried: the build has
-# produced nothing yet, so a repeat changes no output and every verification still applies.
+# Only a resolution failure before any product task ran is retried: configuration time, or while
+# only the included build-logic build was compiling (S82: a runner lost DNS while :build-logic
+# resolved its Kotlin compiler plugins). Nothing product-bearing has run, so a repeat changes no
+# product output and every verification still applies.
 # The plugin portal refuses a cold-cache kotlin-dsl fetch for minutes at a time (six campaigns in 9.5;
 # S42: three attempts within two minutes all refused), so retries back off for minutes, not seconds.
 _RUNTIME_PHASE_RESOLUTION_DELAYS_SECONDS = (60, 180, 360)
@@ -112,18 +114,28 @@ _TRANSIENT_RESOLUTION_MARKERS = (
     "could not resolve plugin artifact", "Could not resolve all files for configuration",
     "Could not resolve all dependencies for configuration", "Could not GET ", "Could not HEAD ",
     "Read timed out", "Connection reset", "Connect timed out",
+    # Lost name resolution; the same wordings as gradle_retry.NAME_RESOLUTION_FAILURES (parity-tested).
+    "UnknownHostException", "nodename nor servname provided", "Temporary failure in name resolution",
+    "Name or service not known", "No such host is known",
 )
+_GRADLE_TASK_LINE = re.compile(r"(?m)^> Task (:\S+)")
+_BUILD_LOGIC_TASK_PREFIX = ":build-logic:"
 
 
 def _transient_resolution_failure(log_path, offset):
-    """True when the Gradle attempt logged from offset failed resolving a dependency before any task ran."""
+    """True when the Gradle attempt logged from offset failed resolving a dependency before any product task ran."""
     try:
         with open(log_path, "rb") as handle:
             handle.seek(offset)
             text = handle.read(4 * 1024 * 1024).decode("utf-8", "replace")
     except OSError:
         return False
-    if "FAILURE: Build failed" not in text or re.search(r"(?m)^> Task :", text):
+    if "FAILURE: Build failed" not in text:
+        return False
+    if any(not task.startswith(_BUILD_LOGIC_TASK_PREFIX) for task in _GRADLE_TASK_LINE.findall(text)):
+        return False
+    # Tests are evidence, never a fetch, even inside build-logic.
+    if "There were failing tests" in text or re.search(r"\d+ tests? completed", text):
         return False
     # A verification refusal is deterministic evidence, never a transient fetch.
     if "Dependency verification failed" in text or "verification-metadata" in text:
