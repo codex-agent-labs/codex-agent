@@ -144,6 +144,25 @@ class GradleRetryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "strictly verified"):
             gradle_retry._mirrored(["./gradlew", "task"], "/nonexistent")
 
+    def test_s82_lost_name_resolution_is_repeated_in_every_runner_wording(self):
+        # S82 job 147679678260: the macOS runner lost DNS mid-resolution; macOS never says UnknownHostException.
+        s82 = ("FAILURE: Build failed with an exception.\n> Could not resolve all files for configuration "
+               "':build-logic:kotlinCompilerPluginClasspathMain'.\n   > Could not GET 'https://repo.maven.apache.org/"
+               "maven2/x/y/1/y-1.jar'.\n      > repo.maven.apache.org: nodename nor servname provided, or not known\n")
+        self.assertTrue(gradle_retry.transient_failure(s82))
+        for wording in gradle_retry.NAME_RESOLUTION_FAILURES:
+            with self.subTest(wording=wording):
+                self.assertTrue(gradle_retry.transient_failure(
+                    s82.replace("nodename nor servname provided", wording)))
+        self.assertFalse(gradle_retry.transient_failure(s82 + "3 tests completed, 1 failed\n"))
+
+    def test_the_runtime_phase_classifier_knows_every_name_resolution_wording(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "ci"))
+        import product_reuse
+        self.assertLessEqual(set(gradle_retry.NAME_RESOLUTION_FAILURES),
+                             set(product_reuse._TRANSIENT_RESOLUTION_MARKERS))
+
     def test_non_transient_failures_return_at_once(self):
         for text in ("FAILURE: Build failed\nCompilation error",
                      REFUSED_CENTRAL + "Dependency verification failed for configuration",

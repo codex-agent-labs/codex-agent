@@ -54,7 +54,11 @@ _MIRROR_REFUSED = _host_refused(MIRROR_HOST)
 _UNRESOLVED_PLUGIN = re.compile(
     r"Plugin \[id: '[^']+', version: '[^']+'\] was not found in any of the following sources:"
     r"[\s\S]{0,2000}?\(could not resolve plugin artifact '[^']+'\)")
-_NETWORK_FAILURES = ("Read timed out", "Connect timed out", "Connection reset", "UnknownHostException")
+# Lost name resolution in every runner wording: Java, macOS (S82 job 147679678260), glibc, Windows.
+NAME_RESOLUTION_FAILURES = ("UnknownHostException", "nodename nor servname provided",
+                            "Temporary failure in name resolution", "Name or service not known",
+                            "No such host is known")
+_NETWORK_FAILURES = ("Read timed out", "Connect timed out", "Connection reset", *NAME_RESOLUTION_FAILURES)
 _DISTRIBUTION_DOWNLOAD = re.compile(r"^Downloading https://services\.gradle\.org/distributions/\S+$", re.MULTILINE)
 _DISTRIBUTION_NETWORK_FAILURE = re.compile(
     r"Exception in thread \"main\" java\.net\.(?:UnknownHostException|ConnectException|SocketTimeoutException|"

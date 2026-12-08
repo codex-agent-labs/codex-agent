@@ -129,8 +129,47 @@ class RuntimePhaseBoundedGradleTest(unittest.TestCase):
     def test_a_configuration_time_plugin_resolution_failure_is_retried(self):
         self.assertTrue(self._classify(self.S40_JVM_FAILURE))
 
-    def test_a_failure_after_any_task_ran_is_never_retried(self):
-        self.assertFalse(self._classify("> Task :build-logic:compileKotlin\n" + self.S40_JVM_FAILURE))
+    S82_BUILD_LOGIC_DNS = (
+        "> Task :build-logic:checkKotlinGradlePluginConfigurationErrors SKIPPED\n"
+        "> Task :build-logic:generateExternalPluginSpecBuilders\n"
+        "> Task :build-logic:compilePluginsBlocks\n> Task :build-logic:compileKotlin\n"
+        "> Task :build-logic:compileKotlin FAILED\n\nFAILURE: Build failed with an exception.\n\n"
+        "* What went wrong:\nExecution failed for task ':build-logic:compileKotlin'.\n"
+        "> Could not resolve all files for configuration ':build-logic:kotlinCompilerPluginClasspathMain'.\n"
+        "   > Could not download kotlin-assignment-compiler-plugin-embeddable-2.4.0.jar\n"
+        "      > Could not get resource 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/"
+        "kotlin-assignment-compiler-plugin-embeddable/2.4.0/kotlin-assignment-compiler-plugin-embeddable-2.4.0.jar'.\n"
+        "         > Could not GET 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/"
+        "kotlin-assignment-compiler-plugin-embeddable/2.4.0/kotlin-assignment-compiler-plugin-embeddable-2.4.0.jar'.\n"
+        "            > repo.maven.apache.org: nodename nor servname provided, or not known\n\nBUILD FAILED in 4m 34s\n")
+
+    def test_a_failure_after_any_product_task_ran_is_never_retried(self):
+        for task in ("> Task :compileKotlin\n", "> Task :runtime:ciProductPhase\n", "> Task :build-logicx:jar\n"):
+            with self.subTest(task=task):
+                self.assertFalse(self._classify(task + self.S40_JVM_FAILURE))
+                self.assertFalse(self._classify(self.S82_BUILD_LOGIC_DNS.replace(
+                    "> Task :build-logic:compilePluginsBlocks\n", task)))
+
+    def test_s82_build_logic_compiler_plugin_fetch_lost_to_dns_is_retried(self):
+        self.assertTrue(self._classify(self.S82_BUILD_LOGIC_DNS))
+        # A build-logic compile or test failure is evidence, never a fetch.
+        for text in ("> Task :build-logic:compileKotlin FAILED\nFAILURE: Build failed with an exception.\n"
+                     "e: Unresolved reference: foo\nCompilation error\n",
+                     self.S82_BUILD_LOGIC_DNS + "There were failing tests. See the report.\n",
+                     self.S82_BUILD_LOGIC_DNS + "3 tests completed, 1 failed\n",
+                     self.S82_BUILD_LOGIC_DNS + "Dependency verification failed for configuration\n"):
+            with self.subTest(text=text[-50:]):
+                self.assertFalse(self._classify(text))
+
+    def test_lost_name_resolution_is_transient_in_every_runner_wording(self):
+        base = ("FAILURE: Build failed with an exception.\n- Plugin Repositories (could not resolve plugin "
+                "artifact 'a.b:a.b.gradle.plugin:1')\n")
+        for wording in ("java.net.UnknownHostException: plugins.gradle.org",
+                        "plugins.gradle.org: nodename nor servname provided, or not known",
+                        "plugins.gradle.org: Temporary failure in name resolution",
+                        "plugins.gradle.org: Name or service not known", "No such host is known (plugins.gradle.org)"):
+            with self.subTest(wording=wording):
+                self.assertTrue(self._classify(base.replace("could not resolve plugin artifact", "x") + wording))
 
     def test_a_dependency_verification_failure_is_never_retried(self):
         self.assertFalse(self._classify(self.S40_JVM_FAILURE + "Dependency verification failed for configuration\n"))
