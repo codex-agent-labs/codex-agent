@@ -21,19 +21,27 @@ args=(--build-cache --parallel --stacktrace -PcodexAgent.candidateCommit="$commi
 # Every lane build repeats only a dependency resolution refused by a repository (429/5xx/timeout); see
 # .github/actions/run-ci-lane/gradle_retry.py. Test failures, verification refusals and all other failures are never repeated.
 gradlew() { python3 -B "$PWD/.github/actions/run-ci-lane/gradle_retry.py" ./gradlew "$@"; }
+# The Contract path reads only what root-dependency-prefetch.sh fetched (strictly verified, mirrored; S85 job
+# 148272987410): --offline never reaches the network, and the offline-only mirror view lets Gradle read entries
+# cached under Maven Central's mirror (S72).
+offline_gradlew() {
+  gradlew --offline --init-script "$PWD/.github/actions/run-ci-lane/maven-central-mirror-offline.init.gradle" "$@"
+}
 
 case "$lane" in
   contracts)
+    # Always: the action's Contract binary phase (ciProductPhase) runs offline after this lane in the same job.
+    bash .github/actions/run-ci-lane/root-dependency-prefetch.sh release_tooling.init.gradle
     if [ "$build" = true ] || [ "$test_lane" = true ]; then
       contract_tasks=(
         :codex-agent-core:verifyKotlinBindingParity
       )
       [ "$build" != true ] || contract_tasks=(:codex-agent-core:verifyProtocolSource "${contract_tasks[@]}")
-      gradlew "${contract_tasks[@]}" "${args[@]}"
+      offline_gradlew "${contract_tasks[@]}" "${args[@]}"
     fi
-    [ "$build" != true ] || gradlew --init-script "$PWD/.github/actions/run-ci-lane/release_tooling.init.gradle" :build-logic:releaseToolingJar --stacktrace
+    [ "$build" != true ] || offline_gradlew --init-script "$PWD/.github/actions/run-ci-lane/release_tooling.init.gradle" :build-logic:releaseToolingJar --stacktrace
     if [ "$test_lane" = true ]; then
-      gradlew :codex-agent-core:jvmTest :tooling:protocol-generator:test "${args[@]}"
+      offline_gradlew :codex-agent-core:jvmTest :tooling:protocol-generator:test "${args[@]}"
     fi
     ;;
   android)

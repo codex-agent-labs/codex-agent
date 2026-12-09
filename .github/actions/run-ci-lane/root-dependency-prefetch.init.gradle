@@ -1,0 +1,103 @@
+// CI-only, applied by run-ci-lane/root-dependency-prefetch.sh to one strictly verified `help` build. It resolves
+// every resolvable configuration of every project in every build of the tree, so the mirrored fetch caches all
+// that a later offline command can need (repository modules only).
+//
+// Fail closed: any failure fails the build with Gradle's own cause chain, so a refused fetch stays retryable
+// (gradle_retry.py) and a verification refusal never is. The one exception is a failure made only of variant or
+// artifact selection: Gradle already fetched the module's metadata and only attribute matching failed, which some
+// configurations cannot satisfy outside their plugin's own views (Kotlin's commonized cinterop, appleMainCInterop).
+// Each of those is printed.
+//
+// The Gradle Plugin Portal answers for modules it does not host by redirecting to Maven Central, which a throttled
+// runner cannot reach, and Gradle asks every repository when it lists a dynamic range (S85 Linux proof, Central
+// unreachable: the portal's listing of org.jetbrains.kotlin:kotlin-build-tools-impl for KGP 2.4.0's strict range).
+// Every org.jetbrains.kotlin module is published to Maven Central, which this build reads through its mirror, so
+// the portal is never asked for that group here.
+def pluginPortal = 'https://plugins.gradle.org/m2'
+def centralOnlyOnPortal = { handler ->
+    handler.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repository ->
+        if (repository.url.toString().replaceAll('/+$', '') == pluginPortal) {
+            repository.content { excludeGroup('org.jetbrains.kotlin') }
+        }
+    }
+}
+beforeSettings { settings ->
+    centralOnlyOnPortal(settings.buildscript.repositories)
+    centralOnlyOnPortal(settings.pluginManagement.repositories)
+    centralOnlyOnPortal(settings.dependencyResolutionManagement.repositories)
+}
+allprojects { project ->
+    centralOnlyOnPortal(project.buildscript.repositories)
+    centralOnlyOnPortal(project.repositories)
+}
+
+def chainOf = { Throwable failure ->
+    def chain = []
+    def pending = [failure]
+    while (!pending.isEmpty()) {
+        def next = pending.remove(0)
+        if (next == null || chain.any { it.is(next) }) {
+            continue
+        }
+        chain << next
+        pending << next.cause
+        if (next.metaClass.respondsTo(next, 'getCauses')) {
+            pending.addAll(next.causes)
+        }
+    }
+    chain
+}
+def selectionOnly = { Throwable failure ->
+    def chain = chainOf(failure)
+    def text = chain.collect { "${it.class.name}: ${it.message}" }.join('\n')
+    def fetched = !(text =~ /Could not (?:GET|HEAD) '|Received status code|timed out|Connection reset|UnknownHost|ConnectException|SocketException|offline mode/)
+    def verified = !(text =~ /(?i)verification/)
+    fetched && verified && chain.any { it.class.simpleName =~ /VariantSelection|ArtifactSelection|ConfigurationSelection/ }
+}
+// A lenient view still visits file dependencies; one whose input this host lacks (Android's androidJdkImage reads
+// the SDK platform) reports a missing provider value, which involves no fetch; it is printed and skipped. The offline commands that follow
+// still fail closed ("No cached version") on anything this fetch did not cache.
+def localInputOnly = { Throwable failure ->
+    def chain = chainOf(failure)
+    def text = chain.collect { "${it.class.name}: ${it.message}" }.join('\n')
+    !(text =~ /Could not (?:GET|HEAD) '|Received status code|timed out|Connection reset|UnknownHost|ConnectException|SocketException|offline mode|(?i)verification/) &&
+        chain.any { it.class.name == 'org.gradle.api.internal.provider.MissingValueException' }
+}
+
+gradle.projectsEvaluated {
+    def resolved = 0
+    gradle.rootProject.allprojects { project ->
+        def resolveAll = { container, owner ->
+            def seen = [] as Set
+            while (true) {
+                def pending = container.findAll { it.canBeResolved && !seen.contains(it.name) }.toList()
+                if (pending.isEmpty()) {
+                    break
+                }
+                pending.each { configuration ->
+                    seen << configuration.name
+                    // Only repository modules are fetched: project and file dependencies are never resolved here.
+                    def artifacts = configuration.incoming.artifactView {
+                        lenient(true)
+                        componentFilter { it instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+                    }.artifacts
+                    artifacts.artifactFiles.files
+                    artifacts.failures.each { failure ->
+                        def kind = selectionOnly(failure) ? 'variant selection only' :
+                            localInputOnly(failure) ? 'reads a local input this host lacks' : null
+                        if (kind == null) {
+                            throw new GradleException(
+                                "Root dependency prefetch could not resolve ${owner} configuration '${configuration.name}'", failure)
+                        }
+                        println("root-dependency-prefetch: ${kind}, skipped in ${owner} '${configuration.name}': " +
+                            "${failure.class.simpleName}: ${String.valueOf(failure.message).readLines().first()}")
+                    }
+                    resolved++
+                }
+            }
+        }
+        resolveAll(project.buildscript.configurations, "${project.path} buildscript")
+        resolveAll(project.configurations, project.path)
+    }
+    println("root-dependency-prefetch: resolved ${resolved} configurations of ${gradle.rootProject.allprojects.size()} projects in ${gradle.rootProject.name}")
+}

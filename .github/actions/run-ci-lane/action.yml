@@ -480,21 +480,12 @@ runs:
         if [ "${{ inputs.contract-tooling-only }}" = true ]; then
           case "${{ inputs.tooling-purpose }}" in
             full)
-              # S85 (job 148212717460): Maven Central refused kotlin-stdlib 2.2.0 to this runner (HTTP 429) for the
-              # whole 30-minute retry window, and an unverified build may never read the mirror. Every dependency of
-              # the tooling jar is therefore fetched first, strictly against the reviewed root pins (as the root
-              # plugin provisioning does, S71), so the shared retry reads Maven Central's mirror first and switches
-              # hosts on refusal; every artifact and metadata file is pinned by sha256. The pins exist only for that
-              # fetch: the C# inspector, like every worker, refuses untracked build policy in the checkout (S85 job
-              # 148249358603), so it is excluded there. The jar is then built offline, without the pins; the
-              # offline-only mirror view (S72) lets it read what the mirrored fetch cached, and it fetches nothing.
-              (
-                set -euo pipefail
-                test ! -e gradle/verification-metadata.xml
-                cp .github/actions/run-ci-lane/root-configuration-verification-metadata.xml gradle/verification-metadata.xml
-                trap 'rm -f gradle/verification-metadata.xml' EXIT
-                python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --dependency-verification=strict --init-script "$PWD/.github/actions/run-ci-lane/release_tooling.init.gradle" :build-logic:releaseToolingJar -x :build-logic:buildCSharpRuntimeInspector --stacktrace
-              )
+              # S85 (jobs 148212717460, 148249358603, 148272987410): Maven Central refused this runner (HTTP 429) for
+              # the whole retry window, an unverified build may never read the mirror, and the C# inspector, like every
+              # worker, refuses untracked build policy in the checkout. Every root dependency is therefore fetched by the
+              # shared strict, mirrored prefetch (root-dependency-prefetch.sh: the reviewed root pins exist only during
+              # it), and the jar is then built offline through the offline-only mirror view, fetching nothing.
+              bash .github/actions/run-ci-lane/root-dependency-prefetch.sh release_tooling.init.gradle
               python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --offline --init-script "$PWD/.github/actions/run-ci-lane/maven-central-mirror-offline.init.gradle" --init-script "$PWD/.github/actions/run-ci-lane/release_tooling.init.gradle" :build-logic:releaseToolingJar --info --stacktrace
               python3 -B -m unittest ci.tests.test_tooling_apple_classpath
               ;;
@@ -519,7 +510,9 @@ runs:
         VALIDATION_TREE: ${{ inputs.validation-tree }}
       shell: bash
       run: |
-        python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew ciProductPhase \
+        # Offline after the contracts lane's strict, mirrored root prefetch in this job (run-lane.sh; S85).
+        python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --offline \
+          --init-script "$PWD/.github/actions/run-ci-lane/maven-central-mirror-offline.init.gradle" ciProductPhase \
           -PcodexAgent.product=contract \
           -PcodexAgent.component=contract \
           -PcodexAgent.phase=binary \
