@@ -57,6 +57,9 @@ REVIEWED_RUNTIME_CHANGES = frozenset({
     "runtime/build-logic/settings.gradle.kts",
     "gradle/build-logic/settings.gradle.kts",
     "settings.gradle.kts",
+    # S84: the Kotlin/Native bootstrap reads Google's Maven Central mirror on a refused fetch and retries both,
+    # bounded; the Git-pinned SHA-256 still decides which compiler and plugin bytes are accepted.
+    "ci/products/toolchain_capture_bootstrap.py",
 })
 # D2 (9.5.4 batch): the only reviewed difference from the pinned SDK selector bytes is the cache-warm.yml
 # registration, which selects no phase. The selector pin admits exactly this line until the D39 re-pin.

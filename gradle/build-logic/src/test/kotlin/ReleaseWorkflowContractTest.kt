@@ -17,9 +17,89 @@ internal object ReleaseWorkflowFixture {
         "runtime-toolchain-capture.yml",
         "release-candidate.yml",
         "publish.yml",
-    ).associateWith { repository.resolve(".github/workflows/$it").readText() }
+    ).associateWith { UploadRetryShape.collapse(repository.resolve(".github/workflows/$it").readText()) }
     val actions = listOf("run-ci-lane", "setup-kmp", "setup-msvc", "setup-sccache")
-        .associateWith { repository.resolve(".github/actions/$it/action.yml").readText() }
+        .associateWith { UploadRetryShape.collapse(repository.resolve(".github/actions/$it/action.yml").readText()) }
+}
+
+/**
+ * Collapses each retried artifact upload back to the single step it retries (ci/tests/upload_retry_shape.py).
+ *
+ * ci/tests/test_artifact_upload_retry.py proves every required upload is an attempt (continue-on-error), a
+ * named wait, an identical retry and, when later steps read it, a resolve step that keeps the original id.
+ * These contracts count and locate the upload itself, so they read workflows through [collapse], which
+ * refuses any chain that is not exactly that shape.
+ */
+internal object UploadRetryShape {
+    const val WAIT = "name: Wait before retrying an artifact upload lost to the runner network"
+    private val generated = Regex("upload-artifact-[0-9]+")
+
+    private fun indent(line: String) = line.length - line.trimStart(' ').length
+
+    private fun stepEnd(lines: List<String>, start: Int): Int {
+        val dash = indent(lines[start])
+        var end = start + 1
+        while (end < lines.size) {
+            val line = lines[end]
+            if (line.isNotBlank() && (indent(line) < dash + 2 || (indent(line) == dash && line.trimStart().startsWith("- ")))) {
+                break
+            }
+            end++
+        }
+        while (end > start + 1 && lines[end - 1].isBlank()) end--
+        return end
+    }
+
+    fun collapse(text: String): String {
+        val lines = text.split("\n")
+        val out = mutableListOf<String>()
+        var index = 0
+        while (index < lines.size) {
+            val line = lines[index]
+            if (!line.trimStart().startsWith("- $WAIT")) {
+                out += line
+                index++
+                continue
+            }
+            val dash = indent(line)
+            val pad = " ".repeat(dash + 2)
+            var start = out.size - 1
+            while (!(out[start].trimStart().startsWith("- ") && indent(out[start]) == dash)) start--
+            val attempt = out.subList(start, out.size).toList()
+            val idLine = Regex("^ {$dash}(?:- |  )id: ")
+            val first = attempt.first { idLine.containsMatchIn(it) }.substringAfter("id:").trim()
+            val failed = "if: \${{ !cancelled() && steps.$first.outcome == 'failure' }}"
+            val waitEnd = stepEnd(lines, index)
+            check(lines[index + 1] == pad + failed) { "unexpected upload retry wait for $first" }
+            val retryEnd = stepEnd(lines, waitEnd)
+            check(lines[waitEnd + 1] == pad + failed &&
+                "uses: actions/upload-artifact@" in lines.subList(waitEnd, retryEnd).joinToString("\n")) {
+                "unexpected upload retry for $first"
+            }
+            var cursor = retryEnd
+            var restored = attempt.filter { it != pad + "continue-on-error: true" }
+            check(restored.size == attempt.size - 1) { "upload attempt $first does not continue on error exactly once" }
+            if (generated.matches(first)) {
+                check(restored[0] == " ".repeat(dash) + "- id: $first") { "generated upload id $first is not the first key" }
+                restored = listOf(" ".repeat(dash) + "- " + restored[1].substring(dash + 2)) + restored.drop(2)
+            } else {
+                val original = first.replace(Regex("[-_]first$"), "")
+                check(original != first) { "upload attempt id $first has no original id" }
+                val firstId = Regex("id: ${Regex.escape(first)}$")
+                restored = restored.map { it.replace(firstId, "id: $original") }
+                val resolveEnd = stepEnd(lines, cursor)
+                check(lines[cursor] == " ".repeat(dash) + "- id: $original" &&
+                    "artifact-upload-retry: $original failed" in lines.subList(cursor, resolveEnd).joinToString("\n")) {
+                    "upload $original has no resolve step"
+                }
+                cursor = resolveEnd
+            }
+            while (out.size > start) out.removeAt(out.size - 1)
+            out += restored
+            index = cursor
+        }
+        return out.joinToString("\n")
+    }
 }
 
 class ReleaseWorkflowContractTest {
@@ -231,6 +311,16 @@ class ReleaseWorkflowContractTest {
         assertTrue("needs: [plan, android, android-sdk-apk]" in job)
         assertTrue("!inputs.sdkRecoveryOnly && needs.android.result == 'success'" in job)
         assertTrue("inputs.sdkRecoveryOnly && needs.android-sdk-apk.result == 'success'" in job)
+    }
+
+    @Test
+    fun `contracts read every retried upload as the single step it retries`() {
+        val raw = ReleaseWorkflowFixture.repository.resolve(".github/workflows/product-validation.yml").readText()
+        assertTrue(UploadRetryShape.WAIT in raw)
+        (workflows.values + actions.values).forEach { text ->
+            assertFalse(UploadRetryShape.WAIT in text)
+            assertFalse("artifact-upload-retry:" in text)
+        }
     }
 
     @Test
