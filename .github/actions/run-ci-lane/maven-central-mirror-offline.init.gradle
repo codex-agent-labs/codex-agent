@@ -1,0 +1,23 @@
+// Offline-only view (S72 pattern): lets an --offline build read cache entries that a strictly verified,
+// mirrored fetch stored under Maven Central's mirror. It never fetches and changes nothing online.
+if (!gradle.startParameter.offline) {
+    return
+}
+def central = 'https://repo.maven.apache.org/maven2'
+def mirror = new URI('https://maven-central.storage-download.googleapis.com/maven2/')
+def view = { handler ->
+    handler.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).whenObjectAdded { repository ->
+        if (repository.url.toString().replaceAll('/+$', '') == central) {
+            handler.maven { url = mirror }
+        }
+    }
+}
+beforeSettings { settings ->
+    view(settings.buildscript.repositories)
+    view(settings.pluginManagement.repositories)
+    view(settings.dependencyResolutionManagement.repositories)
+}
+allprojects { project ->
+    view(project.buildscript.repositories)
+    view(project.repositories)
+}

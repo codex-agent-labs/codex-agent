@@ -1,6 +1,7 @@
 """Workflow matrix selection for a missing authenticated tooling release."""
 
 import json
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -199,10 +200,14 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
             checker.chmod(0o755)
             environment = {**os.environ, "PATH": temporary + os.pathsep + os.environ["PATH"]}
             subprocess.run(["bash", "-e", "-c", script], cwd=temporary, env=environment, check=True)
-            # S85: the tooling build resolves strictly against the reviewed root pins through run-ci-lane/gradle_retry.py
-            # (S57/S85: Maven Central 429), so the retry may read the mirror; the pins exist for that command only.
+            # S85: every tooling dependency is fetched strictly against the reviewed root pins through
+            # run-ci-lane/gradle_retry.py (S57/S85: Maven Central 429), so the retry may read the mirror; the C# inspector
+            # (which refuses untracked build policy) is excluded there. The jar is then built offline without the pins,
+            # through the offline-only mirror view, and the classpath check runs last.
             self.assertFalse(log.exists())
-            self.assertEqual(f"-B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --dependency-verification=strict --init-script {Path(temporary).resolve()}/.github/actions/run-ci-lane/release_tooling.init.gradle :build-logic:releaseToolingJar --info --stacktrace pins=<reviewed root pins/>\n"
+            lane = f"{Path(temporary).resolve()}/.github/actions/run-ci-lane"
+            self.assertEqual(f"-B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --dependency-verification=strict --init-script {lane}/release_tooling.init.gradle :build-logic:releaseToolingJar -x :build-logic:buildCSharpRuntimeInspector --stacktrace pins=<reviewed root pins/>\n"
+                             f"-B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --offline --init-script {lane}/maven-central-mirror-offline.init.gradle --init-script {lane}/release_tooling.init.gradle :build-logic:releaseToolingJar --info --stacktrace pins=none\n"
                              "-B -m unittest ci.tests.test_tooling_apple_classpath pins=none\n", checks.read_text())
             self.assertFalse(installed.exists())
             checker.write_text("#!/bin/sh\nexit 7\n")
@@ -213,6 +218,14 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
             refused = subprocess.run(["bash", "-e", "-c", script], cwd=temporary, env=environment)
             self.assertNotEqual(0, refused.returncode)
             self.assertEqual("stale pins\n", installed.read_text())
+        # The offline view is the build-logic suite's S72 view (same body), so it only reads what a mirrored fetch cached.
+        view = (WORKFLOW.parents[1] / "actions/run-ci-lane/maven-central-mirror-offline.init.gradle").read_text()
+        spec = importlib.util.spec_from_file_location(
+            "build_logic_tests_view", WORKFLOW.parents[1] / "actions/run-ci-lane/build-logic-tests.py")
+        suite = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(suite)
+        self.assertEqual(suite._OFFLINE_MIRROR_VIEW.split("\n", 1)[1], view.split("\n", 2)[2])
+        self.assertIn("if (!gradle.startParameter.offline) {\n    return\n}", view)
         for step, end in (("contract-product", "contract-product-shard"), ("execution", "runtime-validation-handoff")):
             self.assertIn("inputs.contract-tooling-only != 'true'", action.split("    - id: " + step + "\n", 1)[1].split("    - id: " + end + "\n", 1)[0])
         self.assertIn('forced=(--production-only)', action)
