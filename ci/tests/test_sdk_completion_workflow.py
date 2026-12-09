@@ -18,6 +18,7 @@ import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,7 +34,7 @@ SELECTOR_JOBS = {
 
 class SdkCompletionWorkflowTest(unittest.TestCase):
     def setUp(self):
-        self.source = (ROOT / ".github/workflows/product-validation.yml").read_text()
+        self.source = collapse((ROOT / ".github/workflows/product-validation.yml").read_text())
 
     def job(self, name):
         match = re.search(rf"(?ms)^  {re.escape(name)}:\n.*?(?=^  [a-z][a-z0-9-]*:|\Z)", self.source)
@@ -354,7 +355,7 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
             self.assertIn(name + ": ${{ steps.completion.outputs." + output + " }}", job)
         self.assertIn("GITHUB_TOKEN: ${{ github.token }}", completion)
         self.assertIn("if: steps.tooling.outputs.plan-directory == ''", job)
-        action = (ROOT / ".github/actions/hydrated-evidence-cache/action.yml").read_text()
+        action = collapse((ROOT / ".github/actions/hydrated-evidence-cache/action.yml").read_text())
         for output in ("complete", "phaseCount", "fullReuse"):
             self.assertIn("  " + output + ":\n", action)
 
@@ -536,13 +537,13 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
 
 
     def parity_step(self, marker):
-        source = (ROOT / ".github/workflows/sdk-binding-parity.yml").read_text()
+        source = collapse((ROOT / ".github/workflows/sdk-binding-parity.yml").read_text())
         matches = [part for part in re.split(r"(?m)^      - ", source) if part.startswith(marker + "\n")]
         self.assertEqual(1, len(matches), marker)
         return matches[0]
 
     def test_hosted_parity_wiring_selects_only_explicit_complete_imported_reuse(self):
-        source = (ROOT / ".github/workflows/sdk-binding-parity.yml").read_text()
+        source = collapse((ROOT / ".github/workflows/sdk-binding-parity.yml").read_text())
         self.assertIn("reuseCompletedParity:\n        type: boolean\n        default: false", source)
         self.assertIn("sdk-parity: ${{ inputs.reuseCompletedParity }}", source)
         self.assertNotIn("parityPolicy:", source)
@@ -557,9 +558,9 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
                       self.parity_step("id: upload"))
         self.assertIn("plan-directory: ${{ runner.temp }}/sdk-parity-plan", self.parity_step("id: capture"))
         self.assertIn("path: ${{ runner.temp }}/sdk-parity-plan", source)
-        parent_source = (ROOT / ".github/workflows/product-validation.yml").read_text()
+        parent_source = collapse((ROOT / ".github/workflows/product-validation.yml").read_text())
         self.assertRegex(parent_source, r"reuseCompletedParity:\n        description: [^\n]+\n        type: boolean\n        default: false")
-        caller = (ROOT / ".github/workflows/ci.yml").read_text()
+        caller = collapse((ROOT / ".github/workflows/ci.yml").read_text())
         caller_selection = re.search(r"reuseCompletedParity: \$\{\{ (.*?) \}\}", caller)[1]
         for value in ("", "false", "true", "TRUE", "unknown"):
             # GitHub string comparisons ignore case; this evaluates only the saved Boolean selector.
@@ -677,7 +678,7 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
                         self.assertIn('artifact_run_id=100\n', output.read_text())
 
     def test_acceptance_only_disables_product_jobs_and_keeps_real_control_checks(self):
-        caller = (ROOT / '.github/workflows/ci.yml').read_text()
+        caller = collapse((ROOT / '.github/workflows/ci.yml').read_text())
         for setting in ('runtimeRecoveryOnly: false',
                         "sdkRecoveryOnly: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:sdk-recovery') && !contains(github.event.pull_request.labels.*.name, 'ci:tooling-only') }}",
                         "fullReuseAcceptanceOnly: false"):
@@ -865,7 +866,7 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
         self.assertIn("needs.plan.result == 'success'", quality)
 
     def test_current_report_and_distinct_acceptance_cli_preserve_legacy_branch(self):
-        parity = (ROOT / '.github/workflows/sdk-binding-parity.yml').read_text()
+        parity = collapse((ROOT / '.github/workflows/sdk-binding-parity.yml').read_text())
         upload = self.parity_step('id: upload_report')
         self.assertIn("if: inputs.reuseCompletedParity || (steps.discover-parity.outcome == 'success' && steps.discover-parity.outputs.reused == 'true')\n", upload)
         self.assertIn('path: ${{ runner.temp }}/hosted-parity-report/hosted-parity-report.json', upload)
@@ -1007,8 +1008,8 @@ if __name__ == "__main__":
 
 class RetainedAndroidParentWorkflowTest(unittest.TestCase):
     def setUp(self):
-        self.parent = (ROOT / '.github/workflows/product-validation.yml').read_text()
-        self.child = (ROOT / '.github/workflows/sdk-consumer-validation.yml').read_text()
+        self.parent = collapse((ROOT / '.github/workflows/product-validation.yml').read_text())
+        self.child = collapse((ROOT / '.github/workflows/sdk-consumer-validation.yml').read_text())
 
     def test_retained_route_is_only_existing_authorized_native_selection(self):
         expression = re.search(r"(?m)^      retained_android: \$\{\{ (.*?) \}\}$", self.parent)[1]
@@ -1130,7 +1131,7 @@ class RetainedAndroidParentWorkflowTest(unittest.TestCase):
 
 class SharedCanonicalWorkflowTest(unittest.TestCase):
     def test_only_exact_authorized_native_node_selection_filters_the_original_matrix(self):
-        parent=(ROOT/'.github/workflows/product-validation.yml').read_text()
+        parent=collapse((ROOT/'.github/workflows/product-validation.yml').read_text())
         step=parent.split('      - id: product-selection\n',1)[1].split('      - name: Require unchanged Contract ownership',1)[0]
         script=textwrap.dedent(step.split("          python3 - <<'PY'\n",1)[1].split('          PY',1)[0])
         rows=[dict(lane=name,build=True,test=True,metadata=True) for name in ('portable','node-js','node-wasm')]
@@ -1153,7 +1154,7 @@ class SharedCanonicalWorkflowTest(unittest.TestCase):
                     self.assertEqual(expected,selected)
 
     def test_node_only_requires_m11_and_uses_one_shared_upload_without_legacy_carriers(self):
-        parent=(ROOT/'.github/workflows/product-validation.yml').read_text()
+        parent=collapse((ROOT/'.github/workflows/product-validation.yml').read_text())
         parity=parent.split('  sdk-parity:\n',1)[1].split('  merge-gate:\n',1)[0]
         self.assertIn("needs.plan.outputs.native_wrappers == 'true' || needs.plan.outputs.retained_node_js == 'true'",parity)
         self.assertIn('importedOnly: true',parity)
@@ -1173,7 +1174,7 @@ class FinalCheckpointWorkflowTest(unittest.TestCase):
     def test_final_checkpoint_owner_and_cli_pairs_follow_only_the_selected_state(self):
         helper = SdkCompletionWorkflowTest(); helper.setUp()
         completion = helper.job('sdk-completion'); catalog = helper.job('sdk-catalog')
-        parity = (ROOT / '.github/workflows/sdk-binding-parity.yml').read_text()
+        parity = collapse((ROOT / '.github/workflows/sdk-binding-parity.yml').read_text())
         self.assertIn("checkpoint-owner: ${{ steps.parent.outputs.checkpoint != '' && 'true' || 'false' }}", completion)
         self.assertLess(completion.index('      - id: parent'), completion.index('/restore-reuse-qualification@'))
         for text in (catalog, parity):

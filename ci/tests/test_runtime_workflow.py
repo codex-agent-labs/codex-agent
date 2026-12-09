@@ -19,6 +19,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import runtime_workflow as workflow
 from products.inventory import regular_file_inventory
+from ci.tests.upload_retry_shape import collapse
 
 
 KEY = "sha256:" + "a" * 64
@@ -36,7 +37,7 @@ def row(instance, **extra):
 class RuntimeWorkflowTest(unittest.TestCase):
     def test_collector_root_survives_javascript_action_input_defaults(self):
         root = Path(__file__).resolve().parents[2]
-        action = (root / '.github/actions/collect-runtime-wave/action.yml').read_text()
+        action = collapse((root / '.github/actions/collect-runtime-wave/action.yml').read_text())
         step = action.split('    - id: collect\n', 1)[1].split('    - id: upload\n', 1)[0]
         script = textwrap.dedent(step.split('        script: |\n', 1)[1])
         adapter = root / '.github/actions/hydrated-evidence-cache'
@@ -96,7 +97,7 @@ class RuntimeWorkflowTest(unittest.TestCase):
 
     def test_fixed_workflow_collects_all_four_waves_before_final_failure(self):
         root = Path(__file__).resolve().parents[2]
-        source = (root / '.github/workflows/product-validation.yml').read_text()
+        source = collapse((root / '.github/workflows/product-validation.yml').read_text())
         for wave in range(1, 5):
             worker = source.split(f'  runtime-workers-{wave}:\n', 1)[1].split(f'  runtime-collect-{wave}:\n', 1)[0]
             collector = source.split(f'  runtime-collect-{wave}:\n', 1)[1].split('\n\n', 1)[0]
@@ -121,14 +122,14 @@ class RuntimeWorkflowTest(unittest.TestCase):
         self.assertIn('"$RUNTIME_WAVE_FAILED" = *true*', gate)
         for wave in range(1, 5):
             self.assertIn(f'runtime-workers-{wave}, runtime-collect-{wave}', gate)
-        action = (root / '.github/actions/run-runtime-product-phase/action.yml').read_text()
+        action = collapse((root / '.github/actions/run-runtime-product-phase/action.yml').read_text())
         self.assertLess(action.index('./.github/actions/capture-runtime-state'), action.index('./.github/actions/setup-kmp'))
         self.assertLess(action.index('./.github/actions/capture-runtime-state'), action.index('./.github/actions/setup-msvc'))
-        collected = (root / '.github/actions/collect-runtime-wave/action.yml').read_text()
+        collected = collapse((root / '.github/actions/collect-runtime-wave/action.yml').read_text())
         collect_step = collected.split('    - id: collect\n', 1)[1].split('    - id: upload\n', 1)[0]
         self.assertIn('uses: ./.github/actions/hydrated-evidence-cache', collect_step)
         self.assertIn('mode: execute\n        script: |', collect_step)
-        adapter = (root / '.github/actions/hydrated-evidence-cache/action.yml').read_text()
+        adapter = collapse((root / '.github/actions/hydrated-evidence-cache/action.yml').read_text())
         for output in ('sdk_matrix', 'sdk_workers_required', 'runtime_matrix', 'runtime_workers_required',
                        'wave_failed', 'full_reuse', 'aggregate_payload_complete', 'aggregate_key',
                        'aggregate_receipt_sha256', 'routing_decisions'):
@@ -141,7 +142,7 @@ class RuntimeWorkflowTest(unittest.TestCase):
         self.assertNotIn('overwrite: true', collected)
 
     def test_sdk_input_job_is_selected_guarded_build_free_and_required_by_gate(self):
-        source = (Path(__file__).resolve().parents[2] / '.github/workflows/product-validation.yml').read_text()
+        source = collapse((Path(__file__).resolve().parents[2] / '.github/workflows/product-validation.yml').read_text())
         job = source.split('  sdk-inputs:\n', 1)[1].split('  android:\n', 1)[0]
         for guard in ("event_authorized == 'true'", "remote_build_authorized == 'true'",
                       "sdk_handoff_required == 'true'", "runtime-continuation.result == 'success'"):
@@ -996,7 +997,7 @@ class WorkerUploadPreflightTest(unittest.TestCase):
 
     def test_apple_failed_wave_stops_before_signing_and_predecessor_replay(self):
         import re
-        text = (Path(__file__).resolve().parents[2] / '.github/workflows/product-validation.yml').read_text()
+        text = collapse((Path(__file__).resolve().parents[2] / '.github/workflows/product-validation.yml').read_text())
         def job(name):
             return re.split(r'\n  [\w-]+:\n', text.split('\n  ' + name + ':\n', 1)[1], maxsplit=1)[0]
         outcome = job('sdk-ios-validation-outcome')

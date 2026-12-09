@@ -41,6 +41,7 @@ from promote import (  # noqa: E402
 from receipt import INPUT_NAMES, aggregate, create_receipt, required_lanes, safe_extract  # noqa: E402
 import producer_scope as scope  # noqa: E402
 import test_merge_group_retained_reuse as retained  # noqa: E402
+from ci.tests.upload_retry_shape import collapse
 
 
 REPOSITORY = "codex-agent-labs/codex-agent"
@@ -1193,7 +1194,7 @@ class RetainedPromotionTest(unittest.TestCase):
 
 class PromotionWorkflowTest(unittest.TestCase):
     def test_retained_promotion_installs_pinned_gh_and_skips_schema1_jobs(self) -> None:
-        text = (CI_ROOT.parent / ".github/workflows/promote.yml").read_text(encoding="utf-8")
+        text = collapse((CI_ROOT.parent / ".github/workflows/promote.yml").read_text(encoding="utf-8"))
         self.assertIn("permissions:\n  actions: read\n  contents: read\n\njobs:", text)
         discover_job = text.split("\n  discover:\n", 1)[1].split("\n  lanes:\n", 1)[0]
         self.assertNotIn("permissions", discover_job)

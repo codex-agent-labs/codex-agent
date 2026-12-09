@@ -5,6 +5,7 @@ import subprocess
 import unittest
 from ci.tests.test_contract_attestation_workflow import workflow_job
 from ci.tests.test_reviewed_workflow_publication import publication
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,7 +19,7 @@ CI = ROOT / ".github/workflows/ci.yml"
 class ContractPhase10ParentWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.parent = PARENT.read_text(encoding="utf-8")
+        cls.parent = collapse(PARENT.read_text(encoding="utf-8"))
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         cls.reviewed = publication.reviewed_workflow_closure(
             ROOT, revision, entrypoints=(publication.ENTRYPOINT, ".github/workflows/ci.yml"))
@@ -53,12 +54,12 @@ class ContractPhase10ParentWorkflowTest(unittest.TestCase):
         self.assertIn("expectedPgpKeySha256: ${{ needs.contract-phase10-pgp-authority.outputs.pgp_key_sha256 }}", maven)
         record = jobs["contract-phase10-output-record"]
         self.assertIn("phase10OutputArtifactId: ${{ needs.contract-phase10-maven.outputs.phase10OutputArtifactId }}", record)
-        child = RECORD.read_text(encoding="utf-8")
+        child = collapse(RECORD.read_text(encoding="utf-8"))
         self.assertIn("phase10OutputArtifactId:\n        value: ${{ jobs.upload.outputs.artifact_id }}", child)
         self.assertIn("phase10OutputArtifactSha256:\n        value: ${{ jobs.upload.outputs.artifact_sha256 }}", child)
 
     def test_later_record_has_independent_precheckout_control_and_token_free_signer(self):
-        child = LATER.read_text(encoding="utf-8")
+        child = collapse(LATER.read_text(encoding="utf-8"))
         self.assertIn("if: github.event_name == 'workflow_dispatch' && github.event.inputs.purpose == 'contract-phase10-record'", child)
         self.assertIn("environment: product-attestation", child)
         authority = child.index("Require independently approved completed-run control before checkout")
@@ -94,7 +95,7 @@ class ContractPhase10ParentWorkflowTest(unittest.TestCase):
         self.assertIn("if [ \"$CONTRACT_PHASE10_REQUIRED\" = true ]; then", gate)
 
     def test_later_dispatch_uses_pinned_child_and_requires_signed_record_upload(self):
-        source = CI.read_text(encoding="utf-8")
+        source = collapse(CI.read_text(encoding="utf-8"))
         job = workflow_job(source, "contract-phase10-record")
         self.assertIn("github.event_name == 'workflow_dispatch' && inputs.purpose == 'contract-phase10-record'", job)
         self.assertIn(f"    uses: {publication.PROJECT}.github/workflows/"

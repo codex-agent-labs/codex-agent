@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from ci import sdk_workflow  # Bootstrap the script-module import namespace.
 from ci import sdk_native_continuation
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class SdkIosPackageWorkflowWiringTest(unittest.TestCase):
     def setUp(self):
-        self.workflow = (ROOT / ".github/workflows/product-validation.yml").read_text()
+        self.workflow = collapse((ROOT / ".github/workflows/product-validation.yml").read_text())
 
     def job(self, name):
         match = re.search(

@@ -446,7 +446,8 @@ jobs:
             --expected-control-sha256 "$CONTROL_SHA256" \
             --expected-pgp-key-sha256 "$PGP_KEY_SHA256"
       - name: Upload exact Core Maven sidecars
-        id: upload-core
+        id: upload-core-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -456,8 +457,42 @@ jobs:
           path: ${{ runner.temp }}/sdk-maven-signed/maven-sidecars/sdk-core
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-core-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-core-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-core-retry
+        if: ${{ !cancelled() && steps.upload-core-first.outcome == 'failure' }}
+        name: Upload exact Core Maven sidecars
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-sdk-core-phase10-maven-${{ steps.approval.outputs.original_tree }}-attestation-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sdk-maven-signed/maven-sidecars/sdk-core
+          compression-level: 0
+          retention-days: 90
+      - id: upload-core
+        if: ${{ !cancelled() && steps.upload-core-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-core-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-core-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-core-first.outcome == 'success' && steps.upload-core-first.outputs.artifact-id || steps.upload-core-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-core-first.outcome == 'success' && steps.upload-core-first.outputs.artifact-digest || steps.upload-core-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-core-first.outcome == 'success' && steps.upload-core-first.outputs.artifact-url || steps.upload-core-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload-core failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
       - name: Upload exact Android Maven sidecars
-        id: upload-android
+        id: upload-android-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -467,8 +502,42 @@ jobs:
           path: ${{ runner.temp }}/sdk-maven-signed/maven-sidecars/sdk-android
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-android-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-android-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-android-retry
+        if: ${{ !cancelled() && steps.upload-android-first.outcome == 'failure' }}
+        name: Upload exact Android Maven sidecars
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-sdk-android-phase10-maven-${{ steps.approval.outputs.original_tree }}-attestation-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sdk-maven-signed/maven-sidecars/sdk-android
+          compression-level: 0
+          retention-days: 90
+      - id: upload-android
+        if: ${{ !cancelled() && steps.upload-android-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-android-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-android-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-android-first.outcome == 'success' && steps.upload-android-first.outputs.artifact-id || steps.upload-android-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-android-first.outcome == 'success' && steps.upload-android-first.outputs.artifact-digest || steps.upload-android-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-android-first.outcome == 'success' && steps.upload-android-first.outputs.artifact-url || steps.upload-android-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload-android failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
       - name: Upload exact iOS Maven sidecars
-        id: upload-ios
+        id: upload-ios-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -478,8 +547,42 @@ jobs:
           path: ${{ runner.temp }}/sdk-maven-signed/maven-sidecars/sdk-ios
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-ios-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-ios-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-ios-retry
+        if: ${{ !cancelled() && steps.upload-ios-first.outcome == 'failure' }}
+        name: Upload exact iOS Maven sidecars
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-sdk-ios-phase10-maven-${{ steps.approval.outputs.original_tree }}-attestation-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sdk-maven-signed/maven-sidecars/sdk-ios
+          compression-level: 0
+          retention-days: 90
+      - id: upload-ios
+        if: ${{ !cancelled() && steps.upload-ios-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-ios-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-ios-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-ios-first.outcome == 'success' && steps.upload-ios-first.outputs.artifact-id || steps.upload-ios-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-ios-first.outcome == 'success' && steps.upload-ios-first.outputs.artifact-digest || steps.upload-ios-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-ios-first.outcome == 'success' && steps.upload-ios-first.outputs.artifact-url || steps.upload-ios-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload-ios failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
       - name: Upload exact custody and signed-index evidence
-        id: upload-record
+        id: upload-record-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -489,8 +592,42 @@ jobs:
           path: ${{ runner.temp }}/sdk-maven-signed
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-record-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-record-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-record-retry
+        if: ${{ !cancelled() && steps.upload-record-first.outcome == 'failure' }}
+        name: Upload exact custody and signed-index evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-sdk-phase10-maven-record-${{ steps.approval.outputs.original_tree }}-attestation-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sdk-maven-signed
+          compression-level: 0
+          retention-days: 90
+      - id: upload-record
+        if: ${{ !cancelled() && steps.upload-record-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-record-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-record-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-record-first.outcome == 'success' && steps.upload-record-first.outputs.artifact-id || steps.upload-record-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-record-first.outcome == 'success' && steps.upload-record-first.outputs.artifact-digest || steps.upload-record-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-record-first.outcome == 'success' && steps.upload-record-first.outputs.artifact-url || steps.upload-record-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload-record failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
       - name: Upload exact official signed-index admission evidence
-        id: upload-index-admission
+        id: upload-index-admission-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -500,3 +637,36 @@ jobs:
           path: ${{ runner.temp }}/sdk-admitted-index
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-index-admission-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-index-admission-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-index-admission-retry
+        if: ${{ !cancelled() && steps.upload-index-admission-first.outcome == 'failure' }}
+        name: Upload exact official signed-index admission evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-sdk-phase10-maven-index-admission-${{ steps.approval.outputs.original_tree }}-attestation-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sdk-admitted-index
+          compression-level: 0
+          retention-days: 90
+      - id: upload-index-admission
+        if: ${{ !cancelled() && steps.upload-index-admission-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-index-admission-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-index-admission-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-index-admission-first.outcome == 'success' && steps.upload-index-admission-first.outputs.artifact-id || steps.upload-index-admission-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-index-admission-first.outcome == 'success' && steps.upload-index-admission-first.outputs.artifact-digest || steps.upload-index-admission-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-index-admission-first.outcome == 'success' && steps.upload-index-admission-first.outputs.artifact-url || steps.upload-index-admission-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload-index-admission failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"

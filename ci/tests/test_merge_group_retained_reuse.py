@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import impact  # noqa: E402
 import producer_scope as scope  # noqa: E402
+from ci.tests.upload_retry_shape import collapse
 
 ROOT = Path(__file__).resolve().parents[2]
 REPO = scope.REPOSITORY
@@ -900,7 +901,7 @@ class RetainedReuseTest(unittest.TestCase):
 class RetainedReuseWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.workflow = (ROOT / ".github/workflows/product-validation.yml").read_text()
+        cls.workflow = collapse((ROOT / ".github/workflows/product-validation.yml").read_text())
         cls.plan = cls.workflow.split("\n  plan:\n", 1)[1].split("\n  contract-validation:\n", 1)[0]
         cls.gate = cls.workflow.split("\n  merge-gate:\n", 1)[1]
 
@@ -1074,7 +1075,7 @@ class RetainedReuseWorkflowTest(unittest.TestCase):
 class RetainedValidationSignerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        workflow = (ROOT / ".github/workflows/product-validation.yml").read_text()
+        workflow = collapse((ROOT / ".github/workflows/product-validation.yml").read_text())
         assert workflow.count("\n  retained-validation-record:\n") == 1
         cls.workflow = workflow
         cls.signer = re.split(r"\n  [a-z][a-z0-9-]*:\n",
@@ -1273,7 +1274,7 @@ class IdTokenSignerInvariantTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.text = (ROOT / ".github/workflows/product-validation.yml").read_text()
+        cls.text = collapse((ROOT / ".github/workflows/product-validation.yml").read_text())
 
     def test_every_id_token_job_is_reviewed_and_cannot_run_tested_code(self):
         self.assertEqual([], id_token_violations(self.text))

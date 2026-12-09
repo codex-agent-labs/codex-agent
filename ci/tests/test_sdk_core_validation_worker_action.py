@@ -16,6 +16,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "ci"))
 from ci.products.inventory import canonical_json_bytes
+from ci.tests.upload_retry_shape import collapse
 
 
 KEY = "sha256:" + "a" * 64
@@ -25,7 +26,7 @@ TREE = "b" * 40
 class CoreValidationWorkerActionTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.action = (ROOT / ".github/actions/sdk-core-validation-worker/action.yml").read_text()
+        cls.action = collapse((ROOT / ".github/actions/sdk-core-validation-worker/action.yml").read_text())
 
     def script(self, step):
         match = re.search(rf"(?ms)^    - id: {re.escape(step)}\n.*?(?=^    - |\Z)", self.action)

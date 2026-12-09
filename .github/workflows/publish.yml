@@ -297,8 +297,31 @@ jobs:
           [ "$RELEASE_IS_DRAFT" != true ] || gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" = "$EXPECTED_COMMIT"
           test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false
-      - name: Upload core publication evidence
+      - id: upload-artifact-1
+        name: Upload core publication evidence
         if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: true
+          name: codex-agent-publication-core-${{ github.event.workflow_run.head_sha }}
+          path: |
+            ${{ steps.paths.outputs.identity }}/candidate-identity.txt
+            ${{ steps.paths.outputs.record }}
+            ${{ steps.paths.outputs.verification }}
+            ${{ steps.paths.outputs.payload }}/candidate-manifest.json
+            ${{ steps.paths.outputs.payload }}/${{ steps.candidate.outputs.sbomAsset }}
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-1-retry
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        name: Upload core publication evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -335,7 +358,24 @@ jobs:
           digest=$(openssl dgst -sha256 "$resolved" | awk '{print $NF}')
           printf '{"schemaVersion":1,"result":"passed","releaseTag":"%s","packageResolvedSha256":"%s"}\n' \
             "$RELEASE_TAG" "$digest" > build/reports/release-candidate/public-swift-resolution.json
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-2
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: true
+          name: codex-agent-swift-resolution-${{ needs.publish-core.outputs.candidate_commit }}
+          path: build/reports/release-candidate/public-swift-resolution.json
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-2 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-2-retry
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
           overwrite: true

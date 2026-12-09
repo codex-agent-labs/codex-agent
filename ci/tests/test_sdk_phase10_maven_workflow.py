@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from ci.tests.upload_retry_shape import collapse
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/sdk-phase10-maven-sidecars.yml"
@@ -15,7 +16,7 @@ WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/sdk-phase10-
 class SdkPhase10MavenWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.source = WORKFLOW.read_text(encoding="utf-8")
+        cls.source = collapse(WORKFLOW.read_text(encoding="utf-8"))
 
     def test_protected_independent_authority_precedes_checkout(self):
         source = self.source
@@ -156,7 +157,7 @@ class SdkPhase10MavenWorkflowTest(unittest.TestCase):
         self.assertEqual(5, source.count("overwrite: false"))
 
     def test_caller_pins_reviewed_child_and_requires_all_five_uploads(self):
-        caller = WORKFLOW.with_name("ci.yml").read_text(encoding="utf-8")
+        caller = collapse(WORKFLOW.with_name("ci.yml").read_text(encoding="utf-8"))
         child = caller.split("  sdk-phase10-maven-sidecars:\n", 1)[1].split("\n  merge-gate:", 1)[0]
         self.assertIn("inputs.purpose == 'sdk-phase10-maven-sidecars'", child)
         from ci.tests.test_reviewed_workflow_publication import publication
@@ -164,7 +165,7 @@ class SdkPhase10MavenWorkflowTest(unittest.TestCase):
         root = WORKFLOW.parents[2]
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
         closure = publication.reviewed_workflow_closure(root, head, entrypoints=(".github/workflows/ci.yml",))
-        self.assertEqual(self.source.encode(), closure[WORKFLOW.relative_to(root).as_posix()])
+        self.assertEqual(WORKFLOW.read_bytes(), closure[WORKFLOW.relative_to(root).as_posix()])
         gate = caller.split("  merge-gate:\n", 1)[1]
         script = textwrap.dedent(gate.split("        run: |\n", 1)[1])
         env = {**os.environ, "EVENT": "workflow_dispatch", "PURPOSE": "sdk-phase10-maven-sidecars",

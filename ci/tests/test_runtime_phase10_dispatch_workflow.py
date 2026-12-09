@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import unittest
 from ci.tests.test_reviewed_workflow_publication import publication
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,7 +21,7 @@ class RuntimePhase10DispatchWorkflowTest(unittest.TestCase):
             ROOT, revision, entrypoints=(publication.ENTRYPOINT, ".github/workflows/ci.yml"))
 
     def test_dispatch_pins_reviewed_child_and_skips_product_build(self):
-        source = CI.read_text(encoding="utf-8")
+        source = collapse(CI.read_text(encoding="utf-8"))
         child = source.split("  runtime-phase10-record:\n", 1)[1].split("\n  merge-gate:", 1)[0]
         self.assertIn("options: [validation, build-logic-diagnostics, sdk-catalog-custody, runtime-toolchain-capture, runtime-phase10-record, contract-phase10-record, sdk-phase10-authority, sdk-phase10-record, sdk-phase10-maven-sidecars, sdk-runtime-library-validation, runtime-library-authorizations]", source)
         self.assertIn("github.event_name == 'workflow_dispatch' && inputs.purpose == 'runtime-phase10-record'", child)
@@ -38,7 +39,7 @@ class RuntimePhase10DispatchWorkflowTest(unittest.TestCase):
         self.assertEqual(PRODUCT.read_bytes(), self.reviewed[publication.ENTRYPOINT])
 
     def test_merge_gate_requires_both_record_and_transport_uploads(self):
-        gate = CI.read_text(encoding="utf-8").split("  merge-gate:\n", 1)[1]
+        gate = collapse(CI.read_text(encoding="utf-8")).split("  merge-gate:\n", 1)[1]
         self.assertIn("needs: [product-validation, ordinary-canary, build-logic-diagnostics, sdk-failed-catalog-custody, runtime-toolchain-capture, runtime-phase10-record, contract-phase10-record, sdk-phase10-authority, sdk-phase10-record, sdk-phase10-maven-sidecars, sdk-runtime-library-validation, runtime-library-authorizations]", gate)
         self.assertIn('test "$PRODUCT_VALIDATION_RESULT" = skipped', gate)
         self.assertIn('test "$SDK_CUSTODY_RESULT" = skipped', gate)

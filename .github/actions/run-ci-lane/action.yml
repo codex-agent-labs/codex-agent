@@ -403,10 +403,29 @@ runs:
         evidence="$GITHUB_WORKSPACE/build/ci/reuse/$mode/payload/codex-agent-runtime-ios/build/apple-slice-exports"
         python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --stacktrace -PcodexAgent.candidateCommit="$VALIDATION_COMMIT" \
           "-P$property=$evidence" ":codex-agent-runtime-ios:$task"
-    - name: Transport selected production reuse to downstream jobs
+    - id: upload-artifact-1
+      name: Transport selected production reuse to downstream jobs
       if: >-
         inputs.reuse-only == 'true' && steps.reuse.outputs.reused != 'true' &&
         steps.production.outputs.reused == 'true'
+      continue-on-error: true
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        if-no-files-found: error
+        overwrite: true
+        name: codex-agent-arm64-production-transport-${{ inputs.validation-tree }}
+        path: build/ci/reuse/production
+        compression-level: 0
+        retention-days: 1
+    - name: Wait before retrying an artifact upload lost to the runner network
+      if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+      shell: bash
+      run: |
+        echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+        sleep 30
+    - id: upload-artifact-1-retry
+      if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+      name: Transport selected production reuse to downstream jobs
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         if-no-files-found: error
@@ -575,11 +594,30 @@ runs:
           --output build/ci/production-lane \
           --artifact-name "codex-agent-ci-$LANE-production-$TREE" --production-only \
           "${producer[@]}"
-    - name: Upload reusable production after a later validation failure
+    - id: upload-artifact-2
+      name: Upload reusable production after a later validation failure
       if: >-
         inputs.reuse-only != 'true' && steps.reuse.outputs.reused != 'true' &&
         (inputs.production-prepared == 'true' || steps.production-execution.outcome == 'success') &&
         steps.execution.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        if-no-files-found: error
+        overwrite: true
+        name: codex-agent-ci-${{ inputs.lane }}-production-${{ inputs.validation-tree }}
+        path: build/ci/production-lane
+        compression-level: 0
+        retention-days: 90
+    - name: Wait before retrying an artifact upload lost to the runner network
+      if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+      shell: bash
+      run: |
+        echo 'artifact-upload-retry: upload-artifact-2 failed; retrying in 30s'
+        sleep 30
+    - id: upload-artifact-2-retry
+      if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+      name: Upload reusable production after a later validation failure
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         if-no-files-found: error
@@ -662,12 +700,13 @@ runs:
           [ "${{ inputs.tooling-purpose }}" != runtime-package ] || suffix=-runtime-package
           printf 'artifact_name=codex-agent-ci-%s%s-%s\npath=build/ci/lane\n' "$LANE" "$suffix" "$TREE" >> "$GITHUB_OUTPUT"
         fi
-    - id: upload_lane
+    - id: upload_lane_first
       if: >-
         steps.reuse.outputs.reused == 'true' ||
         (inputs.reuse-only != 'true' &&
         steps.production-execution.outcome != 'failure' &&
         steps.execution.outcome != 'failure')
+      continue-on-error: true
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         if-no-files-found: error
@@ -676,8 +715,59 @@ runs:
         path: ${{ steps.identity.outputs.path }}
         compression-level: 0
         retention-days: 90
-    - name: Preserve qualified native originals separately from current transport
+    - name: Wait before retrying an artifact upload lost to the runner network
+      if: ${{ !cancelled() && steps.upload_lane_first.outcome == 'failure' }}
+      shell: bash
+      run: |
+        echo 'artifact-upload-retry: upload_lane_first failed; retrying in 30s'
+        sleep 30
+    - id: upload_lane_retry
+      if: ${{ !cancelled() && steps.upload_lane_first.outcome == 'failure' }}
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        if-no-files-found: error
+        overwrite: ${{ inputs.tooling-purpose != 'runtime-package' }}
+        name: ${{ steps.identity.outputs.artifact_name }}
+        path: ${{ steps.identity.outputs.path }}
+        compression-level: 0
+        retention-days: 90
+    - id: upload_lane
+      if: ${{ !cancelled() && steps.upload_lane_first.outcome != 'skipped' }}
+      shell: bash
+      env:
+        FIRST_OUTCOME: ${{ steps.upload_lane_first.outcome }}
+        RETRY_OUTCOME: ${{ steps.upload_lane_retry.outcome }}
+        ARTIFACT_ID: ${{ steps.upload_lane_first.outcome == 'success' && steps.upload_lane_first.outputs.artifact-id || steps.upload_lane_retry.outputs.artifact-id }}
+        ARTIFACT_DIGEST: ${{ steps.upload_lane_first.outcome == 'success' && steps.upload_lane_first.outputs.artifact-digest || steps.upload_lane_retry.outputs.artifact-digest }}
+        ARTIFACT_URL: ${{ steps.upload_lane_first.outcome == 'success' && steps.upload_lane_first.outputs.artifact-url || steps.upload_lane_retry.outputs.artifact-url }}
+      run: |
+        if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+          echo "artifact-upload-retry: upload_lane failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+          exit 1
+        fi
+        { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+    - id: upload-artifact-3
+      name: Preserve qualified native originals separately from current transport
       if: steps.reuse.outputs.reused == 'true' && steps.reuse.outputs.native_qualification_path != ''
+      continue-on-error: true
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: codex-agent-sdk-native-qualified-${{ inputs.lane }}-${{ inputs.validation-tree }}-attempt-${{ github.run_attempt }}
+        path: ${{ steps.reuse.outputs.native_qualification_path }}
+        if-no-files-found: error
+        overwrite: false
+        include-hidden-files: true
+        compression-level: 0
+        retention-days: 90
+    - name: Wait before retrying an artifact upload lost to the runner network
+      if: ${{ !cancelled() && steps.upload-artifact-3.outcome == 'failure' }}
+      shell: bash
+      run: |
+        echo 'artifact-upload-retry: upload-artifact-3 failed; retrying in 30s'
+        sleep 30
+    - id: upload-artifact-3-retry
+      if: ${{ !cancelled() && steps.upload-artifact-3.outcome == 'failure' }}
+      name: Preserve qualified native originals separately from current transport
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: codex-agent-sdk-native-qualified-${{ inputs.lane }}-${{ inputs.validation-tree }}-attempt-${{ github.run_attempt }}
@@ -738,7 +828,29 @@ runs:
         path: build/ci/cache-seed-cargo
         compression-level: 0
         retention-days: 90
-    - if: inputs.reuse-only != 'true' && always() && runner.os == 'macOS'
+    - id: upload-artifact-4
+      if: inputs.reuse-only != 'true' && always() && runner.os == 'macOS'
+      continue-on-error: true
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        if-no-files-found: ignore
+        overwrite: true
+        name: codex-agent-diagnostics-${{ inputs.lane }}-${{ inputs.validation-tree }}-${{ github.run_attempt }}
+        path: |
+          **/build/reports/**
+          **/build/test-results/**
+          **/*.xcresult/**
+          **/*summary*.json
+        compression-level: 6
+        retention-days: 30
+    - name: Wait before retrying an artifact upload lost to the runner network
+      if: ${{ !cancelled() && steps.upload-artifact-4.outcome == 'failure' }}
+      shell: bash
+      run: |
+        echo 'artifact-upload-retry: upload-artifact-4 failed; retrying in 30s'
+        sleep 30
+    - id: upload-artifact-4-retry
+      if: ${{ !cancelled() && steps.upload-artifact-4.outcome == 'failure' }}
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         if-no-files-found: ignore

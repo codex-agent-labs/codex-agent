@@ -392,8 +392,10 @@ runs:
               *(value for name, item in capture_fields.items() for value in ('--' + name, item))],
               _continuation=validate)
           PY
-    - name: Retain exact external Dart provisioning diagnostics, including failures
+    - id: upload-artifact-1
+      name: Retain exact external Dart provisioning diagnostics, including failures
       if: always() && steps.identity.outcome == 'success' && steps.execute.outputs.dart_diagnostics != ''
+      continue-on-error: true
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: codex-agent-sdk-dart-dependencies-validation-${{ inputs.target }}-${{ steps.identity.outputs.key_hex }}-${{ inputs.tree }}-attempt-${{ github.run_attempt }}
@@ -403,7 +405,52 @@ runs:
         include-hidden-files: true
         compression-level: 0
         retention-days: 90
-    - if: always() && steps.identity.outcome == 'success'
+    - name: Wait before retrying an artifact upload lost to the runner network
+      if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+      shell: bash
+      run: |
+        echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+        sleep 30
+    - id: upload-artifact-1-retry
+      if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+      name: Retain exact external Dart provisioning diagnostics, including failures
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: codex-agent-sdk-dart-dependencies-validation-${{ inputs.target }}-${{ steps.identity.outputs.key_hex }}-${{ inputs.tree }}-attempt-${{ github.run_attempt }}
+        path: ${{ steps.execute.outputs.dart_diagnostics }}
+        if-no-files-found: warn
+        overwrite: false
+        include-hidden-files: true
+        compression-level: 0
+        retention-days: 90
+    - id: upload-artifact-2
+      if: always() && steps.identity.outcome == 'success'
+      continue-on-error: true
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: codex-agent-sdk-worker-${{ inputs.component }}-validation-${{ inputs.target }}-${{ steps.identity.outputs.key_hex }}-${{ inputs.tree }}-attempt-${{ github.run_attempt }}
+        # Successful originals already retain these inputs in the full evidence
+        # carrier. Keep failed workers intact for diagnosis; never prune originals.
+        path: |
+          build/sdk-worker
+          ${{ steps.execute.outcome == 'success' && '!build/sdk-worker/inputs' || '' }}
+          ${{ steps.execute.outcome == 'success' && '!build/sdk-worker/runtime-stages' || '' }}
+          ${{ steps.execute.outcome == 'success' && '!build/sdk-worker/package-inputs' || '' }}
+          ${{ steps.execute.outcome == 'success' && '!build/sdk-worker/prepared-upload/original' || '' }}
+          ${{ steps.execute.outcome == 'success' && '!build/sdk-worker/prepared-upload/transport.zip' || '' }}
+        if-no-files-found: warn
+        overwrite: false
+        include-hidden-files: true
+        compression-level: 0
+        retention-days: 90
+    - name: Wait before retrying an artifact upload lost to the runner network
+      if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+      shell: bash
+      run: |
+        echo 'artifact-upload-retry: upload-artifact-2 failed; retrying in 30s'
+        sleep 30
+    - id: upload-artifact-2-retry
+      if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: codex-agent-sdk-worker-${{ inputs.component }}-validation-${{ inputs.target }}-${{ steps.identity.outputs.key_hex }}-${{ inputs.tree }}-attempt-${{ github.run_attempt }}

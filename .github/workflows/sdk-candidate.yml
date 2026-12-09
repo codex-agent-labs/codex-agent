@@ -117,7 +117,27 @@ jobs:
             --object-pins "$RUNNER_TEMP/sdk-candidate-object-pins.json" \
             --workspace "$RUNNER_TEMP/sdk-candidate" \
             --trusted-repository trusted-source --landed-repository landed-source
-      - name: Retain only the verified unchanged candidate bytes
+      - id: upload-artifact-1
+        name: Retain only the verified unchanged candidate bytes
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-sdk-candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sdk-candidate/candidate
+          if-no-files-found: error
+          include-hidden-files: true
+          overwrite: false
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-1-retry
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        name: Retain only the verified unchanged candidate bytes
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-sdk-candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
