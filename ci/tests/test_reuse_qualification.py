@@ -1,11 +1,13 @@
 """Envelope tamper checks; native cryptography is exercised by hosted proof."""
 import copy
+import io
 import json
 from pathlib import Path
 import subprocess
 import os
 import shutil
 import sys
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -91,17 +93,32 @@ class ReuseQualificationTest(unittest.TestCase):
             archive = root / "fixture.zip"
             with zipfile.ZipFile(archive, "w") as output:
                 output.writestr("bin/gh.exe", b"fixture, not a genuine executable")
+                output.writestr("LICENSE", b"fixture")
+            linux_archive = root / "fixture.tar.gz"
+            with tarfile.open(linux_archive, "w:gz") as output:
+                for member, body in (("gh_fixture/bin/gh", b"linux fixture"), ("gh_fixture/LICENSE", b"fixture")):
+                    info = tarfile.TarInfo(member)
+                    info.size = len(body)
+                    output.addfile(info, io.BytesIO(body))
             pinned = "ae64e556ecc240b200f7eba60d550e4bb60d78e860e69dd88c449405b86067f4"
+            linux_pinned = "bb766f710eef8ede859c18578c72c327597cd4c8a85b06001b1f3843c6019386"
             source = installer.read_text()
             self.assertEqual(1, source.count(pinned))
+            self.assertEqual(1, source.count(linux_pinned))
             installer = root / "install-fixture.sh"
-            installer.write_text(source.replace(pinned, sha256_bytes(archive.read_bytes()).removeprefix("sha256:")))
+            installer.write_text(source.replace(pinned, sha256_bytes(archive.read_bytes()).removeprefix("sha256:"))
+                                 .replace(linux_pinned, sha256_bytes(linux_archive.read_bytes()).removeprefix("sha256:")))
             corrupted = root / "corrupted.zip"
             corrupted.write_bytes(archive.read_bytes() + b"tampered")
             scripts = {
                 "uname": 'if [ "$1" = -s ]; then echo "$TEST_OS"; else echo x86_64; fi',
                 "curl": 'for argument; do destination="$argument"; done; cp "$TEST_ARCHIVE" "$destination"',
                 "shasum": 'echo "shasum unavailable" >&2; exit 127',
+                # S85 try 5 (job 148426091592): the Windows image dropped unzip from Git Bash; extraction may use
+                # only the Python the digest check already needs.
+                "unzip": 'echo "unzip unavailable" >&2; exit 127',
+                "tar": 'echo "tar unavailable" >&2; exit 127',
+                "find": 'echo "find unavailable" >&2; exit 127',
             }
             for name, body in scripts.items():
                 command = commands / name
@@ -109,12 +126,14 @@ class ReuseQualificationTest(unittest.TestCase):
                 command.chmod(0o755)
             for name, os_name, hash_ok in (("windows", "MINGW64_NT-10.0-20348", "true"),
                                           ("bad-hash", "MINGW64_NT-10.0-20348", "false"),
+                                          ("linux", "Linux", "true"),
                                           ("unknown", "Unknown", "true")):
                 with self.subTest(name=name):
                     work = root / name
                     work.mkdir()
+                    fetched = linux_archive if name == "linux" else archive if hash_ok == "true" else corrupted
                     environment = {**os.environ, "PATH": str(commands) + os.pathsep + os.environ["PATH"],
-                        "TEST_OS": os_name, "TEST_ARCHIVE": str(archive if hash_ok == "true" else corrupted),
+                        "TEST_OS": os_name, "TEST_ARCHIVE": str(fetched),
                         "RUNNER_TEMP": str(work), "GITHUB_PATH": str(work / "path"),
                         "GITHUB_OUTPUT": str(work / "output")}
                     result = subprocess.run(["bash", str(installer)], env=environment,
@@ -123,7 +142,14 @@ class ReuseQualificationTest(unittest.TestCase):
                     self.assertEqual(0 if name != "bad-hash" else 1, result.returncode, result.stderr)
                     self.assertEqual(name == "windows", binary.exists())
                     if name == "windows":
+                        self.assertEqual(b"fixture, not a genuine executable", binary.read_bytes())
                         self.assertEqual(str(binary.parent) + "\n", (work / "path").read_text())
+                        self.assertEqual("supported=true\n", (work / "output").read_text())
+                    elif name == "linux":
+                        linux_binary = work / "reuse-qualification-gh/bin/gh"
+                        self.assertEqual(b"linux fixture", linux_binary.read_bytes())
+                        self.assertTrue(os.access(linux_binary, os.X_OK))
+                        self.assertEqual(str(linux_binary.parent) + "\n", (work / "path").read_text())
                         self.assertEqual("supported=true\n", (work / "output").read_text())
                     elif name == "unknown":
                         self.assertEqual("supported=false\n", (work / "output").read_text())

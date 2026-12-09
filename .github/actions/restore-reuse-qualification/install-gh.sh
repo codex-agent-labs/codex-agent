@@ -32,7 +32,8 @@ case "$(uname -s)/$(uname -m)" in
 esac
 directory="$RUNNER_TEMP/reuse-qualification-gh"
 mkdir "$directory"
-curl --fail --location --silent --show-error \
+# S85 try 5: one lost connection must not cost the job; the pinned SHA-256 below still decides.
+curl --fail --location --silent --show-error --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 \
   "https://github.com/cli/cli/releases/download/v2.102.0/$asset" -o "$directory/$asset"
 python3 - "$directory/$asset" "$digest" <<'PY'
 import hashlib, sys
@@ -40,12 +41,32 @@ with open(sys.argv[1], 'rb') as archive:
     if hashlib.file_digest(archive, 'sha256').hexdigest() != sys.argv[2]:
         raise SystemExit('Native gh archive differs from its pinned SHA-256')
 PY
-if [[ "$asset" == *.zip ]]; then
-  unzip -q "$directory/$asset" "*bin/$executable" -d "$directory"
-else
-  tar -xzf "$directory/$asset" -C "$directory" --wildcards '*/bin/gh'
-fi
-binary=$(find "$directory" -type f -path "*/bin/$executable")
-test -n "$binary"
+# S85 try 5 (job 148426091592): windows-2025-vs2026 20261207.335.1 dropped unzip from Git Bash, which
+# 20261129.326.1 still had. Extraction uses only the Python already required above, never an image tool:
+# exactly one regular bin/<executable> member, written to a fixed path.
+binary=$(python3 - "$directory/$asset" "$directory" "$executable" <<'PY'
+import pathlib, sys, tarfile, zipfile
+archive, directory, executable = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+def wanted(name):
+    parts = pathlib.PurePosixPath(name).parts
+    return len(parts) >= 2 and parts[-2:] == ('bin', executable) and '..' not in parts and not name.startswith('/')
+if archive.name.endswith('.zip'):
+    with zipfile.ZipFile(archive) as bundle:
+        members = [item for item in bundle.infolist() if not item.is_dir() and wanted(item.filename)]
+        payload = bundle.read(members[0]) if len(members) == 1 else None
+else:
+    with tarfile.open(archive, 'r:gz') as bundle:
+        members = [item for item in bundle.getmembers() if item.isfile() and wanted(item.name)]
+        payload = bundle.extractfile(members[0]).read() if len(members) == 1 else None
+if payload is None:
+    raise SystemExit(f'Native gh archive holds {len(members)} bin/{executable} files, not exactly one')
+target = directory / 'bin' / executable
+target.parent.mkdir()
+target.write_bytes(payload)
+target.chmod(0o755)
+sys.stdout.write(str(target))  # no newline: Windows text mode would add a carriage return
+PY
+)
+test -f "$binary"
 echo "$(dirname "$binary")" >> "$GITHUB_PATH"
 echo 'supported=true' >> "$GITHUB_OUTPUT"
