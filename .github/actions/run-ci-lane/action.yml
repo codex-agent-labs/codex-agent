@@ -480,7 +480,18 @@ runs:
         if [ "${{ inputs.contract-tooling-only }}" = true ]; then
           case "${{ inputs.tooling-purpose }}" in
             full)
-              python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --init-script "$PWD/.github/actions/run-ci-lane/release_tooling.init.gradle" :build-logic:releaseToolingJar --info --stacktrace
+              # S85 (job 148212717460): Maven Central refused kotlin-stdlib 2.2.0 to this runner (HTTP 429) for the
+              # whole 30-minute retry window, and an unverified build may never read the mirror. The tooling jar
+              # therefore resolves strictly against the reviewed root pins (as the root plugin provisioning does,
+              # S71), so the shared retry reads Maven Central's mirror first and switches hosts on refusal; every
+              # artifact and metadata file is still pinned by sha256. The pins apply to this command only.
+              (
+                set -euo pipefail
+                test ! -e gradle/verification-metadata.xml
+                cp .github/actions/run-ci-lane/root-configuration-verification-metadata.xml gradle/verification-metadata.xml
+                trap 'rm -f gradle/verification-metadata.xml' EXIT
+                python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --dependency-verification=strict --init-script "$PWD/.github/actions/run-ci-lane/release_tooling.init.gradle" :build-logic:releaseToolingJar --info --stacktrace
+              )
               python3 -B -m unittest ci.tests.test_tooling_apple_classpath
               ;;
             runtime-package)

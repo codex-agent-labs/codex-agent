@@ -186,19 +186,33 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
             gradle = Path(temporary) / "gradlew"
             gradle.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "' + str(log) + '"\n')
             gradle.chmod(0o755)
+            pins = Path(temporary) / ".github/actions/run-ci-lane/root-configuration-verification-metadata.xml"
+            pins.parent.mkdir(parents=True)
+            pins.write_text("<reviewed root pins/>\n")
+            (Path(temporary) / "gradle").mkdir()
+            installed = Path(temporary) / "gradle/verification-metadata.xml"
             checker = Path(temporary) / "python3"
             checks = Path(temporary) / "checks"
-            checker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "' + str(checks) + '"\n')
+            # Records each call and whether the reviewed root pins were installed while it ran.
+            checker.write_text('#!/bin/sh\nprintf "%s pins=%s\\n" "$*" "$(cat gradle/verification-metadata.xml '
+                               '2>/dev/null || echo none)" >> "' + str(checks) + '"\n')
             checker.chmod(0o755)
             environment = {**os.environ, "PATH": temporary + os.pathsep + os.environ["PATH"]}
             subprocess.run(["bash", "-e", "-c", script], cwd=temporary, env=environment, check=True)
-            # The tooling build runs through run-ci-lane/gradle_retry.py (S57: Maven Central 429), then the classpath check.
+            # S85: the tooling build resolves strictly against the reviewed root pins through run-ci-lane/gradle_retry.py
+            # (S57/S85: Maven Central 429), so the retry may read the mirror; the pins exist for that command only.
             self.assertFalse(log.exists())
-            self.assertEqual(f"-B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --init-script {Path(temporary).resolve()}/.github/actions/run-ci-lane/release_tooling.init.gradle :build-logic:releaseToolingJar --info --stacktrace\n"
-                             "-B -m unittest ci.tests.test_tooling_apple_classpath\n", checks.read_text())
+            self.assertEqual(f"-B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --dependency-verification=strict --init-script {Path(temporary).resolve()}/.github/actions/run-ci-lane/release_tooling.init.gradle :build-logic:releaseToolingJar --info --stacktrace pins=<reviewed root pins/>\n"
+                             "-B -m unittest ci.tests.test_tooling_apple_classpath pins=none\n", checks.read_text())
+            self.assertFalse(installed.exists())
             checker.write_text("#!/bin/sh\nexit 7\n")
             failed = subprocess.run(["bash", "-e", "-c", script], cwd=temporary, env=environment)
             self.assertEqual(7, failed.returncode)
+            self.assertFalse(installed.exists())
+            installed.write_text("stale pins\n")
+            refused = subprocess.run(["bash", "-e", "-c", script], cwd=temporary, env=environment)
+            self.assertNotEqual(0, refused.returncode)
+            self.assertEqual("stale pins\n", installed.read_text())
         for step, end in (("contract-product", "contract-product-shard"), ("execution", "runtime-validation-handoff")):
             self.assertIn("inputs.contract-tooling-only != 'true'", action.split("    - id: " + step + "\n", 1)[1].split("    - id: " + end + "\n", 1)[0])
         self.assertIn('forced=(--production-only)', action)
