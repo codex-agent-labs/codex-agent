@@ -1,7 +1,6 @@
 """Workflow matrix selection for a missing authenticated tooling release."""
 
 import json
-import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -219,14 +218,18 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
             refused = subprocess.run(["bash", "-e", "-c", script], cwd=temporary, env=environment)
             self.assertNotEqual(0, refused.returncode)
             self.assertEqual("stale pins\n", installed.read_text())
-        # The offline view is the build-logic suite's S72 view (same body), so it only reads what a mirrored fetch cached.
+        # S85 try 4 (job 148373172924): the offline view reads the mirror first, exactly as the strict prefetch did,
+        # and Central only after it, because a restored runner cache can hold Central-keyed metadata without files.
         view = (WORKFLOW.parents[1] / "actions/run-ci-lane/maven-central-mirror-offline.init.gradle").read_text()
-        spec = importlib.util.spec_from_file_location(
-            "build_logic_tests_view", WORKFLOW.parents[1] / "actions/run-ci-lane/build-logic-tests.py")
-        suite = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(suite)
-        self.assertEqual(suite._OFFLINE_MIRROR_VIEW.split("\n", 1)[1], view.split("\n", 2)[2])
         self.assertIn("if (!gradle.startParameter.offline) {\n    return\n}", view)
+        self.assertIn("def central = 'https://repo.maven.apache.org/maven2'\n"
+                      "def mirror = new URI('https://maven-central.storage-download.googleapis.com/maven2/')\n", view)
+        self.assertIn("if (repository.name != fallback && repository.url.toString().replaceAll('/+$', '') == central) {\n"
+                      "            repository.url = mirror\n"
+                      "            handler.maven {\n"
+                      "                name = fallback\n"
+                      "                url = new URI(central + '/')\n", view)
+        self.assertNotIn("handler.maven { url = mirror }", view)
         for step, end in (("contract-product", "contract-product-shard"), ("execution", "runtime-validation-handoff")):
             self.assertIn("inputs.contract-tooling-only != 'true'", action.split("    - id: " + step + "\n", 1)[1].split("    - id: " + end + "\n", 1)[0])
         self.assertIn('forced=(--production-only)', action)
