@@ -237,7 +237,8 @@ jobs:
             --original-run-id "$ORIGINAL_RUN_ID" --original-run-attempt "$ORIGINAL_RUN_ATTEMPT" \
             --expected-pgp-key-sha256 "$PGP_SHA256"
       - name: Preserve exact original sidecar transport externally
-        id: upload_transport
+        id: upload_transport_first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -247,8 +248,42 @@ jobs:
           path: ${{ runner.temp }}/runtime-sidecar-capture
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_transport_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_transport_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_transport_retry
+        if: ${{ !cancelled() && steps.upload_transport_first.outcome == 'failure' }}
+        name: Preserve exact original sidecar transport externally
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-runtime-phase10-sidecar-transport-${{ steps.authority.outputs.validationTree }}-attestation-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-sidecar-capture
+          compression-level: 0
+          retention-days: 90
+      - id: upload_transport
+        if: ${{ !cancelled() && steps.upload_transport_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_transport_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_transport_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_transport_first.outcome == 'success' && steps.upload_transport_first.outputs.artifact-id || steps.upload_transport_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_transport_first.outcome == 'success' && steps.upload_transport_first.outputs.artifact-digest || steps.upload_transport_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_transport_first.outcome == 'success' && steps.upload_transport_first.outputs.artifact-url || steps.upload_transport_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_transport failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
       - name: Preserve exact signed Runtime record
-        id: upload_record
+        id: upload_record_first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -258,3 +293,36 @@ jobs:
           path: ${{ runner.temp }}/runtime-verified-record
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_record_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_record_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_record_retry
+        if: ${{ !cancelled() && steps.upload_record_first.outcome == 'failure' }}
+        name: Preserve exact signed Runtime record
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-runtime-phase10-output-record-${{ steps.authority.outputs.validationTree }}-attestation-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-verified-record
+          compression-level: 0
+          retention-days: 90
+      - id: upload_record
+        if: ${{ !cancelled() && steps.upload_record_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_record_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_record_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_record_first.outcome == 'success' && steps.upload_record_first.outputs.artifact-id || steps.upload_record_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_record_first.outcome == 'success' && steps.upload_record_first.outputs.artifact-digest || steps.upload_record_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_record_first.outcome == 'success' && steps.upload_record_first.outputs.artifact-url || steps.upload_record_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_record failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"

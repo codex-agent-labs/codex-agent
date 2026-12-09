@@ -107,7 +107,9 @@ jobs:
             --artifact-id "$ARTIFACT_ID" --artifact-sha256 "$ARTIFACT_SHA256" \
             --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" \
             --completed-frozen-policy "${CODEX_AGENT_COMPLETED_REUSE_POLICY:?native authority required}"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-1
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-retained-native-source-${{ matrix.target }}-${{ inputs.validationTree }}-attempt-${{ github.run_attempt }}
           path: build/ci/retained-source-tests/native-${{ matrix.target }}/controls
@@ -115,7 +117,41 @@ jobs:
           overwrite: false
           compression-level: 0
           retention-days: 90
-      - if: failure()
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-1-retry
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-retained-native-source-${{ matrix.target }}-${{ inputs.validationTree }}-attempt-${{ github.run_attempt }}
+          path: build/ci/retained-source-tests/native-${{ matrix.target }}/controls
+          if-no-files-found: error
+          overwrite: false
+          compression-level: 0
+          retention-days: 90
+      - id: upload-artifact-2
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-retained-native-source-diagnostics-${{ matrix.target }}-${{ inputs.validationTree }}-attempt-${{ github.run_attempt }}
+          path: build/ci/retained-source-tests/native-${{ matrix.target }}/failure.log
+          if-no-files-found: warn
+          overwrite: false
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-2 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-2-retry
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-retained-native-source-diagnostics-${{ matrix.target }}-${{ inputs.validationTree }}-attempt-${{ github.run_attempt }}

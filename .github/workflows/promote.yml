@@ -57,7 +57,26 @@ jobs:
           --final-commit "$GITHUB_SHA"
           --output build/promotion
           --github-output "$GITHUB_OUTPUT"
-      - if: steps.discover.outputs.already_promoted != 'true'
+      - id: upload-artifact-1
+        if: steps.discover.outputs.already_promoted != 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: true
+          include-hidden-files: true
+          name: codex-agent-promotion-handoff-${{ github.sha }}-${{ github.run_id }}
+          path: build/promotion
+          compression-level: 0
+          retention-days: 1
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-1-retry
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -98,7 +117,26 @@ jobs:
           --aggregate build/promotion/source/validation-receipt.json
           --root build/promotion/lane
           --lane "${{ matrix.lane }}"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-2
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: true
+          include-hidden-files: true
+          name: ${{ matrix.promotedArtifactName }}
+          path: build/promotion/lane
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-2 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-2-retry
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
           overwrite: true
@@ -223,7 +261,9 @@ jobs:
           --output build/promotion/source/promotion-receipt.json
           --run-id "$GITHUB_RUN_ID"
           --run-attempt "$GITHUB_RUN_ATTEMPT"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-3
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
           overwrite: true
@@ -232,7 +272,26 @@ jobs:
           path: build/promotion/plan
           compression-level: 0
           retention-days: 90
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-3.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-3 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-3-retry
+        if: ${{ !cancelled() && steps.upload-artifact-3.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: true
+          include-hidden-files: true
+          name: codex-agent-promoted-inventories-${{ github.sha }}
+          path: build/promotion/plan
+          compression-level: 0
+          retention-days: 90
+      - id: upload-artifact-4
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
           overwrite: true
@@ -241,7 +300,60 @@ jobs:
           path: build/promotion/native-wrapper-packages
           compression-level: 0
           retention-days: 90
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-4.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-4 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-4-retry
+        if: ${{ !cancelled() && steps.upload-artifact-4.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: true
+          include-hidden-files: true
+          name: codex-agent-promoted-native-wrapper-packages-${{ github.sha }}
+          path: build/promotion/native-wrapper-packages
+          compression-level: 0
+          retention-days: 90
+      - id: upload-artifact-5
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: true
+          include-hidden-files: true
+          name: ${{ needs.discover.outputs.promoted_aggregate }}
+          path: |
+            build/promotion/source/impact-plan.json
+            build/promotion/source/validation-receipt.json
+            build/promotion/source/promotion-receipt.json
+            build/promotion/source/canonical-api.json
+            build/promotion/source/canonical-coverage.json
+            build/promotion/source/kotlin-parity.json
+            build/promotion/source/java-parity.json
+            build/promotion/source/javascript-typescript-parity.json
+            build/promotion/source/swift-parity.json
+            build/promotion/source/objective-c-parity.json
+            build/promotion/source/c-abi-parity.json
+            build/promotion/source/python-parity.json
+            build/promotion/source/csharp-parity.json
+            build/promotion/source/rust-parity.json
+            build/promotion/source/cpp-parity.json
+            build/promotion/source/dart-parity.json
+            build/promotion/source/binding-obligations-m11.json
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-5.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-5 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-5-retry
+        if: ${{ !cancelled() && steps.upload-artifact-5.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
           overwrite: true

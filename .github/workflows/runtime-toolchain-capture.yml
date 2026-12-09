@@ -144,7 +144,25 @@ jobs:
             --kotlin-plugin-jar "$(jq -r .plugin "$paths")" \
             --native-archive "$(jq -r .archive "$paths")" \
             --output "build/ci/toolchain-observation/$PROFILE-$ROLE.json"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-1
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-runtime-toolchain-${{ matrix.profile }}-${{ matrix.role }}-${{ inputs.validationTree }}
+          path: build/ci/toolchain-observation/${{ matrix.profile }}-${{ matrix.role }}.json
+          compression-level: 0
+          retention-days: 30
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-1-retry
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
           overwrite: false
@@ -264,7 +282,26 @@ jobs:
             --directory "$capture" \
             --repository-revision "$VALIDATION_COMMIT" \
             --repository-tree "$VALIDATION_TREE"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-2
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-runtime-toolchain-capture-${{ inputs.validationTree }}
+          path: build/ci/runtime-toolchain-capture
+          compression-level: 0
+          retention-days: 30
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-2 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-2-retry
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
           overwrite: false

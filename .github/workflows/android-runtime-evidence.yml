@@ -298,7 +298,25 @@ jobs:
           mkdir -p build/ci/firebase/results
           cp "${{ steps.firebase.outputs.matrix }}" build/ci/firebase/matrix.json
           cp -R "${{ steps.firebase.outputs.results }}/." build/ci/firebase/results/
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-1
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-ci-android-firebase-${{ inputs.candidateCommit }}
+          path: build/ci/firebase
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-1-retry
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
           overwrite: false
@@ -397,7 +415,25 @@ jobs:
           --plan build/ci/plan/impact-plan.json
           --source tooling/android-runtime-evidence/build/reports/firebase-android-runtime-evidence
           --destination build/ci/android-final
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-2
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: ${{ !inputs.apkConsumer }}
+          name: ${{ format('codex-agent-ci-android-{0}', needs.firebase-arm64-runtime.outputs.candidate_tree) }}
+          path: ${{ inputs.apkConsumer && 'build/ci/android-final' || 'build/ci/android' }}
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-2 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-2-retry
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
           overwrite: ${{ !inputs.apkConsumer }}

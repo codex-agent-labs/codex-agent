@@ -367,7 +367,24 @@ jobs:
           if [ "$SHARD" = 0 ]; then lint=(--actionlint "$HOME/go/bin/actionlint"); fi
           python3 ci/tests/source_checks.py run-shard --shard "$SHARD" --shards 8 \
             --report "$RUNNER_TEMP/source-check-shard/shard-$SHARD.json" "${lint[@]}"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-1
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-source-check-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/source-check-shard/shard-${{ matrix.shard }}.json
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 7
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-1-retry
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-source-check-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/source-check-shard/shard-${{ matrix.shard }}.json
@@ -700,8 +717,28 @@ jobs:
           --repository-root "$GITHUB_WORKSPACE"
           --tooling-policy "$TEST_TOOLING_POLICY"
           --policy-revision "$TEST_POLICY_REVISION"
-      - name: Preserve build-logic test diagnostics
+      - id: upload-artifact-2
+        name: Preserve build-logic test diagnostics
         if: always() && steps.build-logic.outcome != 'success' && steps.build-logic.outcome != 'skipped' && hashFiles('gradle/build-logic/build/test-results/test/TEST-*.xml', 'runtime/build-logic/build/test-results/test/TEST-*.xml') != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-build-logic-test-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            gradle/build-logic/build/test-results/test/TEST-*.xml
+            runtime/build-logic/build/test-results/test/TEST-*.xml
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-2 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-2-retry
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        name: Preserve build-logic test diagnostics
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-build-logic-test-results-${{ github.run_id }}-${{ github.run_attempt }}
@@ -926,7 +963,8 @@ jobs:
                   'searchIntroduction': introduction, 'searchFloor': search_floor, 'searchSince': since, 'searchedRunIds': list(run_ids)}))
               github_output(Path(os.environ['GITHUB_OUTPUT']), values)
           PYTHON
-      - id: upload_plan_control
+      - id: upload_plan_control_first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -935,7 +973,39 @@ jobs:
           path: build/ci/impact-plan.json
           compression-level: 0
           retention-days: 90
-      - id: upload_plan
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_plan_control_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_plan_control_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_plan_control_retry
+        if: ${{ !cancelled() && steps.upload_plan_control_first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-ci-plan-control-${{ steps.impact.outputs.validation_tree }}
+          path: build/ci/impact-plan.json
+          compression-level: 0
+          retention-days: 90
+      - id: upload_plan_control
+        if: ${{ !cancelled() && steps.upload_plan_control_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_plan_control_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_plan_control_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_plan_control_first.outcome == 'success' && steps.upload_plan_control_first.outputs.artifact-id || steps.upload_plan_control_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_plan_control_first.outcome == 'success' && steps.upload_plan_control_first.outputs.artifact-digest || steps.upload_plan_control_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_plan_control_first.outcome == 'success' && steps.upload_plan_control_first.outputs.artifact-url || steps.upload_plan_control_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_plan_control failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+      - id: upload_plan_first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -944,6 +1014,37 @@ jobs:
           path: build/ci
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_plan_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_plan_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_plan_retry
+        if: ${{ !cancelled() && steps.upload_plan_first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-ci-plan-${{ steps.impact.outputs.validation_tree }}
+          path: build/ci
+          compression-level: 0
+          retention-days: 90
+      - id: upload_plan
+        if: ${{ !cancelled() && steps.upload_plan_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_plan_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_plan_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_plan_first.outcome == 'success' && steps.upload_plan_first.outputs.artifact-id || steps.upload_plan_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_plan_first.outcome == 'success' && steps.upload_plan_first.outputs.artifact-digest || steps.upload_plan_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_plan_first.outcome == 'success' && steps.upload_plan_first.outputs.artifact-url || steps.upload_plan_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_plan failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   plan:
     if: always() && !inputs.toolingOnly
@@ -1482,8 +1583,9 @@ jobs:
           if decisions['ready'] != [] or decisions['preparation']['preparation_required'] is not False:
               raise ValueError('Current-head acceptance cannot schedule a missing SDK phase')
           PYTHON
-      - id: upload_native_resume
+      - id: upload_native_resume_first
         if: steps.product-reuse.outputs.native_resume_ready == 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -1493,7 +1595,40 @@ jobs:
           path: build/native-product-resume-transport
           compression-level: 0
           retention-days: 90
-      - id: upload_plan_control
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_native_resume_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_native_resume_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_native_resume_retry
+        if: ${{ !cancelled() && steps.upload_native_resume_first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-planned-product-resume-${{ steps.impact.outputs.validation_tree }}
+          path: build/native-product-resume-transport
+          compression-level: 0
+          retention-days: 90
+      - id: upload_native_resume
+        if: ${{ !cancelled() && steps.upload_native_resume_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_native_resume_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_native_resume_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_native_resume_first.outcome == 'success' && steps.upload_native_resume_first.outputs.artifact-id || steps.upload_native_resume_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_native_resume_first.outcome == 'success' && steps.upload_native_resume_first.outputs.artifact-digest || steps.upload_native_resume_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_native_resume_first.outcome == 'success' && steps.upload_native_resume_first.outputs.artifact-url || steps.upload_native_resume_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_native_resume failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+      - id: upload_plan_control_first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -1502,7 +1637,39 @@ jobs:
           path: build/ci/impact-plan.json
           compression-level: 0
           retention-days: 90
-      - id: upload_plan
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_plan_control_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_plan_control_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_plan_control_retry
+        if: ${{ !cancelled() && steps.upload_plan_control_first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-ci-plan-control-${{ steps.impact.outputs.validation_tree }}
+          path: build/ci/impact-plan.json
+          compression-level: 0
+          retention-days: 90
+      - id: upload_plan_control
+        if: ${{ !cancelled() && steps.upload_plan_control_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_plan_control_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_plan_control_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_plan_control_first.outcome == 'success' && steps.upload_plan_control_first.outputs.artifact-id || steps.upload_plan_control_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_plan_control_first.outcome == 'success' && steps.upload_plan_control_first.outputs.artifact-digest || steps.upload_plan_control_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_plan_control_first.outcome == 'success' && steps.upload_plan_control_first.outputs.artifact-url || steps.upload_plan_control_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_plan_control failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+      - id: upload_plan_first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -1511,7 +1678,57 @@ jobs:
           path: build/ci
           compression-level: 0
           retention-days: 90
-      - if: steps.product-reuse.outputs.full_reuse == 'true' && steps.product-reuse.outputs.product_reuse_reason == 'verified-full-reuse'
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_plan_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_plan_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_plan_retry
+        if: ${{ !cancelled() && steps.upload_plan_first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-ci-plan-${{ steps.impact.outputs.validation_tree }}
+          path: build/ci
+          compression-level: 0
+          retention-days: 90
+      - id: upload_plan
+        if: ${{ !cancelled() && steps.upload_plan_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_plan_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_plan_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_plan_first.outcome == 'success' && steps.upload_plan_first.outputs.artifact-id || steps.upload_plan_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_plan_first.outcome == 'success' && steps.upload_plan_first.outputs.artifact-digest || steps.upload_plan_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_plan_first.outcome == 'success' && steps.upload_plan_first.outputs.artifact-url || steps.upload_plan_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_plan failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+      - id: upload-artifact-3
+        if: steps.product-reuse.outputs.full_reuse == 'true' && steps.product-reuse.outputs.product_reuse_reason == 'verified-full-reuse'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-product-references-${{ steps.impact.outputs.validation_tree }}
+          path: build/ci/product-reuse/reuse-references.json
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-3.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-3 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-3-retry
+        if: ${{ !cancelled() && steps.upload-artifact-3.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -1865,8 +2082,9 @@ jobs:
           test "$RUNTIME_WORKERS_REQUIRED" = false
           test -z "$SUPERVISOR_KEY"
       - name: Preserve the resumed state and all original transport evidence
-        id: upload_resume
+        id: upload_resume_first
         if: needs.plan.outputs.native_sdk_direct != 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -1876,6 +2094,39 @@ jobs:
           path: build/product-resume-transport
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_resume_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_resume_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_resume_retry
+        if: ${{ !cancelled() && steps.upload_resume_first.outcome == 'failure' }}
+        name: Preserve the resumed state and all original transport evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-product-resume-${{ needs.plan.outputs.validation_tree }}
+          path: build/product-resume-transport
+          compression-level: 0
+          retention-days: 90
+      - id: upload_resume
+        if: ${{ !cancelled() && steps.upload_resume_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_resume_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_resume_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_resume_first.outcome == 'success' && steps.upload_resume_first.outputs.artifact-id || steps.upload_resume_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_resume_first.outcome == 'success' && steps.upload_resume_first.outputs.artifact-digest || steps.upload_resume_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_resume_first.outcome == 'success' && steps.upload_resume_first.outputs.artifact-url || steps.upload_resume_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_resume failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
       - id: routing
         uses: ./.github/actions/capture-runtime-state/route
         with:
@@ -2001,7 +2252,8 @@ jobs:
             --plan "$PLAN" --discovery-root "$DISCOVERY" --state-root "$STATE" \
             --sdk-original-workflow-sha "${{ needs.plan.outputs.publisher_sha }}" \
             --expected-build-key "$BUILD_KEY" --destination build/runtime-supervisor
-      - id: upload
+      - id: upload-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-supervisor-linux-arm64-${{ steps.execute.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}
@@ -2011,7 +2263,59 @@ jobs:
           include-hidden-files: true
           compression-level: 0
           retention-days: 90
-      - if: always()
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-retry
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-supervisor-linux-arm64-${{ steps.execute.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}
+          path: build/runtime-supervisor/supervisor
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - id: upload
+        if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+      - id: upload-artifact-4
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-supervisor-diagnostics-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: |
+            build/runtime-supervisor
+            build/runtime-input/capture-transport.json
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-4.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-4 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-4-retry
+        if: ${{ !cancelled() && steps.upload-artifact-4.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-supervisor-diagnostics-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2098,7 +2402,9 @@ jobs:
           package-tooling-run-id: ${{ vars.CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID }}
           supervisor-id: ${{ needs.runtime-linux-arm64-supervisor.outputs.artifact_id }}
           supervisor-sha256: ${{ needs.runtime-linux-arm64-supervisor.outputs.artifact_digest }}
-      - if: always()
+      - id: upload-artifact-5
+        if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-worker-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2108,7 +2414,44 @@ jobs:
           include-hidden-files: true
           compression-level: 0
           retention-days: 90
-      - if: always()
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-5.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-5 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-5-retry
+        if: ${{ !cancelled() && steps.upload-artifact-5.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-worker-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/runtime-worker
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - id: upload-artifact-6
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-worker-diagnostics-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: |
+            build/runtime-input/capture-transport.json
+            build/runtime-plan
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-6.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-6 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-6-retry
+        if: ${{ !cancelled() && steps.upload-artifact-6.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-worker-diagnostics-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2258,7 +2601,9 @@ jobs:
           build-key: ${{ matrix.buildKey }}
           revision: ${{ needs.plan.outputs.validation_commit }}
           package-tooling-run-id: ${{ vars.CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID }}
-      - if: always()
+      - id: upload-artifact-7
+        if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-worker-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2268,7 +2613,44 @@ jobs:
           include-hidden-files: true
           compression-level: 0
           retention-days: 90
-      - if: always()
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-7.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-7 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-7-retry
+        if: ${{ !cancelled() && steps.upload-artifact-7.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-worker-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/runtime-worker
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - id: upload-artifact-8
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-worker-diagnostics-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: |
+            build/runtime-input/capture-transport.json
+            build/runtime-plan
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-8.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-8 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-8-retry
+        if: ${{ !cancelled() && steps.upload-artifact-8.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-worker-diagnostics-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2418,7 +2800,9 @@ jobs:
           build-key: ${{ matrix.buildKey }}
           revision: ${{ needs.plan.outputs.validation_commit }}
           package-tooling-run-id: ${{ vars.CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID }}
-      - if: always()
+      - id: upload-artifact-9
+        if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-worker-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2428,7 +2812,44 @@ jobs:
           include-hidden-files: true
           compression-level: 0
           retention-days: 90
-      - if: always()
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-9.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-9 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-9-retry
+        if: ${{ !cancelled() && steps.upload-artifact-9.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-worker-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/runtime-worker
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - id: upload-artifact-10
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-worker-diagnostics-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: |
+            build/runtime-input/capture-transport.json
+            build/runtime-plan
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-10.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-10 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-10-retry
+        if: ${{ !cancelled() && steps.upload-artifact-10.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-worker-diagnostics-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2578,7 +2999,9 @@ jobs:
           build-key: ${{ matrix.buildKey }}
           revision: ${{ needs.plan.outputs.validation_commit }}
           package-tooling-run-id: ${{ vars.CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID }}
-      - if: always()
+      - id: upload-artifact-11
+        if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-worker-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2588,7 +3011,44 @@ jobs:
           include-hidden-files: true
           compression-level: 0
           retention-days: 90
-      - if: always()
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-11.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-11 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-11-retry
+        if: ${{ !cancelled() && steps.upload-artifact-11.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-worker-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/runtime-worker
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - id: upload-artifact-12
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-worker-diagnostics-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: |
+            build/runtime-input/capture-transport.json
+            build/runtime-plan
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-12.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-12 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-12-retry
+        if: ${{ !cancelled() && steps.upload-artifact-12.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-worker-diagnostics-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2810,8 +3270,9 @@ jobs:
             --plan "$PLAN" --recovery-json "$RECOVERY" --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" \
             --selected-receipts-json "$SELECTED_RECEIPTS" \
             --destination build/runtime-retained-native --github-output "$GITHUB_OUTPUT"
-      - id: retained-upload
+      - id: retained-upload-first
         if: steps.retained.outputs.native_attestation_matrix == '{"include":[]}'
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-retained-native-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2821,6 +3282,38 @@ jobs:
           include-hidden-files: true
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.retained-upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: retained-upload-first failed; retrying in 30s'
+          sleep 30
+      - id: retained-upload-retry
+        if: ${{ !cancelled() && steps.retained-upload-first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-retained-native-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/runtime-retained-native
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - id: retained-upload
+        if: ${{ !cancelled() && steps.retained-upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.retained-upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.retained-upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.retained-upload-first.outcome == 'success' && steps.retained-upload-first.outputs.artifact-id || steps.retained-upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.retained-upload-first.outcome == 'success' && steps.retained-upload-first.outputs.artifact-digest || steps.retained-upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.retained-upload-first.outcome == 'success' && steps.retained-upload-first.outputs.artifact-url || steps.retained-upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: retained-upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   runtime-signing-prepare-native:
     name: runtime-signing-prepare-${{ matrix.target }}
@@ -2883,7 +3376,26 @@ jobs:
           tooling-artifact-id: ${{ needs.contract-validation.outputs.tooling_artifact_id }}
           tooling-artifact-sha256: ${{ needs.contract-validation.outputs.tooling_artifact_sha256 }}
           tooling-transport-producer: ${{ needs.contract-validation.outputs.tooling_transport_producer }}
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-13
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-runtime-signing-preparation-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-signing-preparation
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-13.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-13 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-13-retry
+        if: ${{ !cancelled() && steps.upload-artifact-13.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
           overwrite: false
@@ -2980,7 +3492,27 @@ jobs:
             --preparation-artifact-id "$PREPARATION_ID" --preparation-artifact-sha256 "$PREPARATION_SHA256" \
             --state-wave "$STATE_WAVE" --trusted-source-sha "$TRUSTED_SOURCE_SHA" \
             --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" --validation-tree "$VALIDATION_TREE"
-      - name: Preserve the exact native handoff and external original evidence
+      - id: upload-artifact-14
+        name: Preserve the exact native handoff and external original evidence
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-runtime-release-handoff-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-release-evidence
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-14.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-14 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-14-retry
+        if: ${{ !cancelled() && steps.upload-artifact-14.outcome == 'failure' }}
+        name: Preserve the exact native handoff and external original evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -3140,7 +3672,26 @@ jobs:
         run: |
           df -k "$GITHUB_WORKSPACE" "$RUNNER_TEMP" || true
           du -sk build/* "$RUNNER_TEMP"/* 2>/dev/null | sort -rn | head -20 || true
-      - if: always()
+      - id: upload-artifact-15
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-worker-runtime-aggregate-metadata-aggregate-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/runtime-aggregate-worker
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-15.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-15 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-15-retry
+        if: ${{ !cancelled() && steps.upload-artifact-15.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-worker-runtime-aggregate-metadata-aggregate-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -3394,7 +3945,26 @@ jobs:
           tooling-artifact-id: ${{ needs.contract-validation.outputs.tooling_artifact_id }}
           tooling-artifact-sha256: ${{ needs.contract-validation.outputs.tooling_artifact_sha256 }}
           tooling-transport-producer: ${{ needs.contract-validation.outputs.tooling_transport_producer }}
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-16
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-runtime-signing-preparation-aggregate-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-signing-preparation
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-16.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-16 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-16-retry
+        if: ${{ !cancelled() && steps.upload-artifact-16.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
           overwrite: false
@@ -3520,7 +4090,8 @@ jobs:
             --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" --validation-tree "$VALIDATION_TREE" \
             "$@"
       - name: Preserve the exact aggregate handoff and external original evidence
-        id: upload
+        id: upload-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -3530,6 +4101,39 @@ jobs:
           path: ${{ runner.temp }}/runtime-aggregate-release-evidence
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-retry
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        name: Preserve the exact aggregate handoff and external original evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-runtime-aggregate-release-handoff-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-aggregate-release-evidence
+          compression-level: 0
+          retention-days: 90
+      - id: upload
+        if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   runtime-phase10-maven:
     name: runtime-phase10-maven
@@ -3706,7 +4310,8 @@ jobs:
               --keyring "$GITHUB_WORKSPACE/gradle/release/product-signing-keys.json" \
               --keys-directory "$GITHUB_WORKSPACE/gradle/release/keys" ${fresh[@]+"${fresh[@]}"} ${tooling[@]+"${tooling[@]}"}
             printf 'input_root=%s\n' "$destination" >> "$GITHUB_OUTPUT"
-      - id: upload
+      - id: upload-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-sdk-inputs-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -3715,6 +4320,37 @@ jobs:
           overwrite: false
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-retry
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-sdk-inputs-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: ${{ steps.staged.outputs.input_root }}
+          if-no-files-found: error
+          overwrite: false
+          compression-level: 0
+          retention-days: 90
+      - id: upload
+        if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   android:
     if: >-
@@ -3761,7 +4397,25 @@ jobs:
           source_checks(Path(os.environ['GITHUB_WORKSPACE']), Path('build/ci/android-source-plan/impact-plan.json'),
                         Path(os.environ['RUNNER_TEMP']) / 'android-source-checks')
           PYCODE
-      - if: needs.plan.outputs.retained_android == 'true'
+      - id: upload-artifact-17
+        if: needs.plan.outputs.retained_android == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-ci-android-source-checks-${{ needs.plan.outputs.validation_tree }}
+          path: ${{ runner.temp }}/android-source-checks
+          if-no-files-found: error
+          overwrite: false
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-17.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-17 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-17-retry
+        if: ${{ !cancelled() && steps.upload-artifact-17.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-ci-android-source-checks-${{ needs.plan.outputs.validation_tree }}
@@ -5185,7 +5839,24 @@ jobs:
               trusted_workflow_sha=os.environ['TRUSTED_WORKFLOW_SHA'], token=os.environ['GITHUB_TOKEN'])
           github_output(Path(os.environ['GITHUB_OUTPUT']), {'wave_failed': failed})
           PYTHON
-      - if: steps.failed.outputs.wave_failed == 'true'
+      - id: upload-artifact-18
+        if: steps.failed.outputs.wave_failed == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-sdk-wave-5-failure-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/failed-package.json
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-18.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-18 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-18-retry
+        if: ${{ !cancelled() && steps.upload-artifact-18.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-sdk-wave-5-failure-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -5650,8 +6321,28 @@ jobs:
           preparation-state-wave: ${{ needs.sdk-native-prepare.outputs.preparation_state_wave }}
           preparation-sdk-state-wave: ${{ needs.sdk-native-prepare.outputs.preparation_sdk_state_wave }}
           dart-pub-cache: ${{ steps.dart-cache.outputs.pub-cache }}
-      - name: Retain caller Dart cache diagnostics even on failure
+      - id: upload-artifact-19
+        name: Retain caller Dart cache diagnostics even on failure
         if: always() && steps.dart-cache.outputs.diagnostics != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-sdk-dart-cache-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: ${{ steps.dart-cache.outputs.diagnostics }}
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-19.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-19 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-19-retry
+        if: ${{ !cancelled() && steps.upload-artifact-19.outcome == 'failure' }}
+        name: Retain caller Dart cache diagnostics even on failure
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-sdk-dart-cache-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -6181,7 +6872,24 @@ jobs:
               trusted_workflow_sha=os.environ['TRUSTED_WORKFLOW_SHA'], token=os.environ['GITHUB_TOKEN'])
           github_output(Path(os.environ['GITHUB_OUTPUT']), outcome)
           PYTHON
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-20
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-sdk-wave-9-outcomes-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/validation-outcomes.json
+          if-no-files-found: ignore
+          overwrite: false
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-20.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-20 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-20-retry
+        if: ${{ !cancelled() && steps.upload-artifact-20.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-sdk-wave-9-outcomes-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
           path: build/validation-outcomes.json
@@ -7011,7 +7719,8 @@ jobs:
           produce(root, selected['plan-path'],
                   {name: selected[name] for name in POLICY_PROPERTIES}, root / 'build/sdk-android-apk')
           PY
-      - id: upload
+      - id: upload-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-sdk-android-apk-${{ needs.plan.outputs.validation_tree }}
@@ -7020,8 +7729,60 @@ jobs:
           overwrite: false
           compression-level: 0
           retention-days: 90
-      - name: Preserve test-consumer execution diagnostics
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-retry
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-sdk-android-apk-${{ needs.plan.outputs.validation_tree }}
+          path: build/sdk-android-apk
+          if-no-files-found: error
+          overwrite: false
+          compression-level: 0
+          retention-days: 90
+      - id: upload
+        if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+      - id: upload-artifact-21
+        name: Preserve test-consumer execution diagnostics
         if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sdk-android-apk-diagnostics-${{ github.run_attempt }}
+          path: |
+            build/sdk-android-apk-diagnostics
+            ${{ steps.upload.outcome != 'success' && 'tooling/android-runtime-evidence/build/outputs/apk/' || '' }}
+          if-no-files-found: ignore
+          overwrite: false
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-21.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-21 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-21-retry
+        if: ${{ !cancelled() && steps.upload-artifact-21.outcome == 'failure' }}
+        name: Preserve test-consumer execution diagnostics
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: sdk-android-apk-diagnostics-${{ github.run_attempt }}
@@ -7320,8 +8081,9 @@ jobs:
           raw = read_regular_file_bytes(path, max_bytes=1024 * 1024, reject_symlink_parents=True)
           github_output(Path(os.environ['GITHUB_OUTPUT']), {'sha256': sha256_bytes(raw)})
           PYCODE
-      - id: validation-contributions-upload
+      - id: validation-contributions-upload-first
         if: (needs.plan.outputs.retained_android == 'true' || needs.plan.outputs.retained_node_js == 'true' || needs.plan.outputs.retained_consumers == 'true') && steps.validation-contributions.outputs.sha256 != ''
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-sdk-validation-contributions-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -7330,6 +8092,37 @@ jobs:
           overwrite: false
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.validation-contributions-upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: validation-contributions-upload-first failed; retrying in 30s'
+          sleep 30
+      - id: validation-contributions-upload-retry
+        if: ${{ !cancelled() && steps.validation-contributions-upload-first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-sdk-validation-contributions-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/validation-contributions/canonical-contributions.json
+          if-no-files-found: error
+          overwrite: false
+          compression-level: 0
+          retention-days: 90
+      - id: validation-contributions-upload
+        if: ${{ !cancelled() && steps.validation-contributions-upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.validation-contributions-upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.validation-contributions-upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.validation-contributions-upload-first.outcome == 'success' && steps.validation-contributions-upload-first.outputs.artifact-id || steps.validation-contributions-upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.validation-contributions-upload-first.outcome == 'success' && steps.validation-contributions-upload-first.outputs.artifact-digest || steps.validation-contributions-upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.validation-contributions-upload-first.outcome == 'success' && steps.validation-contributions-upload-first.outputs.artifact-url || steps.validation-contributions-upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: validation-contributions-upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   sdk-completion-full-reuse:
     needs: [plan, contract-validation, product-resume]
@@ -7519,8 +8312,27 @@ jobs:
           [[ "$TREE" =~ ^[0-9a-f]{40}$ ]] || exit 1
           [[ "$ATTEMPT" =~ ^[1-9][0-9]*$ ]] || exit 1
           echo "name=codex-agent-sdk-partial-catalog-v1-pull-request-$PR-$TREE-attempt-$ATTEMPT" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-22
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.catalog.outputs.phaseCount != '0'
+        with:
+          name: ${{ steps.identity.outputs.name }}
+          path: build/ci/sdk-partial-catalog
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-22.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-22 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-22-retry
+        if: ${{ !cancelled() && steps.upload-artifact-22.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ steps.identity.outputs.name }}
           path: build/ci/sdk-partial-catalog
@@ -7655,7 +8467,8 @@ jobs:
           [[ "$TREE" =~ ^[0-9a-f]{40}$ ]] || exit 1
           [[ "$ATTEMPT" =~ ^[1-9][0-9]*$ ]] || exit 1
           echo "name=codex-agent-product-catalog-v1-pull-request-$PR-$TREE-attempt-$ATTEMPT" >> "$GITHUB_OUTPUT"
-      - id: upload
+      - id: upload-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ steps.identity.outputs.name }}
@@ -7665,6 +8478,38 @@ jobs:
           include-hidden-files: true
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-retry
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.identity.outputs.name }}
+          path: build/ci/sdk-catalog
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - id: upload
+        if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   sdk-parity:
     if: >-
@@ -8086,9 +8931,10 @@ jobs:
                   if os.environ['RETAINED_CONSUMERS'] == 'true' else {}),
               auxiliary_contracts=os.environ['TOOLING_MISS'] == 'true' and not any(contract[k] for k in ('build', 'test', 'metadata')))
           PYCODE
-      - id: upload_retained_contributions
+      - id: upload_retained_contributions_first
         name: Preserve distinct current validation contributions
         if: needs.plan.outputs.retained_android == 'true' || needs.plan.outputs.retained_node_js == 'true' || needs.plan.outputs.retained_consumers == 'true' || needs.plan.outputs.retained_native_source == 'true' || needs.plan.outputs.retained_apple_source == 'true' || needs.plan.outputs.reviewed_runtime == 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-current-validation-contributions-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -8097,6 +8943,38 @@ jobs:
           overwrite: false
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_retained_contributions_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_retained_contributions_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_retained_contributions_retry
+        if: ${{ !cancelled() && steps.upload_retained_contributions_first.outcome == 'failure' }}
+        name: Preserve distinct current validation contributions
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-current-validation-contributions-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/ci/current-validation-contributions
+          if-no-files-found: error
+          overwrite: false
+          compression-level: 0
+          retention-days: 90
+      - id: upload_retained_contributions
+        if: ${{ !cancelled() && steps.upload_retained_contributions_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_retained_contributions_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_retained_contributions_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_retained_contributions_first.outcome == 'success' && steps.upload_retained_contributions_first.outputs.artifact-id || steps.upload_retained_contributions_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_retained_contributions_first.outcome == 'success' && steps.upload_retained_contributions_first.outputs.artifact-digest || steps.upload_retained_contributions_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_retained_contributions_first.outcome == 'success' && steps.upload_retained_contributions_first.outputs.artifact-url || steps.upload_retained_contributions_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_retained_contributions failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
       - name: Require an exact receipt set
         if: ${{ !inputs.fullReuseAcceptanceOnly && needs.plan.outputs.retained_android != 'true' && needs.plan.outputs.retained_node_js != 'true' && needs.plan.outputs.retained_consumers != 'true' && needs.plan.outputs.retained_native_source != 'true' && needs.plan.outputs.retained_apple_source != 'true' && needs.plan.outputs.reviewed_runtime != 'true' && !(github.event_name == 'merge_group' && needs.plan.outputs.validation_reused == 'true' && needs.plan.outputs.validation_reuse_kind == 'retained') }}
         env:
@@ -8160,8 +9038,26 @@ jobs:
           fi
           count=$(find "$validation_root" -maxdepth 1 -type f | wc -l | tr -d ' ')
           test "$count" -eq 2 || test "$count" -eq 11 || test "$count" -eq 16
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-23
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !inputs.fullReuseAcceptanceOnly && needs.plan.outputs.retained_android != 'true' && needs.plan.outputs.retained_node_js != 'true' && needs.plan.outputs.retained_consumers != 'true' && needs.plan.outputs.retained_native_source != 'true' && needs.plan.outputs.retained_apple_source != 'true' && needs.plan.outputs.reviewed_runtime != 'true' && !(github.event_name == 'merge_group' && needs.plan.outputs.validation_reused == 'true' && needs.plan.outputs.validation_reuse_kind == 'retained') }}
+        with:
+          if-no-files-found: error
+          overwrite: true
+          name: codex-agent-ci-validation-${{ needs.plan.outputs.validation_tree }}
+          path: build/ci/final-validation/*
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-23.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-23 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-23-retry
+        if: ${{ !cancelled() && steps.upload-artifact-23.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
           overwrite: true
@@ -8195,8 +9091,10 @@ jobs:
               repository_root=Path.cwd(), environ=os.environ, trusted_workflow_sha=os.environ['TRUSTED_WORKFLOW_SHA'],
               source_run_id=int(os.environ['SOURCE_RUN_ID']), source_run_attempt=int(os.environ['SOURCE_RUN_ATTEMPT']))
           PYCODE
-      - name: Preserve the distinct merge-group retained PR validation
+      - id: upload-artifact-24
+        name: Preserve the distinct merge-group retained PR validation
         if: ${{ !inputs.fullReuseAcceptanceOnly && github.event_name == 'merge_group' && needs.plan.outputs.validation_reused == 'true' && needs.plan.outputs.validation_reuse_kind == 'retained' }}
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-merge-group-retained-validation-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -8205,7 +9103,43 @@ jobs:
           overwrite: false
           compression-level: 0
           retention-days: 90
-      - if: ${{ !inputs.fullReuseAcceptanceOnly && (steps.restore-reused-native-wrapper-release.outputs.restored == 'true') }}
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-24.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-24 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-24-retry
+        if: ${{ !cancelled() && steps.upload-artifact-24.outcome == 'failure' }}
+        name: Preserve the distinct merge-group retained PR validation
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-merge-group-retained-validation-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/ci/merge-group-retained-validation
+          if-no-files-found: error
+          overwrite: false
+          compression-level: 0
+          retention-days: 90
+      - id: upload-artifact-25
+        if: ${{ !inputs.fullReuseAcceptanceOnly && (steps.restore-reused-native-wrapper-release.outputs.restored == 'true') }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: true
+          include-hidden-files: true
+          name: codex-agent-native-wrapper-packages-${{ needs.plan.outputs.validation_tree }}
+          path: build/ci/native-wrapper-release
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-25.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-25 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-25-retry
+        if: ${{ !cancelled() && steps.upload-artifact-25.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -8251,8 +9185,27 @@ jobs:
             --report-artifact-sha256 "$REPORT_ARTIFACT_SHA256" \
             --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" --repository-root "$GITHUB_WORKSPACE" \
             --destination build/ci/current-head-acceptance
-      - name: Preserve distinct current-head acceptance evidence
+      - id: upload-artifact-26
+        name: Preserve distinct current-head acceptance evidence
         if: inputs.fullReuseAcceptanceOnly
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-current-head-acceptance-${{ needs.plan.outputs.validation_tree }}
+          path: build/ci/current-head-acceptance
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-26.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-26 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-26-retry
+        if: ${{ !cancelled() && steps.upload-artifact-26.outcome == 'failure' }}
+        name: Preserve distinct current-head acceptance evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
