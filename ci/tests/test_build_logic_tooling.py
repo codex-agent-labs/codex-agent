@@ -62,8 +62,13 @@ class BuildLogicToolingTest(unittest.TestCase):
         def execute(command, cwd):
             jar = Path(next(value.split("=", 1)[1] for value in command
                             if value.startswith("-DcodexAgent.verifiedTestTooling=")))
-            init = Path(command[command.index("--init-script") + 1])
-            observed.update(jar=jar, init=init)
+            init, events, build = [Path(command[i + 1]) for i, value in enumerate(command) if value == "--init-script"]
+            cache = command[command.index("--project-cache-dir") + 1]
+            self.assertEqual(str(runner._suite_project_cache_directory(self.root, "gradle/build-logic")), cache)
+            observed.update(jar=jar, init=init, events=events, build=build)
+            self.assertEqual(runner._TEST_EVENTS_INIT, events.read_text())
+            self.assertEqual(runner._suite_build_init(runner._suite_build_directory(self.root, "gradle/build-logic")),
+                             build.read_text())
             self.assertEqual(b"synthetic original; never executed", jar.read_bytes())
             self.assertNotEqual(jar, Path(self.policy["evidence"]) / "original.jar")
             self.assertEqual(runner._INIT, init.read_text())
@@ -77,7 +82,8 @@ class BuildLogicToolingTest(unittest.TestCase):
                 "-Dorg.gradle.jvmargs=-Xmx768m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8",
                 "--max-workers=2", "--configuration-cache",
                 "--configuration-cache-problems=fail", "--no-build-cache", "-x", "releaseToolingJar",
-                "--init-script", str(init), f"-DcodexAgent.verifiedTestTooling={jar}",
+                "--init-script", str(init), "--init-script", str(events), "--init-script", str(build),
+                "--project-cache-dir", cache, f"-DcodexAgent.verifiedTestTooling={jar}",
                 "--tests", "SdkVerificationTaskGraphTest"], command)
             self.assertEqual(self.root, cwd)
             return 7, ""
@@ -93,13 +99,18 @@ class BuildLogicToolingTest(unittest.TestCase):
         self.assertEqual({"use": "full"}, policy.call_args.kwargs)
         self.assertFalse(observed["jar"].exists())
         self.assertFalse(observed["init"].exists())
+        self.assertFalse(observed["events"].exists())
+        self.assertFalse(observed["build"].exists())
 
     def test_a_full_run_also_tests_runtime_build_logic_without_the_jar(self):
         commands = []
 
+        inits = []
+
         def execute(command, cwd):
             commands.append(command)
             self.assertEqual(self.root, cwd)
+            inits.append([Path(command[i + 1]).read_text() for i, value in enumerate(command) if value == "--init-script"])
             return {1: 0, 2: 5}[len(commands)], ""
 
         with patch.object(tooling, "_verify_capture", side_effect=lambda root, *args: root / "original.jar"), \
@@ -113,8 +124,17 @@ class BuildLogicToolingTest(unittest.TestCase):
         self.assertEqual([str(self.root / "gradlew"), "-p", "runtime/build-logic", "test",
                           "--dependency-verification=strict", "-Pkotlin.daemon.jvmargs=-Xmx2g", runner._GRADLE_JVM_ARGS, runner._MAX_WORKERS,
                           "--no-build-cache",
-                          "-PcodexAgent.hostedRuntimeBuildLogicSuite=true"], commands[1])
-        self.assertFalse(any("verifiedTestTooling" in value or "init-script" in value for value in commands[1]))
+                          "-PcodexAgent.hostedRuntimeBuildLogicSuite=true", "--init-script"], commands[1][:-5])
+        self.assertEqual(["--init-script", "--project-cache-dir",
+                          str(runner._suite_project_cache_directory(self.root, "runtime/build-logic"))],
+                         [commands[1][-4], *commands[1][-2:]])
+        self.assertFalse(any("verifiedTestTooling" in value for value in commands[1]))
+        # The Runtime suite gets the test-event and private build directory init scripts: no tooling jar.
+        build = {suite: runner._suite_build_init(runner._suite_build_directory(self.root, suite))
+                 for suite in runner._SUITES}
+        self.assertEqual([runner._INIT, runner._TEST_EVENTS_INIT, build["gradle/build-logic"]], inits[0])
+        self.assertEqual([runner._TEST_EVENTS_INIT, build["runtime/build-logic"]], inits[1])
+        self.assertNotEqual(build["gradle/build-logic"], build["runtime/build-logic"])
 
     def test_the_first_failing_exit_is_preserved_and_both_suites_still_run(self):
         commands = []
@@ -144,17 +164,26 @@ class BuildLogicToolingTest(unittest.TestCase):
             entered.append("gradle")
             return 0, ""
 
+        class Watchdog:
+            def __enter__(self):
+                entered.append("watch")
+
+            def __exit__(self, *exc):
+                entered.append("unwatch")
+                return False
+
         with patch.object(tooling, "_verify_capture", side_effect=lambda root, *args: root / "original.jar"), \
                 patch.object(tooling, "_verify_tooling_policy"), \
                 patch.object(runner, "_MemoryMonitor", Monitor), \
+                patch.object(runner, "_StallWatchdog", Watchdog), \
                 patch.object(runner, "_run_once", side_effect=execute):
             self.assertEqual(0, runner.run(**self.options))
             self.assertEqual(["gradle", "gradle"], entered)
             entered.clear()
             with patch.dict("os.environ", {"GITHUB_ACTIONS": "true"}):
                 self.assertEqual(0, runner.run(**self.options))
-            # One monitor spans both suites (Contract and Runtime build logic).
-            self.assertEqual(["enter", "gradle", "gradle", "exit"], entered)
+            # One monitor and one stall watchdog span both suites (Contract and Runtime build logic).
+            self.assertEqual(["enter", "watch", "gradle", "gradle", "unwatch", "exit"], entered)
 
     def test_memory_monitor_samples_memory_processes_and_only_new_oom_lines(self):
         outputs = {
@@ -453,6 +482,267 @@ class BuildLogicToolingTest(unittest.TestCase):
         self.assertEqual("xxxxxxxxxx\ntail line\n".encode(), buffer.getvalue())
         self.assertEqual("\ntail line\n", tail[-11:])
         self.assertLessEqual(len(tail), 12)
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+# The S85 attempt-3 shape: a test executor waiting on a forked tool JVM that waits on a socket.
+PS = """\
+  100     1   12:00 90000 S    do_wait /usr/bin/python3 -B build-logic-tests.py
+  200   100   11:59 104000 Sl   futex_wait_queue /usr/lib/jvm/bin/java -Dorg.gradle.appname=gradlew -classpath /a/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain -p gradle/build-logic test -Dsecret.token=abc
+  300     1   11:58 600000 Sl   futex_wait_queue /usr/lib/jvm/bin/java -Xmx768m -cp /a.jar:/b.jar:/c.jar org.gradle.launcher.daemon.bootstrap.GradleDaemon 9.7.1
+  400   300   11:00 450000 Sl   futex_wait_queue /usr/lib/jvm/bin/java -cp /w.jar worker.org.gradle.process.internal.worker.GradleWorkerMain 'Gradle Test Executor 1'
+  500   400   01:12 159000 Sl   sk_wait_data /usr/lib/jvm/bin/java -jar /tmp/release-tooling.jar self-check
+  600     1   30:00 50000 S    ep_poll /usr/sbin/unrelated-daemon
+"""
+JCMD_L = """\
+300 org.gradle.launcher.daemon.bootstrap.GradleDaemon 9.7.1
+400 worker.org.gradle.process.internal.worker.GradleWorkerMain 'Gradle Test Executor 1'
+500 /tmp/release-tooling.jar self-check
+700 jdk.jcmd/sun.tools.jcmd.JCmd -l
+800 com.example.UnrelatedDesktopApp
+"""
+EXECUTOR_DUMP = """\
+2026-12-10 01:20:00
+Full thread dump OpenJDK 64-Bit Server VM:
+
+"Test worker" #1 prio=5 os_prio=0 cpu=10ms elapsed=700s tid=0x1 nid=0x2 waiting on condition
+   java.lang.Thread.State: WAITING
+\tat java.lang.ProcessImpl.waitFor(ProcessImpl.java:434)
+\tat ReleaseToolingCliFunctionalTest.runTool(ReleaseToolingCliFunctionalTest.kt:381)
+
+"pool-1-thread-1" #20 prio=5 os_prio=0 waiting on condition
+   java.lang.Thread.State: WAITING (parking)
+\tat jdk.internal.misc.Unsafe.park(Native Method)
+\tat java.util.concurrent.ThreadPoolExecutor.getTask(ThreadPoolExecutor.java:1070)
+
+"Reference Handler" #2 daemon prio=10 os_prio=0 runnable
+   java.lang.Thread.State: RUNNABLE
+\tat java.lang.ref.Reference.waitForReferencePendingList(Native Method)
+"""
+TOOL_DUMP = """\
+"main" #1 prio=5 os_prio=0 runnable
+   java.lang.Thread.State: RUNNABLE
+\tat sun.nio.ch.NioSocketImpl.read(NioSocketImpl.java:331)
+\tat CodexReleaseDownloadKt.downloadHttps(CodexReleaseDownload.kt:20)
+"""
+
+
+class StallWatchdogTest(unittest.TestCase):
+    def capture(self, argv, timeout=20):
+        self.captured.append(argv)
+        if argv[0] == "ps":
+            return PS
+        if argv == ["jcmd", "-l"]:
+            return JCMD_L
+        if argv[0] == "ss":
+            return ("ESTAB 0 0 10.1.0.4:50112 104.18.1.1:443 users:((\"java\",pid=500,fd=42))\n"
+                    "ESTAB 0 0 10.1.0.4:22 10.0.0.1:5000 users:((\"sshd\",pid=600,fd=3))\n")
+        if argv[:2] == ["jcmd", "400"]:
+            return EXECUTOR_DUMP
+        if argv[:2] == ["jcmd", "500"]:
+            return TOOL_DUMP
+        return "Full thread dump\n"
+
+    def setUp(self):
+        self.captured = []
+        self.emitted = []
+        self.clock = Clock()
+
+    def watchdog(self, **options):
+        return runner._StallWatchdog(emit=self.emitted.append, clock=self.clock, poll=3600, **options)
+
+    def test_the_test_event_init_prints_every_start_and_result_with_full_failures(self):
+        init = runner._TEST_EVENTS_INIT
+        self.assertIn("events 'started', 'passed', 'skipped', 'failed'", init)
+        self.assertIn("exceptionFormat 'full'", init)
+        self.assertIn("withType(org.gradle.api.tasks.testing.Test).configureEach", init)
+        self.assertNotIn("classpath", init)
+
+    def test_running_tests_are_tracked_from_gradle_output(self):
+        watch = self.watchdog()
+        watch.line(b"ReleaseToolingCliFunctionalTest > packaged release tool runs without Gradle STARTED\n")
+        watch.line(b"ProductVersionsTest > reads versions STARTED\n")
+        watch.line(b"ProductVersionsTest > reads versions PASSED\n")
+        watch.line(b"SdkTest > a test named STARTED in the middle FAILED\n")
+        self.assertEqual(["ReleaseToolingCliFunctionalTest > packaged release tool runs without Gradle"],
+                         list(watch._running))
+
+    def test_reports_are_due_after_a_silence_repeat_at_most_three_times_and_once_at_the_lead(self):
+        watch = self.watchdog(stall=480, repeat=300, reports=3, lead=1260)
+        self.assertIsNone(watch.due())
+        self.clock.now += 479
+        self.assertIsNone(watch.due())
+        watch.line(b"output\n")
+        self.clock.now += 479
+        self.assertIsNone(watch.due())
+        self.clock.now += 1
+        self.assertEqual("no build output for 480 s", watch.due())
+        due = []
+        with patch.object(runner, "_capture", side_effect=self.capture), \
+                patch.object(runner, "_jcmd", return_value="jcmd"), patch.object(runner.shutil, "which", return_value=None):
+            for _ in range(40):
+                reason = watch.due()
+                if reason:
+                    due.append((self.clock.now, reason))
+                    watch.report(reason)
+                self.clock.now += 60
+        # Three silence reports 5 minutes apart; the lead (21 minutes after start) fell within 3 minutes of one.
+        self.assertEqual(3, len(due), due)
+        self.assertEqual([300.0, 300.0], [b[0] - a[0] for a, b in zip(due, due[1:])])
+
+    def test_the_lead_report_is_made_once_even_while_output_flows(self):
+        watch = self.watchdog(stall=480, lead=1260)
+        reasons = []
+        for _ in range(30):
+            watch.line(b"Some > test STARTED\n")
+            reason = watch.due()
+            if reason:
+                reasons.append(reason)
+                watch._reported_at = self.clock.now
+            self.clock.now += 60
+        self.assertEqual(["the suite is still running 1260 s after it started"], reasons)
+
+    def test_a_report_names_the_running_test_the_process_tree_sockets_and_the_waiting_threads(self):
+        watch = self.watchdog()
+        watch.started(200)
+        watch.line(b"ReleaseToolingCliFunctionalTest > packaged release tool runs without Gradle STARTED\n")
+        self.clock.now += 500
+        with patch.object(runner, "_capture", side_effect=self.capture), \
+                patch.object(runner, "_jcmd", return_value="jcmd"), \
+                patch.object(runner.shutil, "which", return_value="/usr/bin/ss"):
+            watch.report("no build output for 500 s")
+        self.assertEqual(1, len(self.emitted))
+        lines = self.emitted[0].splitlines()
+        self.assertTrue(all(line.startswith("[stall-watchdog] ") for line in lines))
+        text = self.emitted[0]
+        self.assertIn("no build output for 500 s; tests started without a result:", text)
+        self.assertIn("ReleaseToolingCliFunctionalTest > packaged release tool runs without Gradle (running 500 s)", text)
+        # The client, the daemon (reparented, found through jcmd) and every descendant; nothing unrelated.
+        start = lines.index("[stall-watchdog] process tree (pid ppid elapsed rss-KiB state wait-channel command):")
+        tree = []
+        for line in lines[start + 1:]:
+            if not line.startswith("[stall-watchdog]   | "):
+                break
+            tree.append(line.removeprefix("[stall-watchdog]   | "))
+        self.assertEqual(["200", "300", "400", "500"], [row.split()[0] for row in tree])
+        self.assertNotIn("unrelated-daemon", text)
+        self.assertIn("sk_wait_data /usr/lib/jvm/bin/java -jar /tmp/release-tooling.jar self-check", text)
+        # No -D/-P value or classpath reaches the log.
+        self.assertNotIn("abc", text)
+        self.assertNotIn("/b.jar", text)
+        self.assertIn("-Dsecret.token=…", text)
+        self.assertIn("-cp <3 entries>", text)
+        self.assertIn("104.18.1.1:443", text)
+        self.assertNotIn("sshd", text)
+        # The executor's test thread and the tool's socket read; idle pool and JDK threads are left out.
+        self.assertIn("ReleaseToolingCliFunctionalTest.runTool", text)
+        self.assertIn("CodexReleaseDownloadKt.downloadHttps", text)
+        self.assertNotIn("pool-1-thread-1", text)
+        self.assertNotIn("Reference Handler", text)
+        self.assertNotIn(["jcmd", "700", "Thread.print", "-l"], self.captured)
+        # A JVM outside the build's tree that is no Gradle or Kotlin daemon or worker is not the build's.
+        self.assertNotIn(["jcmd", "800", "Thread.print", "-l"], self.captured)
+        self.assertNotIn("UnrelatedDesktopApp", text)
+        self.assertEqual(["jcmd", "300", "Thread.print", "-l"], self.captured[[a[:2] for a in self.captured].index(["jcmd", "300"])])
+
+    def test_report_failures_never_escape_the_watchdog_thread(self):
+        watch = self.watchdog()
+        with patch.object(watch, "due", side_effect=RuntimeError("boom")):
+            watch._stop.set = lambda: None
+            stop = []
+            watch._stop.wait = lambda interval: bool(stop) or stop.append(1) or False
+            watch._loop()
+        self.assertEqual(["[stall-watchdog] report failed: RuntimeError('boom')"], self.emitted)
+
+    def test_run_once_feeds_the_watchdog_every_line_and_the_gradle_pid(self):
+        import io
+        import sys
+
+        class Watch:
+            def __init__(self):
+                self.pids, self.lines = [], []
+
+            def started(self, pid):
+                self.pids.append(pid)
+
+            def line(self, raw):
+                self.lines.append(raw)
+
+        watch = Watch()
+        stdout = io.TextIOWrapper(io.BytesIO())
+        with patch.object(runner, "_WATCHDOG", watch), patch.object(sys, "stdout", stdout):
+            code, tail = runner._run_once([sys.executable, "-c", "print('A > b STARTED'); print('A > b PASSED')"],
+                                          ROOT)
+        self.assertEqual(0, code)
+        self.assertEqual(1, len(watch.pids))
+        self.assertEqual([b"A > b STARTED\n", b"A > b PASSED\n"], watch.lines)
+        self.assertIn("A > b PASSED", tail)
+
+    def test_the_watchdog_is_reachable_only_while_entered(self):
+        watch = runner._StallWatchdog(emit=self.emitted.append, poll=3600)
+        with watch:
+            self.assertIs(watch, runner._WATCHDOG)
+        self.assertIsNone(runner._WATCHDOG)
+        self.assertEqual([], self.emitted)
+
+
+class SuiteBuildDirectoryTest(unittest.TestCase):
+    def test_each_suite_builds_outside_the_checkout_in_a_stable_directory_of_its_own(self):
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            first, second = Path(first), Path(second)
+            gradle = runner._suite_build_directory(first, "gradle/build-logic")
+            runtime = runner._suite_build_directory(first, "runtime/build-logic")
+            caches = [runner._suite_project_cache_directory(first, suite) for suite in runner._SUITES]
+            self.assertEqual(4, len({gradle, runtime, *caches}))
+            for cache in caches:
+                self.assertFalse(cache.is_relative_to(first))
+                self.assertFalse(cache.is_relative_to(gradle) or cache.is_relative_to(runtime))
+            self.assertEqual(gradle, runner._suite_build_directory(first, "gradle/build-logic"))
+            self.assertNotEqual(gradle, runner._suite_build_directory(second, "gradle/build-logic"))
+            for directory in (gradle, runtime):
+                self.assertEqual(directory, directory.resolve())  # no symlinked parent (Gradle's stale output check)
+                self.assertFalse(directory.is_relative_to(first))
+                self.assertFalse(directory.is_relative_to(ROOT))
+                self.assertTrue(directory.is_absolute())
+
+    def test_the_init_moves_only_the_root_build_and_keeps_test_results_in_place(self):
+        init = runner._suite_build_init(Path("/tmp/it's a \\ dir"))
+        self.assertIn("new File('/tmp/it\\'s a \\\\ dir')", init)
+        self.assertIn("if (gradle.parent == null)", init)
+        self.assertIn("if (project == project.rootProject)", init)
+        self.assertIn("project.layout.buildDirectory.set(suiteBuild)", init)
+        self.assertIn("test.reports.junitXml.outputLocation.set(new File(standard, 'test-results/' + test.name))", init)
+        self.assertIn("test.reports.html.outputLocation.set(new File(standard, 'reports/tests/' + test.name))", init)
+        # The workflow's diagnostics upload still reads the standard JUnit XML location.
+        workflow = (ROOT / ".github/workflows/product-validation.yml").read_text()
+        self.assertIn("gradle/build-logic/build/test-results/test/TEST-*.xml", workflow)
+        self.assertIn("runtime/build-logic/build/test-results/test/TEST-*.xml", workflow)
+
+    def test_the_prefetch_compiles_into_the_directories_the_test_step_reads(self):
+        commands = []
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            (root / "gradlew").write_text("")
+
+            def answer(command, cwd, **_):
+                index = command.index("--init-script", command.index("--init-script") + 1)
+                commands.append((command[2], Path(command[index + 1]).read_text(),
+                                 command[command.index("--project-cache-dir") + 1]))
+                return 0
+
+            with patch.object(runner, "_build_logic_verification"), \
+                    patch.object(runner, "_run_with_resolution_retry", side_effect=answer):
+                self.assertEqual(0, runner.prefetch(repository_root=root))
+            self.assertEqual([(suite, runner._suite_build_init(runner._suite_build_directory(root.resolve(), suite)),
+                               str(runner._suite_project_cache_directory(root.resolve(), suite)))
+                              for suite in ("gradle/build-logic", "runtime/build-logic")], commands)
 
 
 if __name__ == "__main__":
