@@ -163,6 +163,7 @@ internal suspend fun CodexAgentClient.closeSuspendingAction() {
             false
         } else {
             closed = true
+            handledRuntimeFailures.value = Long.MAX_VALUE
             pendingApprovalRequests.clear()
             pendingBuiltInApprovals.clear()
             pendingElicitationRequests.clear()
