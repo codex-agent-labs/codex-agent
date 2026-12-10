@@ -10,8 +10,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        label: ["macos-15", "macos-26", "macos-26-intel"]
-        attempt: [1]
+        label: ["ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025"]
+        attempt: [1, 2, 3]
     runs-on: ${{ matrix.label }}
     timeout-minutes: 15
     steps:
