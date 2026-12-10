@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from ci.tests.upload_retry_shape import collapse
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/runtime-phase10-output-record.yml"
@@ -13,7 +14,7 @@ WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/runtime-phas
 class RuntimePhase10OutputRecordWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.source = WORKFLOW.read_text(encoding="utf-8")
+        cls.source = collapse(WORKFLOW.read_text(encoding="utf-8"))
 
     def section(self, name, next_name):
         return self.source.split(f"      - name: {name}\n", 1)[1].split(
