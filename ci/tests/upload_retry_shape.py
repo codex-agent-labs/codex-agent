@@ -1,15 +1,22 @@
-"""Collapse each retried artifact upload back to the single step it retries.
+"""Collapse each retried artifact upload or checkout back to the single step it retries.
 
 test_artifact_upload_retry proves every required upload is an attempt (continue-on-error), a named
 wait, an identical retry and, when later steps read it, a resolve step that keeps the original id.
-Tests that pin what one upload step uploads read workflows through ``collapse`` so they keep asserting
-the upload itself; ``collapse`` refuses any chain that is not exactly that shape.
+test_checkout_retry proves the same attempt, wait and retry for every job-failing actions/checkout
+(a conditional checkout keeps its if on the attempt only). Tests that pin what one upload or checkout
+step does read workflows through ``collapse`` so they keep asserting the step itself; ``collapse``
+refuses any chain that is not exactly that shape.
 """
 
 import re
 
-_WAIT = "name: Wait before retrying an artifact upload lost to the runner network"
-_GENERATED = re.compile(r"upload-artifact-\d+")
+# Wait step name -> (the action the retry repeats, the generated attempt id).
+_SHAPES = {
+    "name: Wait before retrying an artifact upload lost to the runner network":
+        ("uses: actions/upload-artifact@", re.compile(r"upload-artifact-\d+")),
+    "name: Wait before retrying a checkout lost to the runner network":
+        ("uses: actions/checkout@", re.compile(r"checkout-\d+")),
+}
 
 
 def _indent(line):
@@ -34,10 +41,12 @@ def collapse(text):
     out, index = [], 0
     while index < len(lines):
         line = lines[index]
-        if not line.lstrip().startswith(f"- {_WAIT}"):
+        shape = next((value for wait, value in _SHAPES.items() if line.lstrip() == f"- {wait}"), None)
+        if shape is None:
             out.append(line)
             index += 1
             continue
+        uses, generated = shape
         dash = _indent(line)
         pad = " " * (dash + 2)
         start = len(out) - 1
@@ -51,17 +60,18 @@ def collapse(text):
         if lines[index + 1] != pad + failed:
             raise ValueError(f"unexpected upload retry wait for {first}")
         retry_end = _step_end(lines, wait_end)
-        if lines[wait_end + 1] != pad + failed or "uses: actions/upload-artifact@" not in "\n".join(
-                lines[wait_end:retry_end]):
+        if lines[wait_end + 1] != pad + failed or uses not in "\n".join(lines[wait_end:retry_end]):
             raise ValueError(f"unexpected upload retry for {first}")
         cursor = retry_end
         restored = [item for item in attempt if item != pad + "continue-on-error: true"]
         if len(restored) != len(attempt) - 1:
             raise ValueError(f"upload attempt {first} does not continue on error exactly once")
-        if _GENERATED.fullmatch(first):
+        if generated.fullmatch(first):
             if restored[0] != " " * dash + f"- id: {first}":
                 raise ValueError(f"generated upload id {first} is not the first key")
             restored = [" " * dash + "- " + restored[1][dash + 2:]] + restored[2:]
+        elif uses == "uses: actions/checkout@":
+            raise ValueError(f"checkout attempt id {first} is not generated")
         else:
             original = re.sub(r"[-_]first$", "", first)
             if original == first:

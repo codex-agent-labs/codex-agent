@@ -59,7 +59,22 @@ jobs:
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: 'false'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-1
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ inputs.validationCommit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-1 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-1-retry
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -177,7 +192,22 @@ jobs:
     environment: product-attestation
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-2
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ inputs.validationCommit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-2 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-2-retry
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0

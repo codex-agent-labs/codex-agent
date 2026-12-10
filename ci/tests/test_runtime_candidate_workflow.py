@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from ci.tests.upload_retry_shape import collapse
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/runtime-candidate.yml"
@@ -15,7 +16,7 @@ WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/runtime-cand
 
 class RuntimeCandidateWorkflowTest(unittest.TestCase):
     def test_protected_authority_binds_tag_source_controls_and_public_key(self):
-        source = WORKFLOW.read_text()
+        source = collapse(WORKFLOW.read_text())
         step = source.split("        run: |\n", 1)[1]
         script = textwrap.dedent(step.split("      - name: Check out the exact landed tag\n", 1)[0])
         digest = lambda raw: "sha256:" + hashlib.sha256(raw.encode()).hexdigest()
@@ -43,7 +44,7 @@ class RuntimeCandidateWorkflowTest(unittest.TestCase):
                     self.assertEqual(0 if not change else 1, result.returncode, result.stderr)
 
     def test_capture_token_is_absent_from_offline_join_and_no_build_or_signing(self):
-        source = WORKFLOW.read_text()
+        source = collapse(WORKFLOW.read_text())
         self.assertIn("environment: release-candidate", source)
         self.assertIn("vars.CODEX_AGENT_PRODUCT_PGP_PUBLIC_KEY", source)
         self.assertIn("git -C landed-source merge-base --is-ancestor", source)

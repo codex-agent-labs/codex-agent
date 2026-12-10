@@ -9,6 +9,7 @@ import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,7 +19,7 @@ JOBS = ("sdk-native-result", "sdk-ios-validation-native", *MATRICES, "sdk-collec
 
 class SdkAppleValidationWorkflowTest(unittest.TestCase):
     def setUp(self):
-        self.source = (ROOT / ".github/workflows/product-validation.yml").read_text()
+        self.source = collapse((ROOT / ".github/workflows/product-validation.yml").read_text())
 
     def job(self, name):
         matches = re.findall(rf"(?ms)^  {re.escape(name)}:\n.*?(?=^  [a-z][a-z0-9-]*:|\Z)", self.source)

@@ -30,9 +30,16 @@ internal object ReleaseWorkflowFixture {
  * These contracts count and locate the upload itself, so they read workflows through [collapse], which
  * refuses any chain that is not exactly that shape.
  */
+/** Same shapes as ci/tests/upload_retry_shape.py: a retried artifact upload or checkout collapses to its single step. */
 internal object UploadRetryShape {
     const val WAIT = "name: Wait before retrying an artifact upload lost to the runner network"
-    private val generated = Regex("upload-artifact-[0-9]+")
+    const val CHECKOUT_WAIT = "name: Wait before retrying a checkout lost to the runner network"
+    private const val CHECKOUT = "uses: actions/checkout@"
+    // Wait step name -> (the action the retry repeats, the generated attempt id).
+    private val shapes = mapOf(
+        WAIT to Pair("uses: actions/upload-artifact@", Regex("upload-artifact-[0-9]+")),
+        CHECKOUT_WAIT to Pair(CHECKOUT, Regex("checkout-[0-9]+")),
+    )
 
     private fun indent(line: String) = line.length - line.trimStart(' ').length
 
@@ -56,11 +63,13 @@ internal object UploadRetryShape {
         var index = 0
         while (index < lines.size) {
             val line = lines[index]
-            if (!line.trimStart().startsWith("- $WAIT")) {
+            val shape = shapes.entries.firstOrNull { line.trimStart() == "- ${it.key}" }?.value
+            if (shape == null) {
                 out += line
                 index++
                 continue
             }
+            val (uses, generated) = shape
             val dash = indent(line)
             val pad = " ".repeat(dash + 2)
             var start = out.size - 1
@@ -72,8 +81,7 @@ internal object UploadRetryShape {
             val waitEnd = stepEnd(lines, index)
             check(lines[index + 1] == pad + failed) { "unexpected upload retry wait for $first" }
             val retryEnd = stepEnd(lines, waitEnd)
-            check(lines[waitEnd + 1] == pad + failed &&
-                "uses: actions/upload-artifact@" in lines.subList(waitEnd, retryEnd).joinToString("\n")) {
+            check(lines[waitEnd + 1] == pad + failed && uses in lines.subList(waitEnd, retryEnd).joinToString("\n")) {
                 "unexpected upload retry for $first"
             }
             var cursor = retryEnd
@@ -82,6 +90,8 @@ internal object UploadRetryShape {
             if (generated.matches(first)) {
                 check(restored[0] == " ".repeat(dash) + "- id: $first") { "generated upload id $first is not the first key" }
                 restored = listOf(" ".repeat(dash) + "- " + restored[1].substring(dash + 2)) + restored.drop(2)
+            } else if (uses == CHECKOUT) {
+                error("checkout attempt id $first is not generated")
             } else {
                 val original = first.replace(Regex("[-_]first$"), "")
                 check(original != first) { "upload attempt id $first has no original id" }

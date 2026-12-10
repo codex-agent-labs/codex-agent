@@ -19,6 +19,7 @@ import zipfile
 from argparse import Namespace
 from pathlib import Path
 from unittest.mock import patch
+from ci.tests.upload_retry_shape import collapse
 
 
 CI_ROOT = Path(__file__).resolve().parents[1]
@@ -499,7 +500,7 @@ class RunLaneContractTest(unittest.TestCase):
             self.assertIn(proof, producer)
 
     def test_native_wrapper_source_checks_do_not_duplicate_canonical_products(self) -> None:
-        workflow = (CI_ROOT.parent / '.github/workflows/sdk-validation.yml').read_text()
+        workflow = collapse((CI_ROOT.parent / '.github/workflows/sdk-validation.yml').read_text())
         self.assertEqual(['native-wrapper-source-checks'],
                          re.findall(r'^  ([a-z][a-z-]+):$', workflow.split('jobs:\n', 1)[1], re.M))
         self.assertEqual(1, workflow.count('actions/download-artifact@'))
