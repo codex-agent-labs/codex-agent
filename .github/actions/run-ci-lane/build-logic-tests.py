@@ -3,9 +3,11 @@
 
 import argparse
 import contextlib
+import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import importlib.util
 import subprocess
 import sys
@@ -104,6 +106,293 @@ class _MemoryMonitor:
         self._thread.join(timeout=self._interval + 30)
         self._safe_sample("end")
         return False
+
+
+# Both suites' fixture tests also run Gradle on the real checkout (SdkVerificationTaskGraphTest, IosSdkValidationGraphTest,
+# SdkPlatformMetadataDispatchTest, ...), whose settings include the suite's own build (gradle/build-logic, and
+# runtime/build-logic through runtime/). Those nested builds keep their own task history and compiled the suite's main
+# classes into gradle/build-logic/build while its test JVMs were loading from there: locally every class file and
+# build-logic.jar were rewritten mid-run, and 41 then 66 tests failed with NoClassDefFoundError on the second and third
+# runs. Each suite therefore compiles into and loads from a directory outside the checkout that no nested build
+# writes, the same one for the prefetch and the test step; test results stay where the diagnostics upload reads them.
+# Its task history moves out too (--project-cache-dir): the included build's history in gradle/build-logic/.gradle is
+# shared with those nested builds, and a nested build that found the suite's private outputs recorded there deleted
+# them as the previous outputs of a moved task (local proof, 2026-12-10: every main class gone as tests started).
+_SUITES = {"gradle/build-logic": "gradle-build-logic", "runtime/build-logic": "runtime-build-logic"}
+
+
+def _suite_build_directory(repository: Path, suite: str) -> Path:
+    key = hashlib.sha256(str(repository).encode("utf-8")).hexdigest()[:16]
+    # Canonical: Gradle deleted outputs under macOS's /var -> /private/var link as stale on every start.
+    return Path(tempfile.gettempdir()).resolve() / "codex-agent-build-logic-suites" / key / _SUITES[suite]
+
+
+def _suite_project_cache_directory(repository: Path, suite: str) -> Path:
+    build = _suite_build_directory(repository, suite)
+    return build.with_name(build.name + "-project-cache")
+
+
+def _groovy_string(text: str) -> str:
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def _suite_build_init(directory: Path) -> str:
+    return f"""// Written by build-logic-tests.py: the suite's classes live where no nested build of the checkout writes.
+def suiteBuild = new File({_groovy_string(str(directory))})
+if (gradle.parent == null) {{
+    gradle.beforeProject {{ project ->
+        if (project == project.rootProject) {{
+            def standard = project.layout.buildDirectory.get().asFile
+            project.layout.buildDirectory.set(suiteBuild)
+            project.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {{ test ->
+                test.reports.junitXml.outputLocation.set(new File(standard, 'test-results/' + test.name))
+                test.reports.html.outputLocation.set(new File(standard, 'reports/tests/' + test.name))
+            }}
+        }}
+    }}
+}}
+"""
+
+
+@contextlib.contextmanager
+def _suite_isolation(repository: Path):
+    """Per suite, the Gradle arguments that keep its outputs and task history private, for one runner invocation."""
+    with tempfile.TemporaryDirectory(prefix="build-logic-suite-builds-") as temporary:
+        arguments = {}
+        for suite, name in _SUITES.items():
+            directory = _suite_build_directory(repository, suite)
+            cache = _suite_project_cache_directory(repository, suite)
+            directory.mkdir(parents=True, exist_ok=True)
+            cache.mkdir(parents=True, exist_ok=True)
+            init = Path(temporary) / f"{name}-build-directory.init.gradle"
+            init.write_text(_suite_build_init(directory), encoding="utf-8")
+            arguments[suite] = ["--init-script", str(init), "--project-cache-dir", str(cache)]
+        yield arguments
+
+
+# S85 attempt 3 (job 148803956786): the gradle/build-logic suite went silent 11 minutes in and stayed silent until
+# the 25-minute step bound, with nothing in the log to say which test or process waited. Both suites therefore print
+# every test's start and result, and a watchdog prints what is running whenever the suite falls silent.
+_TEST_EVENTS_INIT = """// Written by build-logic-tests.py for one suite run: every test's start and result in the job log.
+gradle.projectsEvaluated {
+    gradle.rootProject.allprojects { project ->
+        project.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { test ->
+            test.testLogging {
+                events 'started', 'passed', 'skipped', 'failed'
+                exceptionFormat 'full'
+            }
+        }
+    }
+}
+"""
+# The longest healthy test (ContractIsolationFixtureTest's copied Contract build, 6.5 minutes on a laptop) prints
+# nothing while it runs, so only a longer silence is reported. The lead report lands before the 25-minute bound.
+_STALL_SECONDS = 8 * 60
+_STALL_REPEAT_SECONDS = 5 * 60
+_STALL_REPORTS = 3
+_LEAD_SECONDS = 21 * 60
+_STALL_LINES = 2500
+_THREAD_LINES_PER_JVM = 400
+_THREAD_BLOCK_LINES = 50
+_TEST_EVENT = re.compile(r"^(?P<test>\S.* > .+) (?P<event>STARTED|PASSED|FAILED|SKIPPED)$")
+# A thread worth reading: it runs a build, a test or a fork, or waits on a child, a socket, a lock or a monitor.
+_LIVE_THREAD_NAMES = ("main", "Test worker", "Daemon worker", "Execution worker", "RMI TCP Connection")
+_WAIT_MARKERS = ("Process.waitFor", "ProcessImpl.waitFor", "ProcessHandleImpl", "socketRead", "NioSocketImpl", "SocketDispatcher",
+                 "sun.nio.ch.Net.poll", "Net.connect", "FileChannelImpl.lock", "FileLockTable", "HttpClient",
+                 "URLConnection", "DependencyDownloader", "testkit", "tooling", "java.lang.Thread.State: BLOCKED")
+_JDK_FRAMES = ("java.", "javax.", "jdk.", "sun.", "com.sun.", "kotlin.", "kotlinx.")
+# JVMs that can outlive the Gradle client that started them (a daemon reused by the second suite): followed even when
+# they are no longer in the client's process tree. Any other JVM on the host is not the build's.
+_BUILD_JVM_MARKERS = ("GradleDaemon", "KotlinCompileDaemon", "GradleWorkerMain", "GradleWrapperMain")
+
+
+def _jcmd() -> str | None:
+    java_home = os.environ.get("JAVA_HOME")
+    if java_home:
+        candidate = Path(java_home) / "bin" / ("jcmd.exe" if os.name == "nt" else "jcmd")
+        if candidate.is_file():
+            return str(candidate)
+    return shutil.which("jcmd")
+
+
+def _sanitized(arguments: str, limit: int = 600) -> str:
+    """A command line without -D/-P values or classpaths: enough to tell which JVM or tool it is."""
+    words, out, skip = arguments.split(), [], False
+    for word in words:
+        if skip:
+            out.append(f"<{word.count(os.pathsep) + 1} entries>")
+            skip = False
+        elif word in ("-cp", "-classpath", "--class-path"):
+            out.append(word)
+            skip = True
+        elif re.match(r"-[DP][^=]+=", word):
+            out.append(word.split("=", 1)[0] + "=…")
+        else:
+            out.append(word)
+    text = " ".join(out)
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _thread_excerpt(dump: str, budget: int) -> list[str]:
+    """The threads of one JVM that say what it waits on, most telling first, within budget lines."""
+    blocks = [block for block in dump.split("\n\n") if block.lstrip().startswith('"')]
+
+    def rank(block: str) -> int | None:
+        name = block.lstrip()[1:].split('"', 1)[0]
+        frames = [line.strip()[3:] for line in block.splitlines() if line.strip().startswith("at ")]
+        if any(name == live or name.startswith(live) for live in _LIVE_THREAD_NAMES):
+            return 0
+        if any(marker in block for marker in _WAIT_MARKERS):
+            return 1
+        if any(not frame.startswith(_JDK_FRAMES) and not frame.startswith("org.gradle.internal.") for frame in frames):
+            return 2
+        return None
+
+    ranked = sorted((r, i, b) for i, b in enumerate(blocks) if (r := rank(b)) is not None)
+    lines = []
+    for _, _, block in ranked:
+        if len(lines) >= budget:
+            break
+        lines.extend(block.strip("\n").splitlines()[:_THREAD_BLOCK_LINES][:budget - len(lines)])
+        lines.append("")
+    return lines
+
+
+class _StallWatchdog:
+    """Report what the suite waits on when it falls silent: diagnostics only, never a change of outcome.
+
+    It reads Gradle's output lines (each test's start and result), and on a silence of _STALL_SECONDS, and once
+    _LEAD_SECONDS after it started, prints the tests still running, the build's process tree with wait channels,
+    their TCP connections and an excerpt of every JVM's thread dump.
+    """
+
+    def __init__(self, stall=_STALL_SECONDS, repeat=_STALL_REPEAT_SECONDS, reports=_STALL_REPORTS,
+                 lead=_LEAD_SECONDS, emit=None, clock=time.monotonic, poll=15):
+        self._stall, self._repeat, self._reports, self._lead = stall, repeat, reports, lead
+        self._emit = emit or (lambda text: print(text, file=sys.stderr, flush=True))
+        self._clock, self._poll = clock, poll
+        self._lock = threading.Lock()
+        self._running: dict[str, float] = {}
+        self._roots: list[int] = []
+        self._start = self._last = clock()
+        self._reported_at = None
+        self._made = 0
+        self._lead_done = False
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name="build-logic-stall-watchdog", daemon=True)
+
+    def started(self, pid: int) -> None:
+        with self._lock:
+            self._roots.append(pid)
+            self._last = self._clock()
+
+    def line(self, raw: bytes) -> None:
+        text = raw.decode("utf-8", "replace").rstrip()
+        with self._lock:
+            now = self._last = self._clock()
+            event = _TEST_EVENT.match(text)
+            if event and event["event"] == "STARTED":
+                self._running[event["test"]] = now
+            elif event:
+                self._running.pop(event["test"], None)
+
+    def due(self) -> str | None:
+        """Why a report is due now, if one is."""
+        with self._lock:
+            now = self._clock()
+            silent = now - self._last
+            if self._made < self._reports and silent >= self._stall and (
+                    self._reported_at is None or now - self._reported_at >= self._repeat):
+                return f"no build output for {int(silent)} s"
+            if not self._lead_done and now - self._start >= self._lead:
+                self._lead_done = True
+                if self._reported_at is None or now - self._reported_at >= 3 * 60:
+                    return f"the suite is still running {int(now - self._start)} s after it started"
+        return None
+
+    def report(self, reason: str) -> None:
+        with self._lock:
+            now = self._clock()
+            self._reported_at = now
+            self._made += 1
+            running = sorted(self._running.items(), key=lambda item: item[1])
+            roots = list(self._roots)
+        lines = [f"{reason}; tests started without a result:"]
+        lines += [f"  {test} (running {int(now - since)} s)" for test, since in running] or ["  none"]
+        jvms = self._jvms()
+        lines += ["process tree (pid ppid elapsed rss-KiB state wait-channel command):"]
+        tree = self._tree(roots, {pid for pid, name in jvms.items() if any(m in name for m in _BUILD_JVM_MARKERS)})
+        lines += ["  | " + row for row in tree] or ["  | <ps unavailable>"]
+        pids = {row.split()[0] for row in tree if row.split()}
+        jvms = {pid: name for pid, name in jvms.items() if pid in pids}
+        if shutil.which("ss"):
+            sockets = [row for row in _capture(["ss", "-tnpH"]).splitlines()
+                       if any(f"pid={pid}," in row for pid in pids)]
+            lines += ["TCP connections of those processes:"] + (["  | " + row[:300] for row in sockets[:60]]
+                                                             or ["  | none"])
+        jcmd = _jcmd()
+        for pid, name in jvms.items():
+            if len(lines) >= _STALL_LINES:
+                lines.append(f"(thread dumps cut at {_STALL_LINES} lines)")
+                break
+            lines.append(f"=== thread dump excerpt of JVM {pid}: {_sanitized(name, 300)}")
+            dump = _capture([jcmd, pid, "Thread.print", "-l"], timeout=60) if jcmd else "<jcmd unavailable>"
+            budget = min(_THREAD_LINES_PER_JVM, _STALL_LINES - len(lines))
+            lines += ["  | " + row for row in (_thread_excerpt(dump, budget) or dump.splitlines()[:5])]
+        self._emit("\n".join("[stall-watchdog] " + row for row in lines))
+
+    def _jvms(self) -> dict[str, str]:
+        jcmd = _jcmd()
+        if jcmd is None:
+            return {}
+        found = {}
+        for row in _capture([jcmd, "-l"]).splitlines():
+            pid, _, name = row.strip().partition(" ")
+            if pid.isdigit() and int(pid) != os.getpid() and "JCmd" not in name and "jdk.jcmd" not in name:
+                found[pid] = name
+        return found
+
+    def _tree(self, roots: list[int], jvms: set[str]) -> list[str]:
+        wchan = "wchan:32" if sys.platform.startswith("linux") else "wchan"
+        rows = {}
+        children: dict[str, list[str]] = {}
+        for row in _capture(["ps", "-A", "-ww", "-o", f"pid=,ppid=,etime=,rss=,stat=,{wchan},args="]).splitlines():
+            fields = row.split(None, 6)
+            if len(fields) == 7 and fields[0].isdigit():
+                rows[fields[0]] = fields
+                children.setdefault(fields[1], []).append(fields[0])
+        selected, queue = [], [str(pid) for pid in roots] + sorted(jvms)
+        while queue:
+            pid = queue.pop(0)
+            if pid in rows and pid not in selected:
+                selected.append(pid)
+                queue.extend(children.get(pid, []))
+        return [" ".join(rows[pid][:6] + [_sanitized(rows[pid][6])]) for pid in selected]
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self._poll):
+            try:
+                reason = self.due()
+                if reason:
+                    self.report(reason)
+            except Exception as error:  # Diagnostics must never change the build outcome.
+                self._emit(f"[stall-watchdog] report failed: {error!r}")
+
+    def __enter__(self):
+        global _WATCHDOG
+        _WATCHDOG = self
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        global _WATCHDOG
+        _WATCHDOG = None
+        self._stop.set()
+        self._thread.join(timeout=self._poll + 120)
+        return False
+
+
+_WATCHDOG: _StallWatchdog | None = None
 
 
 # Maven Central and the plugin portal throttle hosted runners (S44: HTTP 429 for kotlin-test-junit in both
@@ -213,9 +502,14 @@ def _transient_resolution_failure(text: str) -> bool:
 def _run_once(command: list[str], cwd: Path) -> tuple[int, str]:
     """Run Gradle, streaming its output live and keeping a bounded tail to classify a failure."""
     tail = bytearray()
+    watchdog = _WATCHDOG
     with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           stdin=subprocess.DEVNULL) as process:
+        if watchdog is not None:
+            watchdog.started(process.pid)
         for line in process.stdout:
+            if watchdog is not None:
+                watchdog.line(line)
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
             tail += line
@@ -234,11 +528,11 @@ def _run_with_resolution_retry(command: list[str], cwd: Path, *, sleep=time.slee
                              delays=delays, deadline=deadline)
 
 
-def _runtime_command(repository: Path) -> list[str]:
+def _runtime_command(repository: Path, events: Path, isolation: list[str]) -> list[str]:
     # Same memory bounds as the Contract suite, so Gradle reuses its bounded daemon (D16).
     return [str(repository / "gradlew"), "-p", "runtime/build-logic", "test", _STRICT,
             "-Pkotlin.daemon.jvmargs=-Xmx2g", _GRADLE_JVM_ARGS, _MAX_WORKERS, "--no-build-cache",
-            "-PcodexAgent.hostedRuntimeBuildLogicSuite=true"]
+            "-PcodexAgent.hostedRuntimeBuildLogicSuite=true", "--init-script", str(events), *isolation]
 
 
 # S49: an exact-key miss on the main dependency cache (any *.gradle.kts change) sends every fetch to Maven
@@ -265,7 +559,7 @@ _PREFETCH_INIT = """gradle.projectsEvaluated {
 def prefetch(*, repository_root: Path, sleep=time.sleep, clock=time.monotonic) -> int:
     """Resolve both build-logic suites' dependencies into the local Gradle cache, retrying refusals."""
     repository = Path(repository_root).resolve(strict=True)
-    with _build_logic_verification(repository), \
+    with _build_logic_verification(repository), _suite_isolation(repository) as isolation, \
             tempfile.TemporaryDirectory(prefix="build-logic-prefetch-") as temporary:
         init = Path(temporary) / "prefetch-test-runtime.init.gradle"
         init.write_text(_PREFETCH_INIT, encoding="utf-8")
@@ -273,9 +567,11 @@ def prefetch(*, repository_root: Path, sleep=time.sleep, clock=time.monotonic) -
                   "--no-configuration-cache", "--no-build-cache", "--init-script", str(init), "--stacktrace"]
         gradlew = str(repository / "gradlew")
         started = clock()
-        for command in ([gradlew, "-p", "gradle/build-logic", "testClasses", "-x", "releaseToolingJar", *common],
+        for command in ([gradlew, "-p", "gradle/build-logic", "testClasses", "-x", "releaseToolingJar", *common,
+                         *isolation["gradle/build-logic"]],
                         [gradlew, "-p", "runtime/build-logic", "testClasses",
-                         "-PcodexAgent.hostedRuntimeBuildLogicSuite=true", *common]):
+                         "-PcodexAgent.hostedRuntimeBuildLogicSuite=true", *common,
+                         *isolation["runtime/build-logic"]]):
             code = _run_with_resolution_retry(command, repository, sleep=sleep, clock=clock,
                                               delays=_PREFETCH_DELAYS_SECONDS,
                                               deadline=_PREFETCH_RETRY_DEADLINE_SECONDS - (clock() - started))
@@ -308,25 +604,28 @@ def run(*, repository_root: Path, tooling_policy: Path, policy_revision: str, te
             keys_directory=Path(policy["keysDirectory"]), policy_revision=policy_revision,
             use="full") as jar:
         with _build_logic_verification(repository), _offline_mirror_view(), \
+                _suite_isolation(repository) as isolation, \
                 tempfile.TemporaryDirectory(prefix="build-logic-tests-") as temporary:
             init = Path(temporary) / "verified-tooling.init.gradle"
             init.write_text(_INIT, encoding="utf-8")
+            events = Path(temporary) / "test-events.init.gradle"
+            events.write_text(_TEST_EVENTS_INIT, encoding="utf-8")
             command = [str(repository / "gradlew"), "-p", "gradle/build-logic", "test", _STRICT,
                 "-Pkotlin.daemon.jvmargs=-Xmx2g", _GRADLE_JVM_ARGS, _MAX_WORKERS, "--configuration-cache",
                 "--configuration-cache-problems=fail", "--no-build-cache",
-                "-x", "releaseToolingJar", "--init-script", str(init),
-                f"-DcodexAgent.verifiedTestTooling={jar}"]
+                "-x", "releaseToolingJar", "--init-script", str(init), "--init-script", str(events),
+                *isolation["gradle/build-logic"], f"-DcodexAgent.verifiedTestTooling={jar}"]
             for selector in tests:
                 command.extend(("--tests", selector))
             commands = [command]
             if not tests:
                 # 9.5.1: the Runtime build logic (phase source-suite verifiers, evidence
                 # executors) is tested on every full run. It needs no tooling jar.
-                commands.append(_runtime_command(repository))
+                commands.append(_runtime_command(repository, events, isolation["runtime/build-logic"]))
             exits = []
             try:
                 if os.environ.get("GITHUB_ACTIONS") == "true":
-                    with _MemoryMonitor():
+                    with _MemoryMonitor(), _StallWatchdog():
                         for selected in commands:
                             exits.append(_run_with_resolution_retry(selected, repository))
                 else:
