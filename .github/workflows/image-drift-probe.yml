@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        label: ["macos-26", "macos-26-intel"]
+        label: ["ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025"]
         attempt: [1, 2, 3]
     runs-on: ${{ matrix.label }}
     timeout-minutes: 15
@@ -22,7 +22,7 @@ jobs:
           cap() { perl -e 'alarm 30; exec @ARGV' "$@" 2>&1 | tr -d '\r' | grep -v '^\s*$' | head -1; }
           echo IMAGE-DRIFT-BEGIN
           echo "image	${ImageOS:--}	${ImageVersion:--}	$(uname -s)/$(uname -m)"
-          for c in 'and' 'any' 'awk' 'basename' 'bash' 'cargo' 'cat' 'chmod' 'clang.exe' 'cmake' 'cmp' 'commit' 'consumer-common' 'consumer-node-js' 'contracts' 'cp' 'curl' 'cut' 'dart' 'date' 'desktop-macos-arm64' 'df' 'dirname' 'dotnet' 'du' 'end' 'env' 'error' 'file' 'find' 'fsutil' 'gcloud' 'gh' 'git' 'go' 'gpg' 'grep' 'gzip' 'head' 'id' 'install' 'ios-kotlin-tests' 'ios-native-tests' 'java' 'jcmd' 'jq' 'keys' 'length' 'ln' 'ls' 'mkdir' 'mktemp' 'mv' 'node' 'npm' 'openssl' 'python' 'python3' 'readlink' 'realpath' 'rm' 'rustc' 'sed' 'sha256sum' 'shasum' 'sleep' 'sort' 'ssh-keygen' 'stat' 'sudo' 'swift' 'tail' 'tar' 'tee' 'touch' 'tr' 'tree' 'uname' 'wc' 'xargs' 'xcode-select' 'xcodebuild' 'xcrun'; do p=$(command -v "$c" 2>/dev/null) && echo "cmd	$c	present" || echo "cmd	$c	-"; done
+          for c in 'and' 'any' 'awk' 'basename' 'bash' 'cargo' 'cat' 'chmod' 'clang.exe' 'cmake' 'cmp' 'commit' 'consumer-common' 'consumer-node-js' 'contracts' 'cp' 'curl' 'cut' 'dart' 'date' 'desktop-macos-arm64' 'df' 'dirname' 'dotnet' 'du' 'end' 'env' 'error' 'file' 'find' 'fsutil' 'gcloud' 'gh' 'git' 'go' 'gpg' 'grep' 'gzip' 'head' 'id' 'install' 'ios-kotlin-tests' 'ios-native-tests' 'java' 'jcmd' 'jq' 'keys' 'length' 'ln' 'ls' 'mkdir' 'mktemp' 'mv' 'node' 'npm' 'openssl' 'python' 'python3' 'readlink' 'realpath' 'rm' 'rustc' 'sed' 'sha256sum' 'shasum' 'sleep' 'sort' 'ss' 'ssh-keygen' 'stat' 'sudo' 'swift' 'tail' 'tar' 'tee' 'touch' 'tr' 'tree' 'uname' 'wc' 'xargs' 'xcode-select' 'xcodebuild' 'xcrun'; do p=$(command -v "$c" 2>/dev/null) && echo "cmd	$c	present" || echo "cmd	$c	-"; done
           for pair in 'bash:--version' 'cargo:--version' 'clang:--version' 'cmake:--version' 'curl:--version' 'docker:--version' 'dotnet:--version' 'gcc:--version' 'gh:--version' 'git:--version' 'go:version' 'gzip:--version' 'java:-version' 'jq:--version' 'keytool:-help' 'make:--version' 'node:--version' 'npm:--version' 'openssl:version' 'perl:--version' 'pwsh:--version' 'python3:--version' 'ruby:--version' 'rustc:--version' 'rustup:--version' 'sha256sum:--version' 'shasum:--version' 'swift:--version' 'tar:--version' 'unzip:-v' 'xcodebuild:-version' 'xz:--version' 'zip:-v' 'zstd:--version'; do c=${pair%%:*}; f=${pair#*:}
             command -v "$c" >/dev/null 2>&1 && echo "ver	$c	$(cap "$c" "$f")"; done
           for e in 'ANDROID_HOME' 'ANDROID_SDK_ROOT' 'ImageOS' 'ImageVersion' 'JAVA_HOME_17_X64' 'JAVA_HOME_17_arm64' 'JAVA_HOME_21_arm64'; do if [ -n "$(printenv "$e" || true)" ]; then echo "env	$e	present"; else echo "env	$e	-"; fi; done
