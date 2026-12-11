@@ -4,6 +4,7 @@ import argparse
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -11,6 +12,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tomllib
 from typing import Any
 import xml.etree.ElementTree as ElementTree
@@ -275,7 +277,11 @@ def verify_toolchain_profile(
         for name, identity in tools.items()
     ))
     if actual != producer.tools:
-        raise ValueError("Actual tool identities do not match the selected toolchain producer")
+        pinned = dict(producer.tools)
+        differing = "; ".join(
+            f"{name}: expected {pinned[name]}, actual {identity}" for name, identity in actual if pinned[name] != identity
+        )
+        raise ValueError(f"Actual tool identities do not match the selected toolchain producer: {differing}")
     _validate_image_provenance(image_provenance)
     if executor is not None:
         if not callable(executor):
@@ -553,6 +559,18 @@ def _konan_dependencies(
     }
 
 
+# macOS xcrun shims (/usr/bin/cc, /usr/bin/clang, ...) are OS files: every macOS update replaces them while the
+# Xcode toolchain they dispatch to stays the same. Likewise the host Darwin point version printed in the default
+# target triple does not reach the output (the deployment target follows the host major), so a point update must not
+# change the producer identity (S88: macos-26-intel 26.6.1 -> 26.7.3 with the same Xcode 26.6).
+MACOS_SHIM_DIRECTORY = Path("/usr/bin")
+_DARWIN_POINT_VERSION = re.compile(r"(-apple-darwin[0-9]+)(?:\.[0-9]+)+")
+
+
+def _darwin_major(value: str) -> str:
+    return _DARWIN_POINT_VERSION.sub(r"\1", value)
+
+
 def _supervisor_observation(
     root: Path,
     runner_os: str,
@@ -591,6 +609,17 @@ def _supervisor_observation(
             "linker version",
         )
         if runner_os == "macOS":
+            if compiler_path.parent == MACOS_SHIM_DIRECTORY:
+                dispatched = Path(_one_line(
+                    execute(("xcrun", "--find", compiler_path.name), root), "xcrun-dispatched compiler",
+                ))
+                if not dispatched.is_absolute():
+                    raise ValueError("xcrun-dispatched compiler path is not absolute")
+                compiler_path = dispatched.resolve()
+                if compiler_path.parent == MACOS_SHIM_DIRECTORY:
+                    raise ValueError("xcrun dispatched the supervisor compiler to another shim")
+            compiler_version = _darwin_major(compiler_version)
+            target = _darwin_major(target)
             family = "apple-clang"
             xcode = _one_line(execute(("xcodebuild", "-version"), root), "Xcode version")
             sdk_version = _one_line(
@@ -1083,10 +1112,19 @@ def main(argv: list[str] | None = None) -> int:
                 native_archive=Path(arguments.native_archive) if getattr(arguments, "native_archive", None) else None,
                 supervisor_compiler=arguments.supervisor_compiler,
             )
-            value = observation if arguments.command == "observe-producer" else _verification_record(
-                Path(arguments.repository_root), arguments.repository_revision,
-                plan, observation,
-            )
+            try:
+                value = observation if arguments.command == "observe-producer" else _verification_record(
+                    Path(arguments.repository_root), arguments.repository_revision,
+                    plan, observation,
+                )
+            except ValueError:
+                # The job log must show what this runner observed, so drift is diagnosed from the failed job alone.
+                print("Observed toolchain on this runner:", file=sys.stderr)
+                print(json.dumps({
+                    "imageProvenance": observation["imageProvenance"],
+                    "toolObservations": observation["toolObservations"],
+                }, indent=2, sort_keys=True), file=sys.stderr)
+                raise
             _write(arguments.output, value)
         elif arguments.command == "assemble-profile":
             _write(arguments.output, assemble_profile(
