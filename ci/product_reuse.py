@@ -10479,6 +10479,12 @@ def captured_sdk_ios_package_for_admission(plan_path, destination, *, package_re
                     del cached[provenance]
         archive.unlink()
         expected = [row for row in expected if row["relativePath"] != "transport.zip"]
+        environment = os.environ if arguments.get("environ") is None else arguments["environ"]
+        if environment.get("GITHUB_ACTIONS") == "true":
+            # S89: capture and extraction fit a 56.3 GB Linux collector; the verification after them did
+            # not. Measured now, with only the extraction left on disk, before any of that work starts.
+            from runtime_reference_transport import apple_held_verification_preflight
+            apple_held_verification_preflight(prepared.parent, phase="package", environ=environment)
         try:
             yield prepared
         finally:
@@ -10637,7 +10643,7 @@ def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
                     apple_capture_preflight(prepared.parent,
                         destination.parent if destination.parent.is_dir() else prepared.parent,
                         artifact["size_in_bytes"], phase=phase, compact=compact_recovery,
-                        **({"held": True} if held else {}))
+                        **({"held": True, "environ": environment} if held else {}))
                 _reuse_contract_ci_upload(artifact, producer, observed[0]["run"], token,
                     destination=archive, limit=_ios_upload_zip_limits(phase)["max_archive_bytes"], artifact_sha256=artifact_sha256,
                     size=artifact["size_in_bytes"])
@@ -10667,7 +10673,8 @@ def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
                     # The verification snapshot is gone and nothing is published:
                     # budget only the exact authenticated extraction beside the archive.
                     from runtime_reference_transport import apple_extraction_preflight
-                    apple_extraction_preflight(prepared.parent, sum(row["bytes"] for row in zipped), phase=phase)
+                    apple_extraction_preflight(prepared.parent, sum(row["bytes"] for row in zipped), phase=phase,
+                                               environ=environment)
                 safe_extract(archive, original)
         verified = verify_phase_shard(original / "shard", instance)
         if bootstrap:

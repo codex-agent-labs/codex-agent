@@ -292,20 +292,35 @@ class SdkIosPackageUploadTest(unittest.TestCase):
         events = []
 
         def headroom(root, required, *, stage):
-            # Before download nothing is on disk; before extraction only the authenticated archive is.
+            # Before download nothing is on disk; before extraction only the authenticated archive is;
+            # before verification only the extraction is.
             capture_root = Path(root) / "capture"
             events.append((stage, required, (capture_root / "transport.zip").is_file(),
                            (capture_root / "original").exists()))
             return required
-        with patch.object(transport, "require_volume_headroom", side_effect=headroom):
-            with self.held_package({"GITHUB_ACTIONS": "true"}) as held:
-                extracted = sum(len(raw) for raw in self.files.values())
-                self.assertEqual(extracted, sum(row["bytes"] for row in regular_file_inventory(held / "original", allow_empty=True)))
-        # S81: never the 4S byte-copy publication budget; exact members after authentication.
-        self.assertEqual([("apple-package-held-capture", 2 * len(self.raw) + transport._HEADROOM_RESERVE,
-                           False, False),
-                          ("apple-package-held-extraction", extracted + transport._HEADROOM_RESERVE,
-                           True, False)], events)
+        environment = {"GITHUB_ACTIONS": "true", "GITHUB_JOB": "sdk-collect-5", "SDK_FAMILY": "ios-package"}
+        for clones, verification in ((False, ("apple-package-held-verification-byte-copy", 66 * 1024**3)),
+                                     (True, ("apple-package-held-verification", 41 * 1024**3))):
+            events.clear()
+            reclaims = []
+            with self.subTest(clones=clones), \
+                    patch.object(transport, "require_volume_headroom", side_effect=headroom), \
+                    patch.object(transport, "reclaim_hosted_linux_toolchains",
+                                 side_effect=lambda root, required, *, stage, environ: reclaims.append(
+                                     (stage, required, environ))), \
+                    patch.object(transport, "native_clone_capable", return_value=clones):
+                with self.held_package(environment) as held:
+                    extracted = sum(len(raw) for raw in self.files.values())
+                    self.assertEqual(extracted, sum(row["bytes"] for row in regular_file_inventory(held / "original", allow_empty=True)))
+                # S81: never the 4S byte-copy publication budget; exact members after authentication.
+                # S89: then, with only the extraction left, the whole verification still to run.
+                self.assertEqual([("apple-package-held-capture", 2 * len(self.raw) + transport._HEADROOM_RESERVE,
+                                   False, False),
+                                  ("apple-package-held-extraction", extracted + transport._HEADROOM_RESERVE,
+                                   True, False),
+                                  (*verification, False, True)], events)
+                # Each check may first reclaim hosted space for exactly its own budget, as this job.
+                self.assertEqual([(stage, required, environment) for stage, required, _, _ in events], reclaims)
 
     def test_published_capture_keeps_the_copy_budget_and_held_flag_is_package_only(self):
         if self.phase != "package":

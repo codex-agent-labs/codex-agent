@@ -607,10 +607,16 @@ class ReferenceOnlyPackageValidationTest(unittest.TestCase):
         self.assertNotIn("package-enter", self.events)
         self.assertEqual(4 * 19_941_206_953 + 46 * 1024**3,
                          workflow.package_recapture_required_free_bytes(19_941_206_953, clones=False))
-        # S82: the held recapture keeps only its extraction beside the replay scratch.
+        # S82: the held recapture keeps only its extraction beside the replay scratch. S89: without clones
+        # that scratch is the measured Linux held verification (60 GiB) plus reserve, not the macOS 46 GiB.
         held = workflow.package_recapture_required_free_bytes(19_941_206_953, clones=False, held=True)
-        self.assertEqual(19_941_206_953 + 46 * 1024**3, held)
-        self.assertEqual(held, workflow.package_recapture_required_free_bytes(19_941_206_953, clones=True, held=True))
+        self.assertEqual(19_941_206_953 + 66 * 1024**3, held)
+        self.assertEqual(19_941_206_953 + 46 * 1024**3,
+                         workflow.package_recapture_required_free_bytes(19_941_206_953, clones=True, held=True))
+        # The measured S89 Linux peak (56,291,389,440 B used, 7,417,004,711 B of comparison still to extract)
+        # fits the byte-copy work, and the S89 collector (56.29e9 B free) could not fit it unreclaimed.
+        self.assertLess(56_291_389_440 + 7_417_004_711, held - 19_941_206_953 - 6 * 1024**3)
+        self.assertLess(56_291_389_440, held - 19_941_206_953)
         for flag in (1, None, "true"):
             with self.subTest(flag=flag), self.assertRaises(ValueError):
                 workflow.package_recapture_required_free_bytes(1, clones=False, held=flag)
@@ -618,20 +624,29 @@ class ReferenceOnlyPackageValidationTest(unittest.TestCase):
     def test_hosted_linux_recapture_reclaims_unused_toolchains_only_when_short(self):
         from types import SimpleNamespace
         import io
-        from contextlib import redirect_stdout
-        from ci.product_reuse import _UNUSED_HOSTED_TOOLCHAINS
+        import json
+        from contextlib import redirect_stderr
+        from ci.runtime_reference_transport import _IOS_COLLECTOR_TOOLCHAINS, _UNUSED_HOSTED_LINUX_TOOLCHAINS
         required = workflow.package_recapture_required_free_bytes(19_941_206_953, clones=False, held=True)
         hosted = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "Linux", "RUNNER_ENVIRONMENT": "github-hosted"}
+        unused, ios_only = list(_UNUSED_HOSTED_LINUX_TOOLCHAINS), list(_IOS_COLLECTOR_TOOLCHAINS)
+        # sdk-completion still builds retained Android and installed consumers: never its Android SDK or .NET.
+        completion = {**hosted, "GITHUB_JOB": "sdk-completion"}
+        collector = {**hosted, "GITHUB_JOB": "sdk-collect-9", "SDK_FAMILY": "ios-validation"}
         cases = (
-            # (environ, free before, free after reclaim, reclaims, passes)
-            (hosted, 56_297_459_712, required + 1, True, True),
-            (hosted, 56_297_459_712, required - 1, True, False),
-            (hosted, required, required, False, True),
-            ({**hosted, "RUNNER_OS": "macOS"}, 56_297_459_712, required + 1, False, False),
-            ({**hosted, "RUNNER_ENVIRONMENT": "self-hosted"}, 56_297_459_712, required + 1, False, False),
-            ({"RUNNER_OS": "Linux", "RUNNER_ENVIRONMENT": "github-hosted"}, 56_297_459_712, required + 1, False, False),
+            # (environ, free before, free after reclaim, removed paths or None, passes)
+            (hosted, 56_297_459_712, required + 1, unused, True),
+            (hosted, 56_297_459_712, required - 1, unused, False),
+            (hosted, required, required, None, True),
+            (completion, 56_297_459_712, required + 1, unused, True),
+            (collector, 56_297_459_712, required + 1, unused + ios_only, True),
+            ({**collector, "SDK_FAMILY": "ios-package"}, 56_297_459_712, required + 1, unused, True),
+            ({**collector, "GITHUB_JOB": "sdk-collect-5"}, 56_297_459_712, required + 1, unused, True),
+            ({**hosted, "RUNNER_OS": "macOS"}, 56_297_459_712, required + 1, None, False),
+            ({**hosted, "RUNNER_ENVIRONMENT": "self-hosted"}, 56_297_459_712, required + 1, None, False),
+            ({"RUNNER_OS": "Linux", "RUNNER_ENVIRONMENT": "github-hosted"}, 56_297_459_712, required + 1, None, False),
         )
-        for environ, before, after, reclaims, passes in cases:
+        for environ, before, after, removed, passes in cases:
             free = [before]
             def run(command, check):
                 self.assertTrue(check)
@@ -639,7 +654,7 @@ class ReferenceOnlyPackageValidationTest(unittest.TestCase):
             with self.subTest(environ=environ, before=before, after=after), \
                     patch("runtime_reference_transport.native_clone_capable", return_value=False), \
                     patch("shutil.disk_usage", side_effect=lambda path: SimpleNamespace(free=free[0])), \
-                    patch("subprocess.run", side_effect=run) as reclaim, redirect_stdout(io.StringIO()) as out:
+                    patch("subprocess.run", side_effect=run) as reclaim, redirect_stderr(io.StringIO()) as out:
                 if passes:
                     workflow.package_recapture_preflight([self.root], stage="apple-package-reference-recapture",
                                                          held=True, environ=environ)
@@ -647,13 +662,18 @@ class ReferenceOnlyPackageValidationTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "apple-package-reference-recapture-held"):
                         workflow.package_recapture_preflight([self.root], stage="apple-package-reference-recapture",
                                                              held=True, environ=environ)
-                self.assertEqual(reclaims, reclaim.called)
-                if reclaims:
-                    self.assertEqual(["sudo", "-n", "rm", "-rf", "--", *_UNUSED_HOSTED_TOOLCHAINS],
-                                     reclaim.call_args.args[0])
-                self.assertEqual(environ is hosted or environ.get("RUNNER_OS") == "Linux" and "GITHUB_ACTIONS" in environ
-                                 and environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
-                                 "apple-package-recapture-reclaim " in out.getvalue())
+                self.assertEqual(removed is not None, reclaim.called)
+                if removed is not None:
+                    self.assertEqual(["sudo", "-n", "rm", "-rf", "--", *removed], reclaim.call_args.args[0])
+                reports = [json.loads(line.split(" ", 1)[1]) for line in out.getvalue().splitlines()
+                           if line.startswith("hosted-toolchain-reclaim ")]
+                eligible = all(environ.get(key) == value for key, value in hosted.items())
+                self.assertEqual(1 if eligible else 0, len(reports))
+                if eligible:
+                    self.assertEqual({"stage": "apple-package-reference-recapture", "job": environ.get("GITHUB_JOB"),
+                                      "beforeFreeBytes": before, "afterFreeBytes": after if removed else before,
+                                      "requiredFreeBytes": required, "reclaimed": removed is not None,
+                                      "removed": removed or []}, reports[0])
 
     def test_collector_holds_one_wave_wide_authority_around_sequential_apple_rows(self):
         import ast
