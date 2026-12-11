@@ -60,6 +60,23 @@ REVIEWED_RUNTIME_CHANGES = frozenset({
     # S84: the Kotlin/Native bootstrap reads Google's Maven Central mirror on a refused fetch and retries both,
     # bounded; the Git-pinned SHA-256 still decides which compiler and plugin bytes are accepted.
     "ci/products/toolchain_capture_bootstrap.py",
+    # S88: a restarted app-server runtime is used only after the client has discarded the failed runtime's state
+    # (authentication, conversations, turns, pending requests); the race failed S87's Contract fixture. Contract
+    # binary inputs only, with two deterministic race tests.
+    "codex-agent-core/src/commonMain/kotlin/io/github/codex_agent_labs/codexagent/agent/CodexAgentClient.kt",
+    "codex-agent-core/src/commonMain/kotlin/io/github/codex_agent_labs/codexagent/agent/authentication/"
+    "AgentAuthentication.kt",
+    "codex-agent-core/src/commonMain/kotlin/io/github/codex_agent_labs/codexagent/agent/extensions/"
+    "AgentPluginCatalog.kt",
+    "codex-agent-core/src/commonMain/kotlin/io/github/codex_agent_labs/codexagent/agent/models/"
+    "AgentResponseResolution.kt",
+    "codex-agent-core/src/commonMain/kotlin/io/github/codex_agent_labs/codexagent/agent/models/"
+    "BuiltInToolAvailability.kt",
+    "codex-agent-core/src/commonMain/kotlin/io/github/codex_agent_labs/codexagent/appserver/client/"
+    "AppServerConnection.kt",
+    "codex-agent-core/src/commonMain/kotlin/io/github/codex_agent_labs/codexagent/appserver/protocol/serialization/"
+    "AppServerProtocolHandling.kt",
+    "codex-agent-core/src/jvmTest/kotlin/io/github/codex_agent_labs/codexagent/agent/CodexRuntimeFailureTest.kt",
 })
 # D2 (9.5.4 batch): the only reviewed difference from the pinned SDK selector bytes is the cache-warm.yml
 # registration, which selects no phase. The selector pin admits exactly this line until the D39 re-pin.
