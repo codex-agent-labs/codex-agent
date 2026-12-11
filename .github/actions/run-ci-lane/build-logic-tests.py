@@ -465,30 +465,15 @@ def _build_logic_verification(repository: Path):
 # "No cached version ... available for offline mode". For one suite run, an offline-only init script in the
 # fixtures' Gradle user home also consults the mirror wherever Maven Central is declared. It runs only in
 # offline builds, so it never fetches and changes nothing online; strict pins still check every file.
+# S90 Linux proof (Central blackholed, cold Gradle home): S72's own view added the mirror after Maven Central, and
+# Gradle takes a component's files only from the repository whose metadata it used, so the copied Contract's
+# provisioning and the imported Java parity build found the prefetched jars cached but not for the repository
+# they read ("Could not download kotlinx-coroutines-core-jvm-1.10.2.jar ... offline mode"). The view is therefore
+# the Contract lane's own offline script, which reads the mirror in Central's place and Central only after it
+# (S85 try 4); the same root core configurations then resolved offline in the same cache.
 _OFFLINE_MIRROR_VIEW_NAME = "codex-agent-maven-central-mirror-offline.init.gradle"
-_OFFLINE_MIRROR_VIEW = f"""// Written by build-logic-tests.py for one suite run; offline builds only.
-if (!gradle.startParameter.offline) {{
-    return
-}}
-def central = 'https://{_GRADLE_RETRY.CENTRAL_HOST}/maven2'
-def mirror = new URI('https://{_GRADLE_RETRY.MIRROR_HOST}/maven2/')
-def view = {{ handler ->
-    handler.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).whenObjectAdded {{ repository ->
-        if (repository.url.toString().replaceAll('/+$', '') == central) {{
-            handler.maven {{ url = mirror }}
-        }}
-    }}
-}}
-beforeSettings {{ settings ->
-    view(settings.buildscript.repositories)
-    view(settings.pluginManagement.repositories)
-    view(settings.dependencyResolutionManagement.repositories)
-}}
-allprojects {{ project ->
-    view(project.buildscript.repositories)
-    view(project.repositories)
-}}
-"""
+_OFFLINE_MIRROR_VIEW = Path(__file__).resolve().with_name("maven-central-mirror-offline.init.gradle").read_text(
+    encoding="utf-8")
 
 
 def _gradle_user_home() -> Path:

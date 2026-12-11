@@ -397,7 +397,15 @@ class BuildLogicToolingTest(unittest.TestCase):
         self.assertEqual([runner._OFFLINE_MIRROR_VIEW] * 2, seen)
         self.assertFalse(view.parent.exists())
         text = runner._OFFLINE_MIRROR_VIEW
-        self.assertTrue(text.split("\n")[1:4] == ["if (!gradle.startParameter.offline) {", "    return", "}"])
+        # S90 Linux proof: one view for the suite and the Contract lane. It reads the mirror in Maven Central's place
+        # (Gradle takes a component's files only from the repository whose metadata it used) and Central after it.
+        lane = ROOT / ".github/actions/run-ci-lane/maven-central-mirror-offline.init.gradle"
+        self.assertEqual(lane.read_text(encoding="utf-8"), text)
+        code = [line for line in text.split("\n") if line and not line.startswith("//")]
+        self.assertEqual(["if (!gradle.startParameter.offline) {", "    return", "}"], code[:3])
+        self.assertIn("            repository.url = mirror\n", text)
+        self.assertLess(text.index("repository.url = mirror"), text.index("url = new URI(central + '/')"))
+        self.assertNotIn("url = mirror }", text)
         self.assertIn("def central = 'https://repo.maven.apache.org/maven2'", text)
         self.assertIn(f"new URI('https://{runner._GRADLE_RETRY.MIRROR_HOST}/maven2/')", text)
         for handler in ("settings.buildscript", "settings.pluginManagement", "settings.dependencyResolutionManagement",
