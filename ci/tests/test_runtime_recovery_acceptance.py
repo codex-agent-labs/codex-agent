@@ -77,6 +77,11 @@ REVIEWED_RUNTIME_CHANGES = frozenset({
     "codex-agent-core/src/commonMain/kotlin/io/github/codex_agent_labs/codexagent/appserver/protocol/serialization/"
     "AppServerProtocolHandling.kt",
     "codex-agent-core/src/jvmTest/kotlin/io/github/codex_agent_labs/codexagent/agent/CodexRuntimeFailureTest.kt",
+    # S89: the macOS supervisor-compiler identity is the Xcode toolchain clang and the Darwin major, not the
+    # /usr/bin/cc OS shim and the host Darwin point version (S88 lost macos-x64 to a macOS 26.6.1 -> 26.7.3 image
+    # with the same Xcode); a refused verification names each differing tool. Linux and Windows are unchanged and
+    # their profiles re-captured byte-identical.
+    "ci/products/toolchain.py",
 })
 # D2 (9.5.4 batch): the only reviewed difference from the pinned SDK selector bytes is the cache-warm.yml
 # registration, which selects no phase. The selector pin admits exactly this line until the D39 re-pin.
