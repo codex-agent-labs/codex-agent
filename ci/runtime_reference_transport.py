@@ -351,6 +351,24 @@ _APPLE_SDK_INPUTS = 5 * _GIB
 # its runner and log (136682707819), so these stay conservative estimates.
 _APPLE_XCODE_SCRATCH = {"ios-arm64": 12 * _GIB, "ios-simulator-arm64": 25 * _GIB}
 _HEADROOM_RESERVE = 6 * _GIB
+# Held (unpublished) package admission on a volume WITHOUT clones (hosted Linux collectors), measured after
+# its archive is unlinked: restored stage, SDK-input and aggregate captures, private byte-copied verifier
+# snapshots and the Kotlin execution replay. S89 sdk-collect-5 (run 48703332398, job 150081159653,
+# ubuntu-24.04) used all 56,291,389,440 free bytes on that work inside the replay's final comparison, which
+# extracts the two product archives (3,708,723,377 + 3,708,281,334 B uncompressed in upload 16535378966) and
+# then only reads: peak <= 63.71e9 B < 60 GiB. Volumes with clones keep the macOS figures above.
+_APPLE_HELD_VERIFICATION_BYTE_COPY = 60 * _GIB
+# Hosted Linux toolchains no SDK collector or completion step uses (probe run 48824911045, ubuntu-24.04
+# 20261129.29: 15.06e9 B by du, removed in 2 s). The Android SDK and .NET (18.58e9 B more) are removed only
+# by the iOS-only collectors below: sdk-completion still builds retained Android and installed consumers.
+_UNUSED_HOSTED_LINUX_TOOLCHAINS = (
+    "/usr/local/.ghcup", "/opt/ghc", "/opt/hostedtoolcache/CodeQL", "/usr/share/swift",
+    "/usr/local/share/powershell", "/usr/local/share/chromium", "/opt/microsoft", "/opt/google", "/opt/az",
+    "/opt/hostedtoolcache/go", "/opt/hostedtoolcache/PyPy", "/opt/hostedtoolcache/Ruby",
+)
+_IOS_COLLECTOR_TOOLCHAINS = ("/usr/local/lib/android", "/usr/share/dotnet")
+_IOS_COLLECTORS = {"sdk-collect-5": "ios-package", "sdk-collect-9": "ios-validation",
+                   "sdk-collect-10": "ios-metadata"}
 
 
 def native_clone_capable(*directories):
@@ -423,6 +441,35 @@ def require_volume_headroom(root, required_bytes, *, stage):
     return free
 
 
+def reclaim_hosted_linux_toolchains(root, required_bytes, *, stage, environ):
+    """On a short hosted Linux runner, remove hosted toolchains this job never uses; report before/after.
+
+    A capacity control only, never admission. Nothing is removed unless measured free space is below the
+    caller's exact budget, and never outside a GitHub-hosted Linux runner. The Android SDK and .NET go only
+    on the iOS-only collectors, identified by both job and SDK family.
+    """
+    require_integer(required_bytes, "Required free bytes", 0)
+    if not isinstance(stage, str) or not stage:
+        raise ValueError("Hosted toolchain reclaim requires a stage name")
+    environ = {} if environ is None else environ
+    if any(environ.get(key) != value for key, value in (
+            ("GITHUB_ACTIONS", "true"), ("RUNNER_OS", "Linux"), ("RUNNER_ENVIRONMENT", "github-hosted"))):
+        return None
+    job = environ.get("GITHUB_JOB")
+    paths = _UNUSED_HOSTED_LINUX_TOOLCHAINS + (
+        _IOS_COLLECTOR_TOOLCHAINS if job in _IOS_COLLECTORS and environ.get("SDK_FAMILY") == _IOS_COLLECTORS[job]
+        else ())
+    before = shutil.disk_usage(root).free
+    reclaimed = before < required_bytes
+    if reclaimed:
+        subprocess.run(["sudo", "-n", "rm", "-rf", "--", *paths], check=True)
+    after = shutil.disk_usage(root).free
+    print("hosted-toolchain-reclaim " + json.dumps({"stage": stage, "job": job, "beforeFreeBytes": before,
+        "afterFreeBytes": after, "requiredFreeBytes": required_bytes, "reclaimed": reclaimed,
+        "removed": list(paths) if reclaimed else []}, sort_keys=True), file=sys.stderr, flush=True)
+    return after
+
+
 # Authenticated size of the elected iOS package upload P (d1de146e, run
 # 44833963449). A start-of-job estimate only; exact uploads are rechecked by
 # apple_capture_preflight() from their authenticated metadata before download.
@@ -449,7 +496,7 @@ def sdk_ios_worker_preflight(target, roots, *, package_archive_bytes=MEASURED_IO
 
 
 def apple_capture_preflight(prepared_parent, destination_parent, archive_bytes, *, phase, compact=False,
-                            held=False):
+                            held=False, environ=None):
     """Before downloading an Apple original upload: room for archive + extraction (+ copies).
 
     ``compact`` captures keep only the authenticated archive before projection:
@@ -459,17 +506,22 @@ def apple_capture_preflight(prepared_parent, destination_parent, archive_bytes, 
     ``held`` captures (cold package admission) are consumed in place and never
     published: before download they need the archive plus its verification
     snapshot; their extraction is budgeted exactly by apple_extraction_preflight()
-    once the snapshot is gone (S81: the 4S byte-copy budget refused a 56 GB runner).
+    once the snapshot is gone (S81: the 4S byte-copy budget refused a 56 GB runner),
+    and their verification by apple_held_verification_preflight() once the archive
+    is unlinked (S89). Only held captures pass ``environ`` to reclaim hosted space.
     """
     require_integer(archive_bytes, "Apple original archive bytes", 0)
     if type(compact) is not bool or type(held) is not bool:
         raise ValueError("Compact and held Apple capture flags must be boolean")
     if compact and held:
         raise ValueError("Held Apple capture is a full, unpublished capture")
+    if environ is not None and not held:
+        raise ValueError("Only a held Apple capture reclaims hosted toolchains")
     if held:
         # verified_zip_contents snapshots the whole archive before parsing it (S71: 2x archive peak).
-        return require_volume_headroom(Path(prepared_parent), 2 * archive_bytes + _HEADROOM_RESERVE,
-                                       stage=f"apple-{phase}-held-capture")
+        required, stage = 2 * archive_bytes + _HEADROOM_RESERVE, f"apple-{phase}-held-capture"
+        reclaim_hosted_linux_toolchains(Path(prepared_parent), required, stage=stage, environ=environ)
+        return require_volume_headroom(Path(prepared_parent), required, stage=stage)
     if compact:
         # verified_zip_contents snapshots the whole archive before parsing it (S71: 2x archive peak).
         return require_volume_headroom(Path(prepared_parent), 2 * archive_bytes + _HEADROOM_RESERVE,
@@ -481,11 +533,33 @@ def apple_capture_preflight(prepared_parent, destination_parent, archive_bytes, 
                                    + ("" if clones else "-byte-copy"))
 
 
-def apple_extraction_preflight(prepared_parent, extracted_bytes, *, phase):
+def apple_extraction_preflight(prepared_parent, extracted_bytes, *, phase, environ=None):
     """After authenticating a held capture's archive: room for its exact extracted members."""
     require_integer(extracted_bytes, "Apple original extracted bytes", 0)
-    return require_volume_headroom(Path(prepared_parent), extracted_bytes + _HEADROOM_RESERVE,
-                                   stage=f"apple-{phase}-held-extraction")
+    required, stage = extracted_bytes + _HEADROOM_RESERVE, f"apple-{phase}-held-extraction"
+    reclaim_hosted_linux_toolchains(Path(prepared_parent), required, stage=stage, environ=environ)
+    return require_volume_headroom(Path(prepared_parent), required, stage=stage)
+
+
+def apple_held_verification_bytes(*, clones):
+    """Verification work a held package admission still needs once only its extraction remains."""
+    if type(clones) is not bool:
+        raise ValueError("Clone capability must be boolean")
+    return _APPLE_SDK_INPUTS + _APPLE_VERIFIER_SCRATCH if clones else _APPLE_HELD_VERIFICATION_BYTE_COPY
+
+
+def apple_held_verification_preflight(root, *, phase, environ=None):
+    """After a held capture's archive is unlinked: room for its whole verification, measured now.
+
+    S89: the capture and extraction budgets passed a 56.3 GB Linux collector, then the restored stage,
+    SDK inputs, byte-copied verifier snapshots and execution replay exhausted it 21 minutes later.
+    """
+    root = Path(root)
+    clones = native_clone_capable(root)
+    required = apple_held_verification_bytes(clones=clones) + _HEADROOM_RESERVE
+    stage = f"apple-{phase}-held-verification" + ("" if clones else "-byte-copy")
+    reclaim_hosted_linux_toolchains(root, required, stage=stage, environ=environ)
+    return require_volume_headroom(root, required, stage=stage)
 
 
 # Logical (expanded) size of a reference inventory: inherited files are read from the authenticated

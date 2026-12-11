@@ -60,28 +60,31 @@ def package_recapture_required_free_bytes(package_archive_bytes, *, clones, held
     staged publication and private replay snapshots add about 2 S more. A held
     capture is never published: its archive is deleted once extracted, so only
     the extraction (~S) stays beside the replay scratch, and its own transient
-    2 S verification peak is preflighted again by the capture itself.
+    2 S verification peak is preflighted again by the capture itself. Without
+    clones the held P verification alone needs the measured S89 Linux work
+    (60 GiB + reserve), more than the macOS V/M figure.
     """
+    from runtime_reference_transport import _HEADROOM_RESERVE, apple_held_verification_bytes
     require_integer(package_archive_bytes, "Apple original archive bytes", 0)
     if type(clones) is not bool or type(held) is not bool:
         raise ValueError("Clone capability and held capture must be boolean")
-    return (1 if held else 2 if clones else 4) * package_archive_bytes + _RECAPTURE_SCRATCH_BYTES
-
-
-def _reclaimable_hosted_linux(environ):
-    return all((environ or {}).get(key) == value for key, value in {
-        "GITHUB_ACTIONS": "true", "RUNNER_OS": "Linux", "RUNNER_ENVIRONMENT": "github-hosted"}.items())
+    if held:
+        return package_archive_bytes + (_RECAPTURE_SCRATCH_BYTES if clones else
+                                        apple_held_verification_bytes(clones=False) + _HEADROOM_RESERVE)
+    return (2 if clones else 4) * package_archive_bytes + _RECAPTURE_SCRATCH_BYTES
 
 
 def package_recapture_preflight(roots, *, stage, package_archive_bytes=None, held=False, environ=None):
     """Refuse a full P recapture up front when the measured peak cannot fit.
 
-    On a hosted Linux runner that is short, the same unused hosted toolchains the
-    cold Apple workspace reclaims are removed first (S82: ubuntu-24.04 collectors
-    start with ~56 GB free). Capacity is printed before and after, never inferred.
+    On a hosted Linux runner that is short, hosted toolchains this job never uses
+    are removed first (S82: ubuntu-24.04 collectors start with ~56 GB free); the
+    Android SDK and .NET only on the iOS-only collectors, never in sdk-completion.
+    Capacity is printed before and after, never inferred.
     """
     from runtime_reference_transport import (
-        MEASURED_IOS_PACKAGE_ARCHIVE_BYTES, native_clone_capable, require_volume_headroom,
+        MEASURED_IOS_PACKAGE_ARCHIVE_BYTES, native_clone_capable, reclaim_hosted_linux_toolchains,
+        require_volume_headroom,
     )
     paths = [Path(root) for root in roots]
     if not paths or any(not path.is_dir() for path in paths):
@@ -90,17 +93,7 @@ def package_recapture_preflight(roots, *, stage, package_archive_bytes=None, hel
     required = package_recapture_required_free_bytes(
         MEASURED_IOS_PACKAGE_ARCHIVE_BYTES if package_archive_bytes is None else package_archive_bytes,
         clones=clones, held=held)
-    if _reclaimable_hosted_linux(environ):
-        import shutil
-        import subprocess
-        from product_reuse import _UNUSED_HOSTED_TOOLCHAINS
-        before = shutil.disk_usage(paths[0]).free
-        if before < required:
-            subprocess.run(["sudo", "-n", "rm", "-rf", "--", *_UNUSED_HOSTED_TOOLCHAINS], check=True)
-        print("apple-package-recapture-reclaim " + canonical_json_bytes({
-            "stage": stage, "beforeFreeBytes": before, "afterFreeBytes": shutil.disk_usage(paths[0]).free,
-            "requiredFreeBytes": required, "reclaimed": before < required,
-        }).decode().strip(), flush=True)
+    reclaim_hosted_linux_toolchains(paths[0], required, stage=stage, environ=environ)
     suffix = "-held" if held else "" if clones else "-byte-copy"
     return require_volume_headroom(paths[0], required, stage=stage + suffix)
 
