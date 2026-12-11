@@ -273,30 +273,115 @@ _SDK_SEED_SCRIPT = """gradle.projectsEvaluated {
 """
 
 
-# The seed is the one online resolution; registries refuse hosted runners
-# transiently (HTTP 429/5xx, resets). Strict verification metadata still pins
-# every checksum, so a later attempt can only fetch the same pinned bytes.
+# Every online seed is a strictly verified dependency resolution feeding an --offline product build.
+# GitHub-hosted runners share Maven Central's per-IP throttle (S45, S58, S60-S67, S71: HTTP 429 for 5-30
+# min; S73: the JavaScript validation seed failed all three of its 40 s attempts), so a refused or
+# timed-out fetch gets gradle_retry's 30 min schedule; any other Gradle exit keeps the two short repeats,
+# and a launch failure is never repeated.
+# The seed deliberately reads Central itself, never its mirror (S74): Gradle keys cached module metadata by
+# repository URL, the offline product command declares Central, and workers refuse every init script that
+# could add a mirror view, so mirror-fetched entries are invisible offline ("No cached version ... for
+# offline mode"). Central independence for these seeds is 9.5.8 step 3 (digest-bound dependency bundle).
 _SDK_SEED_RETRY_DELAYS = (10, 30)
+_SEED_REFUSAL_DELAYS = (60, 120, 240, 300, 300, 300, 300)
+_SEED_REFUSAL_DEADLINE_SECONDS = 30 * 60
+_SEED_LOG_SCAN_BYTES = 1024 * 1024
+_SEED_LOG_TAIL_LINES = 200
+_SEED_REFUSED_FETCH = re.compile(r"Could not (?:GET|HEAD) 'https://[^'\s]+'\. Received status code (?:429|5[0-9][0-9])")
+_SEED_NETWORK_FAILURES = ("Read timed out", "Connect timed out", "Connection reset", "UnknownHostException")
+_SEED_UNRESOLVED_PLUGIN = re.compile(
+    r"Plugin \[id: '[^']+', version: '[^']+'\] was not found in any of the following sources:"
+    r"[\s\S]{0,2000}?\(could not resolve plugin artifact '[^']+'\)")
 
 
-def _run_online_seed(command, root: Path, environment, destination: Path) -> None:
-    """Retry only a nonzero Gradle exit; gradle.log is always the latest attempt."""
+def _seed_refused_fetch(text: str) -> bool:
+    """True only for a failed resolution on a refused or timed-out fetch; never a verification refusal."""
+    if "FAILURE: Build failed" not in text:
+        return False
+    if "Dependency verification failed" in text or "verification-metadata" in text:
+        return False
+    if _SEED_UNRESOLVED_PLUGIN.search(text):
+        return True
+    if "Could not resolve" not in text:
+        return False
+    return _SEED_REFUSED_FETCH.search(text) is not None or any(marker in text for marker in _SEED_NETWORK_FAILURES)
+
+
+def print_log_tail(log_path: Path, *, label="dependency-seed") -> None:
+    """Copy the end of a failed private log into the job log, never as workflow commands."""
+    import sys
+    from collections import deque
+    try:
+        with open(log_path, "rb") as handle:
+            tail = deque(handle, maxlen=_SEED_LOG_TAIL_LINES)
+    except OSError as error:
+        print(f"{label}: {Path(log_path).name} unavailable: {error}", file=sys.stderr, flush=True)
+        return
+    print(f"{label}: last {len(tail)} lines of {log_path}:", file=sys.stderr)
+    for raw in tail:
+        # A leading "::" would be parsed as a workflow command; indent every line.
+        print("  | " + raw.decode("utf-8", "replace").rstrip("\r\n"), file=sys.stderr)
+    sys.stderr.flush()
+
+
+_REFERENCED_LOG = re.compile(r"(?<![\w/.-])(/[^\s;'\"]+\.log)(?![\w/])")
+
+
+def report_referenced_logs(message: str) -> None:
+    """Before a worker exits on "... failed; see <absolute .log>", print each named log's tail (S73, S74:
+    the failing Gradle log was never shown). Only existing regular files are read; nothing else changes."""
+    seen = set()
+    for match in _REFERENCED_LOG.findall(str(message)):
+        path = Path(match)
+        if match in seen or path.is_symlink() or not path.is_file():
+            continue
+        seen.add(match)
+        print_log_tail(path, label="worker-failure")
+
+
+def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path, failure: str,
+                           stdin=None) -> None:
+    """Run one strictly verified online dependency seed against the repositories the offline product uses.
+
+    gradle.log is always the latest attempt; each earlier attempt is kept as gradle-attempt-N.log.
+    """
+    import sys
+    if list(command).count("--dependency-verification=strict") != 1:
+        raise ValueError("An online dependency seed must be strictly verified")
     log_path = destination / "gradle.log"
-    attempts = len(_SDK_SEED_RETRY_DELAYS) + 1
-    for attempt in range(1, attempts + 1):
+    started = time.monotonic()
+    attempt, retries = 0, 0
+    while True:
+        attempt += 1
         if attempt > 1:
             # Keep each earlier attempt's exact log; never reuse or truncate one.
-            previous = destination / f"gradle-attempt-{attempt - 1}.log"
-            os.link(log_path, previous)
+            os.link(log_path, destination / f"gradle-attempt-{attempt - 1}.log")
             log_path.unlink()
         with log_path.open("xb") as log:
-            result = subprocess.run(command, cwd=root, env=dict(environment), stdout=log,
+            result = subprocess.run(list(command), cwd=cwd, env=dict(environment), stdin=stdin, stdout=log,
                                     stderr=subprocess.STDOUT, check=False)
         if not result.returncode:
             return
-        if attempt < attempts:
-            time.sleep(_SDK_SEED_RETRY_DELAYS[attempt - 1])
-    raise ValueError(f"Pinned SDK dependency seeding failed after {attempts} attempts; see {log_path}")
+        with open(log_path, "rb") as handle:
+            handle.seek(max(0, log_path.stat().st_size - _SEED_LOG_SCAN_BYTES))
+            text = handle.read().decode("utf-8", "replace")
+        refused = _seed_refused_fetch(text)
+        schedule = _SEED_REFUSAL_DELAYS if refused else _SDK_SEED_RETRY_DELAYS
+        if retries >= len(schedule) or (refused and time.monotonic() - started + schedule[retries]
+                                        > _SEED_REFUSAL_DEADLINE_SECONDS):
+            break
+        delay = schedule[retries]
+        retries += 1
+        print(f"dependency-seed: attempt {attempt} failed{' on a refused fetch' if refused else ''};"
+              f" retrying in {delay}s", file=sys.stderr, flush=True)
+        time.sleep(delay)
+    print_log_tail(log_path)
+    raise ValueError(f"{failure} after {attempt} attempts; see {log_path}")
+
+
+def _run_online_seed(command, root: Path, environment, destination: Path) -> None:
+    run_strict_online_seed(command, cwd=root, environment=environment, destination=destination,
+                           failure="Pinned SDK dependency seeding failed")
 
 
 def seed_sdk_gradle_dependencies(root: Path, revision: str, wrapper: Path,
@@ -592,11 +677,8 @@ def seed_sdk_maven_binary_dependencies(root: Path, revision: str, wrapper: Path,
         # mavenLocal is deliberately NOT added as a resolution repository.
         command.append(f'-Dmaven.repo.local={maven}')
     started = time.monotonic_ns()
-    with (destination / 'gradle.log').open('xb') as log:
-        result = subprocess.run(command, cwd=root, env=dict(environment), stdout=log,
-            stderr=subprocess.STDOUT, check=False)
-    if result.returncode:
-        raise ValueError(f'Pinned SDK dependency seed failed; see {destination / "gradle.log"}')
+    run_strict_online_seed(command, cwd=root, environment=environment, destination=destination,
+                           failure='Pinned SDK dependency seed failed')
     write_canonical_json(destination / 'seed-timing.json', {
         'elapsedNs': time.monotonic_ns() - started, 'consumerTarget': consumer_target})
 
@@ -651,11 +733,8 @@ def seed_sdk_ios_native_distribution(root: Path, revision: str, wrapper: Path,
         'downloadKotlinNativeDistribution', 'resolveSdkIosDependencies',
         '--dependency-verification=strict', '--no-daemon',
         '--no-configuration-cache', '--console=plain', '-Pkotlin.native.distribution.type=prebuilt']
-    with (destination / 'gradle.log').open('xb') as log:
-        result = subprocess.run(command, cwd=root, env=dict(environment), stdout=log,
-            stderr=subprocess.STDOUT, check=False)
-    if result.returncode:
-        raise ValueError(f'SDK native tool setup failed; see {destination / "gradle.log"}')
+    run_strict_online_seed(command, cwd=root, environment=environment, destination=destination,
+                           failure='SDK native tool setup failed')
     from .inventory import load_canonical_json_bytes, require_array, require_exact_keys, require_integer, require_sha256
     from .toolchain import _tree_digest
     policy = require_exact_keys(load_canonical_json_bytes(git_regular_blob_bytes(root, revision,

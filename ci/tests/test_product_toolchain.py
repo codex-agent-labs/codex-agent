@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import replace
+import io
 import json
 import os
 from pathlib import Path
@@ -236,7 +237,7 @@ class ProductToolchainTest(unittest.TestCase):
         tools["kotlinNativeCompiler"] = "sha256:" + "2" * 64
         calls = []
 
-        with self.assertRaisesRegex(ValueError, "identities do not match"):
+        with self.assertRaisesRegex(ValueError, "identities do not match") as raised:
             verify_toolchain_profile(
                 loaded,
                 digest,
@@ -246,6 +247,12 @@ class ProductToolchainTest(unittest.TestCase):
                 executor=lambda: calls.append("executed"),
             )
         self.assertEqual([], calls)
+        # S88: the job log must name the drifted tool and both identities, and only that tool.
+        pinned = observed_tools(value, "cross-builder")["kotlinNativeCompiler"]
+        self.assertIn(f"kotlinNativeCompiler: expected {pinned}, actual {'sha256:' + '2' * 64}", str(raised.exception))
+        for name in observed_tools(value, "cross-builder"):
+            if name != "kotlinNativeCompiler":
+                self.assertNotIn(name, str(raised.exception))
 
     def test_role_runner_tool_and_digest_failures_precede_executor(self) -> None:
         value = profile("linux-x64")
@@ -480,6 +487,101 @@ class ProductToolchainTest(unittest.TestCase):
         self.assertEqual("@(#)PROGRAM:ld PROJECT:ld-1267", result["linkerVersion"])
         self.assertIn((str(ld), "-v"), commands)
         self.assertNotIn((str(ld), "--version"), commands)
+
+    def macos_supervisor(self, shim_bytes: bytes, darwin: str, clang_bytes: bytes = b"xcode clang 21") -> dict:
+        shims = self.root / "usr/bin"
+        toolchain = self.root / "Xcode_26.6.app/Toolchains/XcodeDefault.xctoolchain/usr/bin"
+        for directory in (shims, toolchain):
+            directory.mkdir(parents=True, exist_ok=True)
+        (shims / "cc").write_bytes(shim_bytes)
+        (toolchain / "clang").write_bytes(clang_bytes)
+        (toolchain / "ld").write_bytes(b"xcode ld-1267")
+
+        def execute(command: tuple[str, ...], root: Path) -> str:
+            if command == ("xcrun", "--find", "cc"):
+                return str(toolchain / "clang") + "\n"
+            if command[0] == str(shims / "cc"):
+                return {
+                    "--version": f"Apple clang version 21.0.0 (clang-2100.1.1.101)\nTarget: x86_64-apple-{darwin}\n"
+                                 f"Thread model: posix\nInstalledDir: {toolchain}",
+                    "-dumpmachine": f"x86_64-apple-{darwin}", "-print-prog-name=ld": str(toolchain / "ld"),
+                }[command[1]]
+            if command == (str(toolchain / "ld"), "-v"):
+                return "@(#)PROGRAM:ld PROJECT:ld-1267"
+            if command == ("xcodebuild", "-version"):
+                return "Xcode 26.6\nBuild version 17F113"
+            if command[:3] == ("xcrun", "--sdk", "macosx"):
+                return {"--show-sdk-version": "26.5", "--show-sdk-build-version": "25F70"}[command[3]]
+            raise AssertionError(command)
+
+        with mock.patch("ci.products.toolchain.MACOS_SHIM_DIRECTORY", shims):
+            return _supervisor_observation(self.root, "macOS", "cc", {}, execute, lambda name: str(shims / name))
+
+    def test_macos_supervisor_identity_is_the_xcode_toolchain_not_the_os(self) -> None:
+        # S88: macos-26-intel moved from macOS 26.6.1 to 26.7.3 with the same Xcode 26.6. The OS update replaced the
+        # /usr/bin/cc xcrun shim and the host Darwin point version, and nothing the supervisor is built with.
+        before = self.macos_supervisor(b"shim of macOS 26.6.1", "darwin25.6.0")
+        after = self.macos_supervisor(b"shim of macOS 26.7.3", "darwin25.7.3")
+        self.assertEqual(before, after)
+        self.assertEqual("x86_64-apple-darwin25", after["target"])
+        self.assertIn("Target: x86_64-apple-darwin25 Thread model", after["compilerVersion"])
+        self.assertEqual(sha256_bytes(b"xcode clang 21"), after["compilerBinarySha256"])
+        # What does reach the output still changes the identity: the Xcode compiler and the Darwin major.
+        self.assertNotEqual(before, self.macos_supervisor(b"shim of macOS 26.6.1", "darwin25.6.0", b"xcode clang 22"))
+        self.assertNotEqual(before["target"], self.macos_supervisor(b"shim", "darwin26.0.0")["target"])
+
+    def test_macos_supervisor_refuses_a_dispatch_to_another_shim(self) -> None:
+        shims = self.root / "usr/bin"
+        shims.mkdir(parents=True)
+        (shims / "cc").write_bytes(b"shim")
+        (shims / "ld").write_bytes(b"ld")
+
+        def execute(command: tuple[str, ...], root: Path) -> str:
+            if command == ("xcrun", "--find", "cc"):
+                return str(shims / "clang")
+            if command == (str(shims / "cc"), "-print-prog-name=ld"):
+                return str(shims / "ld")
+            return "Apple clang version 21.0.0 x86_64-apple-darwin25.6.0"
+
+        (shims / "clang").write_bytes(b"another shim")
+        with mock.patch("ci.products.toolchain.MACOS_SHIM_DIRECTORY", shims), \
+                self.assertRaisesRegex(ValueError, "another shim"):
+            _supervisor_observation(self.root, "macOS", "cc", {}, execute, lambda name: str(shims / name))
+
+    def test_linux_supervisor_target_is_not_normalized(self) -> None:
+        from ci.products.toolchain import _darwin_major
+        for value in ("x86_64-linux-gnu", "aarch64-linux-gnu", "x86_64-pc-windows-msvc", "gcc 13.3.0-6ubuntu2~24.04.1"):
+            self.assertEqual(value, _darwin_major(value))
+        self.assertEqual("arm64-apple-darwin25", _darwin_major("arm64-apple-darwin25.6.0"))
+
+    def test_failed_verification_prints_the_runner_observation(self) -> None:
+        plan = self.root / "plan.json"
+        plan.write_bytes(canonical_json_bytes({"plan": True}))
+        output = self.root / "verification.json"
+        observed = observation("macos-x64", "builder", "macOS", "X64")
+        arguments = [
+            "verify-producer", "--repository-root", str(self.root),
+            "--repository-revision", "a" * 40, "--profile-id", "macos-x64",
+            "--producer-role", "builder", "--target", "macos-x64",
+            "--binary-plan", str(plan), "--output", str(output),
+            "--verified-contract-manifest", str(plan),
+            "--expected-runtime-version", "0.2.0",
+            "--expected-flags-digest", FIXTURE_SHA,
+        ]
+        refusal = ValueError("Actual tool identities do not match the selected toolchain producer: supervisorCompiler")
+        stderr = io.StringIO()
+        with mock.patch("ci.products.toolchain._verified_binary_plan", return_value={}), \
+                mock.patch("ci.products.toolchain.observe_producer", return_value=observed), \
+                mock.patch("ci.products.toolchain._verification_record", side_effect=refusal), \
+                mock.patch("sys.stderr", stderr), self.assertRaises(SystemExit):
+            from ci.products.toolchain import main
+            main(arguments)
+        printed = stderr.getvalue()
+        self.assertIn("Observed toolchain on this runner:", printed)
+        self.assertIn('"compilerVersion": "compiler 1"', printed)
+        self.assertIn('"imageVersion": "fixture-1"', printed)
+        self.assertIn("supervisorCompiler", printed)
+        self.assertFalse(output.exists())
 
     def test_windows_supervisor_uses_linker_beside_msvc_compiler(self) -> None:
         compiler = self.root / "msvc/cl.exe"

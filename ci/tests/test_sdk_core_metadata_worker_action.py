@@ -15,6 +15,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "ci"))
 from products.inventory import canonical_json_bytes, sha256_bytes
+from ci.tests.upload_retry_shape import collapse
 
 KEY = "sha256:" + "a" * 64
 TREE = "b" * 40
@@ -23,7 +24,7 @@ TREE = "b" * 40
 class CoreMetadataWorkerActionTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.action = (ROOT / ".github/actions/sdk-core-metadata-worker/action.yml").read_text()
+        cls.action = collapse((ROOT / ".github/actions/sdk-core-metadata-worker/action.yml").read_text())
 
     def source(self, step):
         match = re.search(rf"(?ms)^    - id: {re.escape(step)}\n.*?(?=^    - |\Z)", self.action)
@@ -263,7 +264,7 @@ class CoreMetadataWorkerActionTest(unittest.TestCase):
         for value in ("PHASE_RESULT", "PHASE_UPLOAD_RESULT", "PHASE_RECEIPT", "PHASE_CONTEXT",
                       "PHASE_UPLOAD_ID", "PHASE_UPLOAD_DIGEST"):
             self.assertIn('test ' + ('-n ' if not value.endswith('RESULT') else '') + '"$' + value + '"', final_gate)
-        workflow = (ROOT / ".github/workflows/sdk-core-metadata-validation.yml").read_text()
+        workflow = collapse((ROOT / ".github/workflows/sdk-core-metadata-validation.yml").read_text())
         self.assertNotIn("preparation_artifact_", workflow)
         handoff = (ROOT / "ci/sdk_core_metadata_protected_handoff.py").read_text()
         self.assertIn("prepare_original_core_caller_policy(", handoff)

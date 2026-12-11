@@ -82,7 +82,22 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-1
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-1 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-1-retry
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -381,7 +396,22 @@ jobs:
       wave_failed: ${{ steps.collect.outputs.wave-failed }}
       checkpoint_inputs: ${{ steps.collect.outputs.checkpoint-inputs }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-2
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-2 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-2-retry
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -460,7 +490,22 @@ jobs:
       state_wave: ${{ steps.result.outputs.state_wave }}
       sdk_state_wave: ${{ steps.result.outputs.sdk_state_wave }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-3
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-3.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-3 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-3-retry
+        if: ${{ !cancelled() && steps.checkout-3.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0

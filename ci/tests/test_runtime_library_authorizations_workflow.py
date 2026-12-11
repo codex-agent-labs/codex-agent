@@ -16,6 +16,7 @@ import zipfile
 from ci import product_reuse
 from ci.tests.test_contract_attestation_workflow import workflow_job
 from ci.products.inventory import canonical_json_bytes, sha256_bytes, sha256_file
+from ci.tests.upload_retry_shape import collapse
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/runtime-library-authorizations.yml"
@@ -24,7 +25,7 @@ WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/runtime-libr
 class RuntimeLibraryAuthorizationsWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.source = WORKFLOW.read_text(encoding="utf-8")
+        cls.source = collapse(WORKFLOW.read_text(encoding="utf-8"))
         cls.delegate = workflow_job(cls.source, "delegate")
         cls.capture = workflow_job(cls.source, "capture")
         cls.authorize = workflow_job(cls.source, "authorize")

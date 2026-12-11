@@ -95,7 +95,22 @@ jobs:
     outputs:
       approved: ${{ steps.verify.outputs.approved }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-1
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ inputs.validationCommit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-1 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-1-retry
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -154,7 +169,21 @@ jobs:
           native-workflow-repository: ${{ fromJSON(toJSON(job)).workflow_repository }}
           native-workflow-path: ${{ fromJSON(toJSON(job)).workflow_file_path }}
           authority-read-token: ${{ secrets.REUSE_AUTHORITY_READ_TOKEN }}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-2
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-2 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-2-retry
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -167,7 +196,24 @@ jobs:
         run: GOTOOLCHAIN=go1.26.3 go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - run: '"$HOME/go/bin/actionlint"'
       - run: sudo install -d -m 1777 /private/tmp
-      - if: inputs.runtimeRecoveryOnly || inputs.sdkRecoveryOnly
+      - id: checkout-3
+        continue-on-error: true
+        if: inputs.runtimeRecoveryOnly || inputs.sdkRecoveryOnly
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ steps.publication.outputs.source-sha }}
+          path: recovery-reviewed-source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-3.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-3 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-3-retry
+        if: ${{ !cancelled() && steps.checkout-3.outcome == 'failure' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
@@ -283,7 +329,21 @@ jobs:
       source_run_id: ${{ steps.reuse.outputs.source_run_id }}
       artifact_id: ${{ steps.reuse.outputs.artifact_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-4
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-4.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-4 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-4-retry
+        if: ${{ !cancelled() && steps.checkout-4.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -345,7 +405,21 @@ jobs:
           - 6
           - 7
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-5
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-5.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-5 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-5-retry
+        if: ${{ !cancelled() && steps.checkout-5.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -367,7 +441,24 @@ jobs:
           if [ "$SHARD" = 0 ]; then lint=(--actionlint "$HOME/go/bin/actionlint"); fi
           python3 ci/tests/source_checks.py run-shard --shard "$SHARD" --shards 8 \
             --report "$RUNNER_TEMP/source-check-shard/shard-$SHARD.json" "${lint[@]}"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-1
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-source-check-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/source-check-shard/shard-${{ matrix.shard }}.json
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 7
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-1-retry
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-source-check-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/source-check-shard/shard-${{ matrix.shard }}.json
@@ -413,7 +504,21 @@ jobs:
             test "$SHARDS_RESULT" = success
             echo 'reused=false' >> "$GITHUB_OUTPUT"
           fi
-      - if: steps.mode.outputs.reused == 'false'
+      - id: checkout-6
+        continue-on-error: true
+        if: steps.mode.outputs.reused == 'false'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-6.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-6 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-6-retry
+        if: ${{ !cancelled() && steps.checkout-6.outcome == 'failure' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -641,8 +746,26 @@ jobs:
       needs.plan.outputs.remote_build_authorized == 'true'
     needs: [plan, contract-validation]
     runs-on: ubuntu-24.04
+    # Normally 13-14 minutes; fail a starved or hung runner fast instead of burning an hour. The job bound
+    # leaves room for setup and for the prefetch step's refusal retries (at most about 20 minutes), so the
+    # 25-minute test step timeout still fires first and keeps diagnostics.
+    timeout-minutes: 55
     steps:
-      - if: ${{ !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly }}
+      - id: checkout-7
+        continue-on-error: true
+        if: ${{ !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-7.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-7 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-7-retry
+        if: ${{ !cancelled() && steps.checkout-7.outcome == 'failure' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -665,18 +788,28 @@ jobs:
           policy-revision: ${{ needs.plan.outputs.validation_commit }}
       - name: Provision declared plugins for offline build-logic fixtures
         if: '!inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && needs.plan.outputs.event_authorized == ''true'' && needs.plan.outputs.remote_build_authorized == ''true'''
-        # Online plugin resolution on a cold main cache: the plugin portal refuses transiently (kotlin-dsl,
-        # four campaigns in 9.5). Retry the same command, unchanged, at most three times with backoff.
+        # No daemon: the root build's 6 GiB daemon must not stay resident beside the build-logic tests.
+        # Online plugin resolution on a cold main cache (main caches are evicted): Maven Central refused this
+        # runner for the whole 30-minute retry window (S71). Configuration-time resolution is strictly verified
+        # against cold-generated root pins (sha256, cross-checked against a second source), so the shared retry
+        # reads Maven Central's mirror first and switches hosts only on refusal. The pins apply to this step only.
         run: |
-          for attempt in 1 2 3; do
-            if ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g --no-configuration-cache --stacktrace; then exit 0; fi
-            [ "$attempt" = 3 ] && break
-            echo "::warning::Plugin provisioning attempt $attempt failed; retrying in $((attempt * 45)) s"
-            sleep $((attempt * 45))
-          done
-          exit 1
+          set -euo pipefail
+          test ! -e gradle/verification-metadata.xml
+          cp .github/actions/run-ci-lane/root-configuration-verification-metadata.xml gradle/verification-metadata.xml
+          trap 'rm -f gradle/verification-metadata.xml' EXIT
+          python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g --no-daemon --no-configuration-cache --dependency-verification=strict --stacktrace
+      - name: Prefetch build-logic test dependencies into the local Gradle cache
+        if: '!inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && needs.plan.outputs.event_authorized == ''true'' && needs.plan.outputs.remote_build_authorized == ''true'''
+        # S49: a *.gradle.kts change misses the exact main dependency cache key, and Maven Central then refused
+        # (HTTP 429) every fetch for over five minutes, outlasting the bounded test step's retries. This step has
+        # no 25-minute bound: it resolves both suites' dependencies (refusals retried with longer backoff) so the
+        # test step reads the local cache. It tests nothing and uses no tooling jar.
+        run: python3 -B .github/actions/run-ci-lane/build-logic-tests.py --prefetch-dependencies --repository-root "$GITHUB_WORKSPACE"
       - name: Verify standalone build logic and isolated offline fixtures
         id: build-logic
+        # Normally 10-12 minutes; a step timeout (unlike a lost runner) still preserves diagnostics.
+        timeout-minutes: 25
         if: '!inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && needs.plan.outputs.event_authorized == ''true'' && needs.plan.outputs.remote_build_authorized == ''true'''
         env:
           TEST_TOOLING_POLICY: ${{ steps.test-tooling.outputs.tooling-policy }}
@@ -686,12 +819,34 @@ jobs:
           --repository-root "$GITHUB_WORKSPACE"
           --tooling-policy "$TEST_TOOLING_POLICY"
           --policy-revision "$TEST_POLICY_REVISION"
-      - name: Preserve build-logic test diagnostics
-        if: always() && steps.build-logic.outcome == 'failure' && hashFiles('gradle/build-logic/build/test-results/test/TEST-*.xml') != ''
+      - id: upload-artifact-2
+        name: Preserve build-logic test diagnostics
+        if: always() && steps.build-logic.outcome != 'success' && steps.build-logic.outcome != 'skipped' && hashFiles('gradle/build-logic/build/test-results/test/TEST-*.xml', 'runtime/build-logic/build/test-results/test/TEST-*.xml') != ''
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-build-logic-test-results-${{ github.run_id }}-${{ github.run_attempt }}
-          path: gradle/build-logic/build/test-results/test/TEST-*.xml
+          path: |
+            gradle/build-logic/build/test-results/test/TEST-*.xml
+            runtime/build-logic/build/test-results/test/TEST-*.xml
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-2 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-2-retry
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        name: Preserve build-logic test diagnostics
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-build-logic-test-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            gradle/build-logic/build/test-results/test/TEST-*.xml
+            runtime/build-logic/build/test-results/test/TEST-*.xml
           if-no-files-found: error
           overwrite: false
           retention-days: 90
@@ -742,7 +897,22 @@ jobs:
             *) exit 1 ;;
           esac
           echo "authorized=$EVENT_AUTHORIZED" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-8
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.validationCommit || github.sha }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-8.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-8 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-8-retry
+        if: ${{ !cancelled() && steps.checkout-8.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -910,7 +1080,8 @@ jobs:
                   'searchIntroduction': introduction, 'searchFloor': search_floor, 'searchSince': since, 'searchedRunIds': list(run_ids)}))
               github_output(Path(os.environ['GITHUB_OUTPUT']), values)
           PYTHON
-      - id: upload_plan_control
+      - id: upload_plan_control_first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -919,7 +1090,39 @@ jobs:
           path: build/ci/impact-plan.json
           compression-level: 0
           retention-days: 90
-      - id: upload_plan
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_plan_control_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_plan_control_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_plan_control_retry
+        if: ${{ !cancelled() && steps.upload_plan_control_first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-ci-plan-control-${{ steps.impact.outputs.validation_tree }}
+          path: build/ci/impact-plan.json
+          compression-level: 0
+          retention-days: 90
+      - id: upload_plan_control
+        if: ${{ !cancelled() && steps.upload_plan_control_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_plan_control_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_plan_control_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_plan_control_first.outcome == 'success' && steps.upload_plan_control_first.outputs.artifact-id || steps.upload_plan_control_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_plan_control_first.outcome == 'success' && steps.upload_plan_control_first.outputs.artifact-digest || steps.upload_plan_control_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_plan_control_first.outcome == 'success' && steps.upload_plan_control_first.outputs.artifact-url || steps.upload_plan_control_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_plan_control failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+      - id: upload_plan_first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -928,6 +1131,37 @@ jobs:
           path: build/ci
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_plan_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_plan_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_plan_retry
+        if: ${{ !cancelled() && steps.upload_plan_first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-ci-plan-${{ steps.impact.outputs.validation_tree }}
+          path: build/ci
+          compression-level: 0
+          retention-days: 90
+      - id: upload_plan
+        if: ${{ !cancelled() && steps.upload_plan_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_plan_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_plan_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_plan_first.outcome == 'success' && steps.upload_plan_first.outputs.artifact-id || steps.upload_plan_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_plan_first.outcome == 'success' && steps.upload_plan_first.outputs.artifact-digest || steps.upload_plan_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_plan_first.outcome == 'success' && steps.upload_plan_first.outputs.artifact-url || steps.upload_plan_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_plan failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   plan:
     if: always() && !inputs.toolingOnly
@@ -948,18 +1182,18 @@ jobs:
       plan_control_id: ${{ steps.upload_plan_control.outputs.artifact-id }}
       plan_control_digest: ${{ steps.upload_plan_control.outputs.artifact-digest }}
       plan_digest: sha256:${{ steps.upload_plan.outputs.artifact-digest }}
-      product_matrix: ${{ steps.reviewed-runtime-selection.outputs.product_matrix }}
+      product_matrix: ${{ steps.product-selection.outputs.product_matrix }}
       contract_matrix: ${{ steps.product-selection.outputs.contract_matrix }}
       consumer_matrix: ${{ steps.impact.outputs.consumer_matrix }}
-      desktop_matrix: ${{ steps.reviewed-runtime-selection.outputs.desktop_matrix }}
-      any_desktop: ${{ steps.reviewed-runtime-selection.outputs.any_desktop }}
+      desktop_matrix: ${{ steps.retained-native-source-selection.outputs.legacy_matrix }}
+      any_desktop: ${{ steps.retained-native-source-selection.outputs.any_desktop }}
       retained_native_source_matrix: ${{ steps.source-validation-originals.outputs.matrix || '[]' }}
       retained_apple_source_miss: ${{ steps.source-validation-originals.outputs.swift_miss || 'false' }}
       reused_source_lanes: ${{ steps.source-validation-originals.outputs.reused || '[]' }}
       retained_native_source: ${{ steps.retained-native-source-selection.outputs.enabled }}
-      reviewed_runtime: ${{ steps.reviewed-runtime-selection.outputs.enabled }}
-      reviewed_android: ${{ steps.reviewed-runtime-selection.outputs.android }}
-      reviewed_contracts: ${{ steps.reviewed-runtime-selection.outputs.contracts }}
+      reviewed_runtime: ${{ 'false' }}
+      reviewed_android: ${{ 'false' }}
+      reviewed_contracts: ${{ 'false' }}
       retained_apple: ${{ steps.retained-apple-selection.outputs.enabled }}
       retained_apple_reviewed: ${{ steps.retained-apple-selection.outputs.reviewed }}
       retained_apple_source: ${{ steps.retained-apple-selection.outputs.swift_source }}
@@ -976,7 +1210,7 @@ jobs:
       lane_android_test: ${{ steps.impact.outputs.lane_android_test }}
       lane_android_metadata: ${{ steps.impact.outputs.lane_android_metadata }}
       lane_node_js: ${{ steps.impact.outputs.lane_node_js }}
-      lane_desktop_linux_arm64: ${{ steps.reviewed-runtime-selection.outputs.linux_arm64 }}
+      lane_desktop_linux_arm64: ${{ steps.impact.outputs.lane_desktop_linux_arm64 }}
       lane_desktop_linux_arm64_build: ${{ steps.impact.outputs.lane_desktop_linux_arm64_build }}
       lane_desktop_linux_arm64_test: ${{ steps.impact.outputs.lane_desktop_linux_arm64_test }}
       lane_desktop_linux_arm64_metadata: ${{ steps.impact.outputs.lane_desktop_linux_arm64_metadata }}
@@ -1033,7 +1267,22 @@ jobs:
             *) exit 1 ;;
           esac
           echo "authorized=$EVENT_AUTHORIZED" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-9
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.validationCommit || github.sha }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-9.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-9 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-9-retry
+        if: ${{ !cancelled() && steps.checkout-9.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -1387,54 +1636,6 @@ jobs:
               'swift_miss': str(swift and 'ios-swift-build' not in reused).lower(),
               'reused': json.dumps(reused, separators=(',', ':'))})
           PYCODE
-      - id: reviewed-runtime-selection
-        env:
-          ORDINARY_MODE: ${{ !inputs.fullReuseAcceptanceOnly && !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && !inputs.toolingOnly }}
-          AUTHORIZED: ${{ steps.event-authorization.outputs.authorized == 'true' && steps.impact.outputs.remote_build_authorized == 'true' }}
-          VALIDATION_REUSED: ${{ steps.validation-reuse.outputs.reused }}
-          NATIVE_READY: ${{ steps.product-reuse.outputs.native_resume_ready }}
-          NATIVE_FULL_REUSE: ${{ steps.product-reuse.outputs.native_resume_full_reuse }}
-          CANONICAL_CALLBACK: ${{ steps.retained-native-source-selection.outputs.enabled == 'true' || (steps.impact.outputs.lane_android == 'true' && (steps.impact.outputs.lane_android_test == 'true' || steps.impact.outputs.lane_android_metadata == 'true')) || steps.product-selection.outputs.retained_node_js == 'true' || steps.retained-consumer-selection.outputs.enabled == 'true' }}
-          TRUSTED_WORKFLOW_SHA: ${{ steps.publication.outputs.publisher-sha }}
-          TOOLING_MISS: ${{ steps.product-reuse.outputs.tooling_miss }}
-          PRODUCT_MATRIX: ${{ steps.product-selection.outputs.product_matrix }}
-          DESKTOP_MATRIX: ${{ steps.retained-native-source-selection.outputs.legacy_matrix }}
-          ANY_DESKTOP: ${{ steps.retained-native-source-selection.outputs.any_desktop }}
-          LINUX_ARM64: ${{ steps.impact.outputs.lane_desktop_linux_arm64 }}
-        run: |
-          python3 -B - <<'PYCODE'
-          import importlib.util, json, os, sys
-          from pathlib import Path
-          sys.path.insert(0, str(Path('ci').resolve()))
-          from reuse import github_output
-          flags = [os.environ[key] for key in ('ORDINARY_MODE', 'AUTHORIZED', 'VALIDATION_REUSED', 'NATIVE_READY', 'NATIVE_FULL_REUSE', 'CANONICAL_CALLBACK')]
-          if any(v not in ('', 'true', 'false') for v in flags):
-              raise ValueError('Invalid reviewed Runtime selection')
-          product, desktop = os.environ['PRODUCT_MATRIX'], os.environ['DESKTOP_MATRIX']
-          any_desktop, linux = os.environ['ANY_DESKTOP'], os.environ['LINUX_ARM64']
-          selected = {}
-          if os.environ['TOOLING_MISS'] not in ('', 'true', 'false'):
-              raise ValueError('Invalid reviewed Contract tooling state')
-          if flags == ['true', 'true', 'false', 'true', 'true', 'true']:
-              spec = importlib.util.spec_from_file_location('runtime_reviewed_selection',
-                  Path('.github/actions/run-ci-lane/runtime_reviewed_validation.py'))
-              reader = importlib.util.module_from_spec(spec)
-              spec.loader.exec_module(reader)
-              plan = json.loads(Path('build/ci/impact-plan.json').read_text())
-              selected = reader.select_reviewed_runtime_routing(plan, root=Path.cwd(),
-                  trusted_workflow_sha=os.environ['TRUSTED_WORKFLOW_SHA'], enabled=True,
-                  tooling_miss=os.environ['TOOLING_MISS'] != 'false')
-              if selected:
-                  product = json.dumps([row for row in json.loads(product) if row['lane'] not in selected], separators=(',', ':'))
-                  desktop_rows = [row for row in json.loads(desktop) if row['lane'] not in selected]
-                  desktop = json.dumps(desktop_rows, separators=(',', ':'))
-                  linux = 'false' if 'desktop-linux-arm64' in selected else linux
-                  any_desktop = str(bool(desktop_rows) or linux == 'true').lower()
-          github_output(Path(os.environ['GITHUB_OUTPUT']), {'enabled': str(bool(selected)).lower(),
-              'product_matrix': product, 'desktop_matrix': desktop,
-              'any_desktop': any_desktop, 'linux_arm64': linux,
-              'android': str('android' in selected).lower(), 'contracts': str('contracts' in selected).lower()})
-          PYCODE
       # Diagnostic only: explains every route above that does not apply. It reads
       # the decisions' outputs as data and writes none of them.
       - id: route-explain
@@ -1451,13 +1652,13 @@ jobs:
           APPLE_CALLBACK: ${{ (steps.impact.outputs.lane_android == 'true' && (steps.impact.outputs.lane_android_test == 'true' || steps.impact.outputs.lane_android_metadata == 'true')) || steps.product-selection.outputs.retained_node_js == 'true' || steps.retained-consumer-selection.outputs.enabled == 'true' }}
           TRUSTED_WORKFLOW_SHA: ${{ steps.publication.outputs.publisher-sha }}
           TOOLING_MISS: ${{ steps.product-reuse.outputs.tooling_miss }}
-          REVIEWED_RUNTIME: ${{ steps.reviewed-runtime-selection.outputs.enabled }}
+          REVIEWED_RUNTIME: ${{ 'false' }}
           RETAINED_NODE_JS: ${{ steps.product-selection.outputs.retained_node_js }}
           RETAINED_NATIVE_SOURCE: ${{ steps.retained-native-source-selection.outputs.enabled }}
           RETAINED_CONSUMERS: ${{ steps.retained-consumer-selection.outputs.enabled }}
           RETAINED_APPLE: ${{ steps.retained-apple-selection.outputs.enabled }}
-          PRODUCT_MATRIX: ${{ steps.reviewed-runtime-selection.outputs.product_matrix }}
-          DESKTOP_MATRIX: ${{ steps.reviewed-runtime-selection.outputs.desktop_matrix }}
+          PRODUCT_MATRIX: ${{ steps.product-selection.outputs.product_matrix }}
+          DESKTOP_MATRIX: ${{ steps.retained-native-source-selection.outputs.legacy_matrix }}
           CONSUMER_MISSES: ${{ steps.retained-consumer-selection.outputs.matrix }}
           SOURCE_MISSES: ${{ steps.source-validation-originals.outputs.matrix }}
           SWIFT_MISS: ${{ steps.source-validation-originals.outputs.swift_miss }}
@@ -1514,8 +1715,9 @@ jobs:
           if decisions['ready'] != [] or decisions['preparation']['preparation_required'] is not False:
               raise ValueError('Current-head acceptance cannot schedule a missing SDK phase')
           PYTHON
-      - id: upload_native_resume
+      - id: upload_native_resume_first
         if: steps.product-reuse.outputs.native_resume_ready == 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -1525,7 +1727,40 @@ jobs:
           path: build/native-product-resume-transport
           compression-level: 0
           retention-days: 90
-      - id: upload_plan_control
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_native_resume_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_native_resume_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_native_resume_retry
+        if: ${{ !cancelled() && steps.upload_native_resume_first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-planned-product-resume-${{ steps.impact.outputs.validation_tree }}
+          path: build/native-product-resume-transport
+          compression-level: 0
+          retention-days: 90
+      - id: upload_native_resume
+        if: ${{ !cancelled() && steps.upload_native_resume_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_native_resume_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_native_resume_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_native_resume_first.outcome == 'success' && steps.upload_native_resume_first.outputs.artifact-id || steps.upload_native_resume_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_native_resume_first.outcome == 'success' && steps.upload_native_resume_first.outputs.artifact-digest || steps.upload_native_resume_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_native_resume_first.outcome == 'success' && steps.upload_native_resume_first.outputs.artifact-url || steps.upload_native_resume_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_native_resume failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+      - id: upload_plan_control_first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -1534,7 +1769,39 @@ jobs:
           path: build/ci/impact-plan.json
           compression-level: 0
           retention-days: 90
-      - id: upload_plan
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_plan_control_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_plan_control_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_plan_control_retry
+        if: ${{ !cancelled() && steps.upload_plan_control_first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-ci-plan-control-${{ steps.impact.outputs.validation_tree }}
+          path: build/ci/impact-plan.json
+          compression-level: 0
+          retention-days: 90
+      - id: upload_plan_control
+        if: ${{ !cancelled() && steps.upload_plan_control_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_plan_control_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_plan_control_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_plan_control_first.outcome == 'success' && steps.upload_plan_control_first.outputs.artifact-id || steps.upload_plan_control_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_plan_control_first.outcome == 'success' && steps.upload_plan_control_first.outputs.artifact-digest || steps.upload_plan_control_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_plan_control_first.outcome == 'success' && steps.upload_plan_control_first.outputs.artifact-url || steps.upload_plan_control_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_plan_control failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+      - id: upload_plan_first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -1543,7 +1810,57 @@ jobs:
           path: build/ci
           compression-level: 0
           retention-days: 90
-      - if: steps.product-reuse.outputs.full_reuse == 'true' && steps.product-reuse.outputs.product_reuse_reason == 'verified-full-reuse'
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_plan_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_plan_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_plan_retry
+        if: ${{ !cancelled() && steps.upload_plan_first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-ci-plan-${{ steps.impact.outputs.validation_tree }}
+          path: build/ci
+          compression-level: 0
+          retention-days: 90
+      - id: upload_plan
+        if: ${{ !cancelled() && steps.upload_plan_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_plan_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_plan_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_plan_first.outcome == 'success' && steps.upload_plan_first.outputs.artifact-id || steps.upload_plan_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_plan_first.outcome == 'success' && steps.upload_plan_first.outputs.artifact-digest || steps.upload_plan_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_plan_first.outcome == 'success' && steps.upload_plan_first.outputs.artifact-url || steps.upload_plan_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_plan failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+      - id: upload-artifact-3
+        if: steps.product-reuse.outputs.full_reuse == 'true' && steps.product-reuse.outputs.product_reuse_reason == 'verified-full-reuse'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-product-references-${{ steps.impact.outputs.validation_tree }}
+          path: build/ci/product-reuse/reuse-references.json
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-3.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-3 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-3-retry
+        if: ${{ !cancelled() && steps.upload-artifact-3.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -1597,32 +1914,6 @@ jobs:
           python3 -B .github/actions/run-ci-lane/route_reasons.py summarize --title 'Plan route summary' \
             --fail-on-required || rc=$?
           if [ "$rc" = 3 ]; then exit 1; fi
-
-  product:
-    name: product-${{ matrix.lane }}
-    if: >-
-      !inputs.fullReuseAcceptanceOnly && (!inputs.runtimeRecoveryOnly && always() && !cancelled() && needs.workflow-lint.result == 'success' && needs.plan.result == 'success' && inputs.sdkRecoveryOnly != true && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' && needs.plan.outputs.product_matrix != '[]')
-    needs: [workflow-lint, plan]
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.product_matrix) }}
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.plan.outputs.validation_commit }}
-      - uses: ./.github/actions/run-ci-lane
-        with:
-          lane: ${{ matrix.lane }}
-          plan-artifact: ${{ needs.plan.outputs.plan_artifact }}
-          validation-commit: ${{ needs.plan.outputs.validation_commit }}
-          validation-tree: ${{ needs.plan.outputs.validation_tree }}
-          build: ${{ matrix.build }}
-          test: ${{ matrix.test }}
-          metadata: ${{ matrix.metadata }}
-          node-version: ${{ contains(matrix.lane, 'node') && '24.18.0' || 'none' }}
 
   contract-validation:
     name: contract-validation
@@ -1773,7 +2064,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-10
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-10.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-10 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-10-retry
+        if: ${{ !cancelled() && steps.checkout-10.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -1923,8 +2229,9 @@ jobs:
           test "$RUNTIME_WORKERS_REQUIRED" = false
           test -z "$SUPERVISOR_KEY"
       - name: Preserve the resumed state and all original transport evidence
-        id: upload_resume
+        id: upload_resume_first
         if: needs.plan.outputs.native_sdk_direct != 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -1934,6 +2241,39 @@ jobs:
           path: build/product-resume-transport
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_resume_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_resume_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_resume_retry
+        if: ${{ !cancelled() && steps.upload_resume_first.outcome == 'failure' }}
+        name: Preserve the resumed state and all original transport evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-product-resume-${{ needs.plan.outputs.validation_tree }}
+          path: build/product-resume-transport
+          compression-level: 0
+          retention-days: 90
+      - id: upload_resume
+        if: ${{ !cancelled() && steps.upload_resume_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_resume_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_resume_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_resume_first.outcome == 'success' && steps.upload_resume_first.outputs.artifact-id || steps.upload_resume_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_resume_first.outcome == 'success' && steps.upload_resume_first.outputs.artifact-digest || steps.upload_resume_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_resume_first.outcome == 'success' && steps.upload_resume_first.outputs.artifact-url || steps.upload_resume_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_resume failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
       - id: routing
         uses: ./.github/actions/capture-runtime-state/route
         with:
@@ -1992,7 +2332,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-11
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-11.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-11 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-11-retry
+        if: ${{ !cancelled() && steps.checkout-11.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -2059,7 +2414,8 @@ jobs:
             --plan "$PLAN" --discovery-root "$DISCOVERY" --state-root "$STATE" \
             --sdk-original-workflow-sha "${{ needs.plan.outputs.publisher_sha }}" \
             --expected-build-key "$BUILD_KEY" --destination build/runtime-supervisor
-      - id: upload
+      - id: upload-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-supervisor-linux-arm64-${{ steps.execute.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}
@@ -2069,7 +2425,59 @@ jobs:
           include-hidden-files: true
           compression-level: 0
           retention-days: 90
-      - if: always()
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-retry
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-supervisor-linux-arm64-${{ steps.execute.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}
+          path: build/runtime-supervisor/supervisor
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - id: upload
+        if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+      - id: upload-artifact-4
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-supervisor-diagnostics-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: |
+            build/runtime-supervisor
+            build/runtime-input/capture-transport.json
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-4.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-4 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-4-retry
+        if: ${{ !cancelled() && steps.upload-artifact-4.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-supervisor-diagnostics-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2105,7 +2513,22 @@ jobs:
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: 'false'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-12
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-12.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-12 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-12-retry
+        if: ${{ !cancelled() && steps.checkout-12.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -2153,9 +2576,12 @@ jobs:
           target: ${{ matrix.target }}
           build-key: ${{ matrix.buildKey }}
           revision: ${{ needs.plan.outputs.validation_commit }}
+          package-tooling-run-id: ${{ vars.CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID }}
           supervisor-id: ${{ needs.runtime-linux-arm64-supervisor.outputs.artifact_id }}
           supervisor-sha256: ${{ needs.runtime-linux-arm64-supervisor.outputs.artifact_digest }}
-      - if: always()
+      - id: upload-artifact-5
+        if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-worker-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2165,7 +2591,44 @@ jobs:
           include-hidden-files: true
           compression-level: 0
           retention-days: 90
-      - if: always()
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-5.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-5 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-5-retry
+        if: ${{ !cancelled() && steps.upload-artifact-5.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-worker-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/runtime-worker
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - id: upload-artifact-6
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-worker-diagnostics-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: |
+            build/runtime-input/capture-transport.json
+            build/runtime-plan
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-6.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-6 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-6-retry
+        if: ${{ !cancelled() && steps.upload-artifact-6.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-worker-diagnostics-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2199,7 +2662,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-13
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-13.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-13 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-13-retry
+        if: ${{ !cancelled() && steps.checkout-13.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -2266,7 +2744,22 @@ jobs:
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: 'false'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-14
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-14.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-14 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-14-retry
+        if: ${{ !cancelled() && steps.checkout-14.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -2314,7 +2807,10 @@ jobs:
           target: ${{ matrix.target }}
           build-key: ${{ matrix.buildKey }}
           revision: ${{ needs.plan.outputs.validation_commit }}
-      - if: always()
+          package-tooling-run-id: ${{ vars.CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID }}
+      - id: upload-artifact-7
+        if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-worker-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2324,7 +2820,44 @@ jobs:
           include-hidden-files: true
           compression-level: 0
           retention-days: 90
-      - if: always()
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-7.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-7 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-7-retry
+        if: ${{ !cancelled() && steps.upload-artifact-7.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-worker-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/runtime-worker
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - id: upload-artifact-8
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-worker-diagnostics-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: |
+            build/runtime-input/capture-transport.json
+            build/runtime-plan
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-8.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-8 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-8-retry
+        if: ${{ !cancelled() && steps.upload-artifact-8.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-worker-diagnostics-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2358,7 +2891,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-15
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-15.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-15 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-15-retry
+        if: ${{ !cancelled() && steps.checkout-15.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -2425,7 +2973,22 @@ jobs:
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: 'false'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-16
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-16.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-16 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-16-retry
+        if: ${{ !cancelled() && steps.checkout-16.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -2473,7 +3036,10 @@ jobs:
           target: ${{ matrix.target }}
           build-key: ${{ matrix.buildKey }}
           revision: ${{ needs.plan.outputs.validation_commit }}
-      - if: always()
+          package-tooling-run-id: ${{ vars.CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID }}
+      - id: upload-artifact-9
+        if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-worker-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2483,7 +3049,44 @@ jobs:
           include-hidden-files: true
           compression-level: 0
           retention-days: 90
-      - if: always()
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-9.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-9 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-9-retry
+        if: ${{ !cancelled() && steps.upload-artifact-9.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-worker-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/runtime-worker
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - id: upload-artifact-10
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-worker-diagnostics-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: |
+            build/runtime-input/capture-transport.json
+            build/runtime-plan
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-10.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-10 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-10-retry
+        if: ${{ !cancelled() && steps.upload-artifact-10.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-worker-diagnostics-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2517,7 +3120,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-17
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-17.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-17 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-17-retry
+        if: ${{ !cancelled() && steps.checkout-17.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -2584,7 +3202,22 @@ jobs:
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: 'false'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-18
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-18.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-18 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-18-retry
+        if: ${{ !cancelled() && steps.checkout-18.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -2632,7 +3265,10 @@ jobs:
           target: ${{ matrix.target }}
           build-key: ${{ matrix.buildKey }}
           revision: ${{ needs.plan.outputs.validation_commit }}
-      - if: always()
+          package-tooling-run-id: ${{ vars.CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID }}
+      - id: upload-artifact-11
+        if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-worker-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2642,7 +3278,44 @@ jobs:
           include-hidden-files: true
           compression-level: 0
           retention-days: 90
-      - if: always()
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-11.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-11 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-11-retry
+        if: ${{ !cancelled() && steps.upload-artifact-11.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-worker-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/runtime-worker
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - id: upload-artifact-12
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-worker-diagnostics-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: |
+            build/runtime-input/capture-transport.json
+            build/runtime-plan
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-12.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-12 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-12-retry
+        if: ${{ !cancelled() && steps.upload-artifact-12.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-worker-diagnostics-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2676,7 +3349,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-19
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-19.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-19 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-19-retry
+        if: ${{ !cancelled() && steps.checkout-19.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -2752,7 +3440,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-20
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-20.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-20 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-20-retry
+        if: ${{ !cancelled() && steps.checkout-20.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -2864,8 +3567,9 @@ jobs:
             --plan "$PLAN" --recovery-json "$RECOVERY" --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" \
             --selected-receipts-json "$SELECTED_RECEIPTS" \
             --destination build/runtime-retained-native --github-output "$GITHUB_OUTPUT"
-      - id: retained-upload
+      - id: retained-upload-first
         if: steps.retained.outputs.native_attestation_matrix == '{"include":[]}'
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-retained-native-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -2875,6 +3579,38 @@ jobs:
           include-hidden-files: true
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.retained-upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: retained-upload-first failed; retrying in 30s'
+          sleep 30
+      - id: retained-upload-retry
+        if: ${{ !cancelled() && steps.retained-upload-first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-retained-native-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/runtime-retained-native
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - id: retained-upload
+        if: ${{ !cancelled() && steps.retained-upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.retained-upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.retained-upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.retained-upload-first.outcome == 'success' && steps.retained-upload-first.outputs.artifact-id || steps.retained-upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.retained-upload-first.outcome == 'success' && steps.retained-upload-first.outputs.artifact-digest || steps.retained-upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.retained-upload-first.outcome == 'success' && steps.retained-upload-first.outputs.artifact-url || steps.retained-upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: retained-upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   runtime-signing-prepare-native:
     name: runtime-signing-prepare-${{ matrix.target }}
@@ -2898,13 +3634,45 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.runtime-continuation.outputs.native_attestation_matrix) }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-21
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
           ref: ${{ needs.plan.outputs.source_sha }}
           path: trusted-source
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-21.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-21 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-21-retry
+        if: ${{ !cancelled() && steps.checkout-21.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ needs.plan.outputs.source_sha }}
+          path: trusted-source
+          persist-credentials: false
+      - id: checkout-22
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.validation_commit }}
+          path: candidate-source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-22.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-22 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-22-retry
+        if: ${{ !cancelled() && steps.checkout-22.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.validation_commit }}
           path: candidate-source
@@ -2937,7 +3705,26 @@ jobs:
           tooling-artifact-id: ${{ needs.contract-validation.outputs.tooling_artifact_id }}
           tooling-artifact-sha256: ${{ needs.contract-validation.outputs.tooling_artifact_sha256 }}
           tooling-transport-producer: ${{ needs.contract-validation.outputs.tooling_transport_producer }}
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-13
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-runtime-signing-preparation-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-signing-preparation
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-13.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-13 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-13-retry
+        if: ${{ !cancelled() && steps.upload-artifact-13.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
           overwrite: false
@@ -2971,14 +3758,48 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.runtime-continuation.outputs.native_attestation_matrix) }}
     steps:
-      - name: Check out reviewed signer code only
+      - id: checkout-23
+        continue-on-error: true
+        name: Check out reviewed signer code only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
           ref: ${{ needs.plan.outputs.source_sha }}
           path: trusted-source
           persist-credentials: false
-      - name: Check out candidate as inventory data only
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-23.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-23 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-23-retry
+        if: ${{ !cancelled() && steps.checkout-23.outcome == 'failure' }}
+        name: Check out reviewed signer code only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ needs.plan.outputs.source_sha }}
+          path: trusted-source
+          persist-credentials: false
+      - id: checkout-24
+        continue-on-error: true
+        name: Check out candidate as inventory data only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.validation_commit }}
+          path: candidate-source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-24.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-24 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-24-retry
+        if: ${{ !cancelled() && steps.checkout-24.outcome == 'failure' }}
+        name: Check out candidate as inventory data only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.validation_commit }}
@@ -3034,7 +3855,27 @@ jobs:
             --preparation-artifact-id "$PREPARATION_ID" --preparation-artifact-sha256 "$PREPARATION_SHA256" \
             --state-wave "$STATE_WAVE" --trusted-source-sha "$TRUSTED_SOURCE_SHA" \
             --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" --validation-tree "$VALIDATION_TREE"
-      - name: Preserve the exact native handoff and external original evidence
+      - id: upload-artifact-14
+        name: Preserve the exact native handoff and external original evidence
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-runtime-release-handoff-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-release-evidence
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-14.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-14 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-14-retry
+        if: ${{ !cancelled() && steps.upload-artifact-14.outcome == 'failure' }}
+        name: Preserve the exact native handoff and external original evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -3065,11 +3906,44 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-25
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.validation_commit }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-25.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-25 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-25-retry
+        if: ${{ !cancelled() && steps.checkout-25.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.validation_commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      # S80 (2026-12-08): a resumed state of 8 GB plus re-admitted prior Runtime originals exhausted this
+      # runner's disk. Only the selected Xcode is used (KGP C interops), so the other hosted Xcode bundles,
+      # .NET and GHCup are reclaimed first. Capacity is printed before and after, never inferred.
+      - name: Reclaim unused hosted toolchains for Runtime aggregate capacity
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -k "$GITHUB_WORKSPACE"
+          selected="$(cd "$(xcode-select -p)/../.." && pwd -P)"
+          case "$selected" in /Applications/Xcode*.app) ;; *) echo "unexpected selected Xcode: $selected" >&2; exit 1 ;; esac
+          for app in /Applications/Xcode*.app; do
+            if [ -L "$app" ] || [ "$(cd "$app" && pwd -P)" = "$selected" ]; then continue; fi
+            sudo -n rm -rf -- "$app"
+          done
+          sudo -n rm -rf -- /usr/local/share/dotnet "$HOME/.dotnet" "$HOME/.ghcup"
+          test "$(cd "$(xcode-select -p)/../.." && pwd -P)" = "$selected"
+          echo "kept $selected"
+          df -k "$GITHUB_WORKSPACE"
       - uses: codex-agent-labs/codex-agent/.github/actions/restore-reuse-qualification@reuse-authority
         with:
           authority-read-token: ${{ secrets.REUSE_AUTHORITY_READ_TOKEN }}
@@ -3170,7 +4044,32 @@ jobs:
             --sdk-original-workflow-sha "${{ needs.plan.outputs.publisher_sha }}" \
             --expected-build-key "$BUILD_KEY" --variant-trust-root build/runtime-variant-trust \
             --destination build/runtime-aggregate-worker
-      - if: always()
+      - name: Report Runtime aggregate capacity after failure
+        if: failure()
+        shell: bash
+        run: |
+          df -k "$GITHUB_WORKSPACE" "$RUNNER_TEMP" || true
+          du -sk build/* "$RUNNER_TEMP"/* 2>/dev/null | sort -rn | head -20 || true
+      - id: upload-artifact-15
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-worker-runtime-aggregate-metadata-aggregate-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/runtime-aggregate-worker
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-15.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-15 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-15-retry
+        if: ${{ !cancelled() && steps.upload-artifact-15.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-worker-runtime-aggregate-metadata-aggregate-${{ steps.identity.outputs.key_hex }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -3205,7 +4104,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-26
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.validation_commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-26.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-26 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-26-retry
+        if: ${{ !cancelled() && steps.checkout-26.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.validation_commit }}
           fetch-depth: 0
@@ -3272,7 +4186,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-27
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.validation_commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-27.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-27 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-27-retry
+        if: ${{ !cancelled() && steps.checkout-27.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.validation_commit }}
           fetch-depth: 0
@@ -3385,13 +4314,45 @@ jobs:
       actions: read
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-28
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
           ref: ${{ needs.plan.outputs.source_sha }}
           path: trusted-source
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-28.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-28 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-28-retry
+        if: ${{ !cancelled() && steps.checkout-28.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ needs.plan.outputs.source_sha }}
+          path: trusted-source
+          persist-credentials: false
+      - id: checkout-29
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.validation_commit }}
+          path: candidate-source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-29.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-29 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-29-retry
+        if: ${{ !cancelled() && steps.checkout-29.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.validation_commit }}
           path: candidate-source
@@ -3424,7 +4385,26 @@ jobs:
           tooling-artifact-id: ${{ needs.contract-validation.outputs.tooling_artifact_id }}
           tooling-artifact-sha256: ${{ needs.contract-validation.outputs.tooling_artifact_sha256 }}
           tooling-transport-producer: ${{ needs.contract-validation.outputs.tooling_transport_producer }}
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-16
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-runtime-signing-preparation-aggregate-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-signing-preparation
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-16.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-16 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-16-retry
+        if: ${{ !cancelled() && steps.upload-artifact-16.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
           overwrite: false
@@ -3459,14 +4439,48 @@ jobs:
       aggregate_key: ${{ needs.runtime-aggregate-continuation.outputs.aggregate_key }}
       aggregate_receipt_sha256: ${{ needs.runtime-aggregate-continuation.outputs.aggregate_receipt_sha256 }}
     steps:
-      - name: Check out reviewed signer code only
+      - id: checkout-30
+        continue-on-error: true
+        name: Check out reviewed signer code only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
           ref: ${{ needs.plan.outputs.source_sha }}
           path: trusted-source
           persist-credentials: false
-      - name: Check out candidate as inventory data only
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-30.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-30 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-30-retry
+        if: ${{ !cancelled() && steps.checkout-30.outcome == 'failure' }}
+        name: Check out reviewed signer code only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ needs.plan.outputs.source_sha }}
+          path: trusted-source
+          persist-credentials: false
+      - id: checkout-31
+        continue-on-error: true
+        name: Check out candidate as inventory data only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.validation_commit }}
+          path: candidate-source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-31.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-31 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-31-retry
+        if: ${{ !cancelled() && steps.checkout-31.outcome == 'failure' }}
+        name: Check out candidate as inventory data only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.validation_commit }}
@@ -3550,7 +4564,8 @@ jobs:
             --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" --validation-tree "$VALIDATION_TREE" \
             "$@"
       - name: Preserve the exact aggregate handoff and external original evidence
-        id: upload
+        id: upload-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -3560,6 +4575,39 @@ jobs:
           path: ${{ runner.temp }}/runtime-aggregate-release-evidence
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-retry
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        name: Preserve the exact aggregate handoff and external original evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-runtime-aggregate-release-handoff-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-aggregate-release-evidence
+          compression-level: 0
+          retention-days: 90
+      - id: upload
+        if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   runtime-phase10-maven:
     name: runtime-phase10-maven
@@ -3614,7 +4662,22 @@ jobs:
       SDK_REFERENCE_SOURCE: ${{ inputs.sdkRecoveryOnly && fromJSON((needs.product-resume.outputs.native_sdk_direct == 'true' && needs.product-resume.outputs.sdk_input_selection || needs.runtime-continuation.outputs.sdk_input_selection)).source == 'current-runtime' && needs.plan.outputs.retained_sdk_inputs_source || '' }}
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-32
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.plan.outputs.validation_commit }}
+          fetch-depth: 0
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-32.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-32 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-32-retry
+        if: ${{ !cancelled() && steps.checkout-32.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.plan.outputs.validation_commit }}
@@ -3736,7 +4799,8 @@ jobs:
               --keyring "$GITHUB_WORKSPACE/gradle/release/product-signing-keys.json" \
               --keys-directory "$GITHUB_WORKSPACE/gradle/release/keys" ${fresh[@]+"${fresh[@]}"} ${tooling[@]+"${tooling[@]}"}
             printf 'input_root=%s\n' "$destination" >> "$GITHUB_OUTPUT"
-      - id: upload
+      - id: upload-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-sdk-inputs-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -3745,6 +4809,37 @@ jobs:
           overwrite: false
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-retry
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-sdk-inputs-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: ${{ steps.staged.outputs.input_root }}
+          if-no-files-found: error
+          overwrite: false
+          compression-level: 0
+          retention-days: 90
+      - id: upload
+        if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   android:
     if: >-
@@ -3755,7 +4850,21 @@ jobs:
       artifact_name: ${{ needs.plan.outputs.retained_android == 'true' && format('codex-agent-ci-android-source-checks-{0}', needs.plan.outputs.validation_tree) || steps.lane.outputs.artifact_name }}
       reused: ${{ needs.plan.outputs.retained_android == 'true' && 'false' || steps.lane.outputs.reused }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-33
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-33.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-33 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-33-retry
+        if: ${{ !cancelled() && steps.checkout-33.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.plan.outputs.validation_commit }}
@@ -3777,7 +4886,7 @@ jobs:
       - if: needs.plan.outputs.retained_android == 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: ${{ needs.plan.outputs.plan_artifact }}
+          name: ${{ needs.plan.outputs.plan_artifact || 'upstream-artifact-missing' }}
           path: build/ci/android-source-plan
       - if: needs.plan.outputs.retained_android == 'true'
         uses: ./.github/actions/setup-kmp
@@ -3791,7 +4900,25 @@ jobs:
           source_checks(Path(os.environ['GITHUB_WORKSPACE']), Path('build/ci/android-source-plan/impact-plan.json'),
                         Path(os.environ['RUNNER_TEMP']) / 'android-source-checks')
           PYCODE
-      - if: needs.plan.outputs.retained_android == 'true'
+      - id: upload-artifact-17
+        if: needs.plan.outputs.retained_android == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-ci-android-source-checks-${{ needs.plan.outputs.validation_tree }}
+          path: ${{ runner.temp }}/android-source-checks
+          if-no-files-found: error
+          overwrite: false
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-17.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-17 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-17-retry
+        if: ${{ !cancelled() && steps.upload-artifact-17.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-ci-android-source-checks-${{ needs.plan.outputs.validation_tree }}
@@ -3847,27 +4974,8 @@ jobs:
       resumeOutputs: ${{ toJSON(needs.product-resume.outputs) }}
       trustedWorkflowSha: ${{ needs.plan.outputs.publisher_sha }}
       retainedNativeSource: true
-      linuxArm64: false
-      linuxArm64Build: false
-      linuxArm64Test: false
-      linuxArm64Metadata: false
     secrets:
       authority_read_token: ${{ secrets.REUSE_AUTHORITY_READ_TOKEN }}
-
-  desktop:
-    if: >-
-      !inputs.fullReuseAcceptanceOnly && (always() && !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' && needs.plan.outputs.any_desktop == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled'))
-    needs: [workflow-lint, plan, product]
-    uses: ./.github/workflows/desktop-runtime-evidence.yml
-    with:
-      planArtifact: ${{ needs.plan.outputs.plan_artifact }}
-      validationCommit: ${{ needs.plan.outputs.validation_commit }}
-      validationTree: ${{ needs.plan.outputs.validation_tree }}
-      matrix: ${{ needs.plan.outputs.desktop_matrix }}
-      linuxArm64: ${{ fromJSON(needs.plan.outputs.lane_desktop_linux_arm64) }}
-      linuxArm64Build: ${{ fromJSON(needs.plan.outputs.lane_desktop_linux_arm64_build) }}
-      linuxArm64Test: ${{ fromJSON(needs.plan.outputs.lane_desktop_linux_arm64_test) }}
-      linuxArm64Metadata: ${{ fromJSON(needs.plan.outputs.lane_desktop_linux_arm64_metadata) }}
 
   sdk-native-wrappers:
     if: >-
@@ -3956,7 +5064,7 @@ jobs:
   consumers:
     if: >-
       !inputs.fullReuseAcceptanceOnly && (needs.plan.outputs.retained_consumers != 'true' && always() && !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' && needs.plan.outputs.consumer_matrix != '[]' && (needs.plan.outputs.retained_android != 'true' || needs.product-resume.result == 'success') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled'))
-    needs: [workflow-lint, plan, product, android, android-runtime-evidence, desktop, apple, product-resume]
+    needs: [workflow-lint, plan, android, android-runtime-evidence, apple, product-resume]
     uses: ./.github/workflows/sdk-consumer-validation.yml
     with:
       planArtifact: ${{ needs.plan.outputs.plan_artifact }}
@@ -4007,7 +5115,22 @@ jobs:
       sdk_matrix: ${{ steps.capture.outputs.sdk-matrix }}
       sdk_workers_required: ${{ steps.capture.outputs.sdk-workers-required }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-34
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-34.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-34 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-34-retry
+        if: ${{ !cancelled() && steps.checkout-34.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -4044,7 +5167,22 @@ jobs:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-35
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-35.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-35 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-35-retry
+        if: ${{ !cancelled() && steps.checkout-35.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -4109,7 +5247,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-36
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-36.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-36 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-36-retry
+        if: ${{ !cancelled() && steps.checkout-36.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -4200,7 +5353,22 @@ jobs:
       tooling_artifact_sha256: ${{ needs.contract-validation.outputs.tooling_artifact_sha256 }}
       tooling_transport_producer: ${{ needs.contract-validation.outputs.tooling_transport_producer }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-37
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-37.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-37 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-37-retry
+        if: ${{ !cancelled() && steps.checkout-37.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -4290,7 +5458,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-38
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-38.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-38 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-38-retry
+        if: ${{ !cancelled() && steps.checkout-38.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -4351,7 +5534,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-39
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-39.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-39 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-39-retry
+        if: ${{ !cancelled() && steps.checkout-39.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -4416,7 +5614,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-40
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-40.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-40 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-40-retry
+        if: ${{ !cancelled() && steps.checkout-40.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -4475,7 +5688,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-41
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-41.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-41 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-41-retry
+        if: ${{ !cancelled() && steps.checkout-41.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -4534,7 +5762,22 @@ jobs:
       state_wave: ${{ steps.summary.outputs.state_wave }}
       sdk_state_wave: ${{ steps.summary.outputs.sdk_state_wave }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-42
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-42.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-42 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-42-retry
+        if: ${{ !cancelled() && steps.checkout-42.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -4607,7 +5850,22 @@ jobs:
       sdk_matrix: ${{ steps.capture.outputs.sdk-matrix }}
       sdk_workers_required: ${{ steps.capture.outputs.sdk-workers-required }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-43
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-43.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-43 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-43-retry
+        if: ${{ !cancelled() && steps.checkout-43.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -4646,7 +5904,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-44
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-44.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-44 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-44-retry
+        if: ${{ !cancelled() && steps.checkout-44.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -4705,7 +5978,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-45
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-45.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-45 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-45-retry
+        if: ${{ !cancelled() && steps.checkout-45.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -4767,7 +6055,22 @@ jobs:
       state_wave: ${{ steps.result.outputs.state_wave }}
       sdk_state_wave: ${{ steps.result.outputs.sdk_state_wave }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-46
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-46.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-46 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-46-retry
+        if: ${{ !cancelled() && steps.checkout-46.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -4806,7 +6109,22 @@ jobs:
       preparation_phase: ${{ steps.capture.outputs.native-preparation-phase }}
       preparation_target: ${{ steps.capture.outputs.native-preparation-target }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-47
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-47.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-47 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-47-retry
+        if: ${{ !cancelled() && steps.checkout-47.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -4852,7 +6170,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-48
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-48.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-48 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-48-retry
+        if: ${{ !cancelled() && steps.checkout-48.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -4917,7 +6250,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-49
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-49.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-49 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-49-retry
+        if: ${{ !cancelled() && steps.checkout-49.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -4987,7 +6335,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-50
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-50.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-50 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-50-retry
+        if: ${{ !cancelled() && steps.checkout-50.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -5067,7 +6430,22 @@ jobs:
       state_wave: ${{ steps.result.outputs.state_wave }}
       sdk_state_wave: ${{ steps.result.outputs.sdk_state_wave }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-51
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-51.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-51 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-51-retry
+        if: ${{ !cancelled() && steps.checkout-51.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -5101,7 +6479,22 @@ jobs:
       sdk_matrix: ${{ steps.capture.outputs.sdk-matrix }}
       sdk_workers_required: ${{ steps.capture.outputs.sdk-workers-required }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-52
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-52.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-52 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-52-retry
+        if: ${{ !cancelled() && steps.checkout-52.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -5139,7 +6532,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-53
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-53.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-53 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-53-retry
+        if: ${{ !cancelled() && steps.checkout-53.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -5205,7 +6613,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-54
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-54.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-54 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-54-retry
+        if: ${{ !cancelled() && steps.checkout-54.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -5234,7 +6657,24 @@ jobs:
               trusted_workflow_sha=os.environ['TRUSTED_WORKFLOW_SHA'], token=os.environ['GITHUB_TOKEN'])
           github_output(Path(os.environ['GITHUB_OUTPUT']), {'wave_failed': failed})
           PYTHON
-      - if: steps.failed.outputs.wave_failed == 'true'
+      - id: upload-artifact-18
+        if: steps.failed.outputs.wave_failed == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-sdk-wave-5-failure-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/failed-package.json
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-18.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-18 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-18-retry
+        if: ${{ !cancelled() && steps.upload-artifact-18.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-sdk-wave-5-failure-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -5306,7 +6746,22 @@ jobs:
       state_wave: ${{ steps.result.outputs.state_wave }}
       sdk_state_wave: ${{ steps.result.outputs.sdk_state_wave }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-55
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-55.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-55 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-55-retry
+        if: ${{ !cancelled() && steps.checkout-55.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -5357,7 +6812,22 @@ jobs:
       sdk_matrix: ${{ steps.capture.outputs.sdk-matrix }}
       sdk_workers_required: ${{ steps.capture.outputs.sdk-workers-required }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-56
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-56.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-56 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-56-retry
+        if: ${{ !cancelled() && steps.checkout-56.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -5395,7 +6865,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-57
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-57.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-57 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-57-retry
+        if: ${{ !cancelled() && steps.checkout-57.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -5459,7 +6944,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-58
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-58.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-58 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-58-retry
+        if: ${{ !cancelled() && steps.checkout-58.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -5541,7 +7041,22 @@ jobs:
       state_wave: ${{ steps.result.outputs.state_wave }}
       sdk_state_wave: ${{ steps.result.outputs.sdk_state_wave }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-59
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-59.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-59 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-59-retry
+        if: ${{ !cancelled() && steps.checkout-59.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -5584,7 +7099,22 @@ jobs:
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: 'false'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-60
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-60.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-60 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-60-retry
+        if: ${{ !cancelled() && steps.checkout-60.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -5699,8 +7229,28 @@ jobs:
           preparation-state-wave: ${{ needs.sdk-native-prepare.outputs.preparation_state_wave }}
           preparation-sdk-state-wave: ${{ needs.sdk-native-prepare.outputs.preparation_sdk_state_wave }}
           dart-pub-cache: ${{ steps.dart-cache.outputs.pub-cache }}
-      - name: Retain caller Dart cache diagnostics even on failure
+      - id: upload-artifact-19
+        name: Retain caller Dart cache diagnostics even on failure
         if: always() && steps.dart-cache.outputs.diagnostics != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-sdk-dart-cache-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: ${{ steps.dart-cache.outputs.diagnostics }}
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-19.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-19 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-19-retry
+        if: ${{ !cancelled() && steps.upload-artifact-19.outcome == 'failure' }}
+        name: Retain caller Dart cache diagnostics even on failure
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-sdk-dart-cache-${{ matrix.target }}-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -5732,7 +7282,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-61
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-61.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-61 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-61-retry
+        if: ${{ !cancelled() && steps.checkout-61.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -5817,7 +7382,22 @@ jobs:
       state_wave: ${{ steps.result.outputs.state_wave }}
       sdk_state_wave: ${{ steps.result.outputs.sdk_state_wave }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-62
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-62.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-62 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-62-retry
+        if: ${{ !cancelled() && steps.checkout-62.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -5851,7 +7431,22 @@ jobs:
       sdk_matrix: ${{ steps.capture.outputs.sdk-matrix }}
       sdk_workers_required: ${{ steps.capture.outputs.sdk-workers-required }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-63
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-63.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-63 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-63-retry
+        if: ${{ !cancelled() && steps.checkout-63.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -5890,7 +7485,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-64
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-64.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-64 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-64-retry
+        if: ${{ !cancelled() && steps.checkout-64.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -5965,7 +7575,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-65
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-65.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-65 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-65-retry
+        if: ${{ !cancelled() && steps.checkout-65.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -6049,7 +7674,22 @@ jobs:
       state_wave: ${{ steps.result.outputs.state_wave }}
       sdk_state_wave: ${{ steps.result.outputs.sdk_state_wave }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-66
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-66.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-66 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-66-retry
+        if: ${{ !cancelled() && steps.checkout-66.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -6111,7 +7751,22 @@ jobs:
       SDK_STATE_WAVE: ${{ needs.sdk-native-result.outputs.state_wave }}
       SDK_STATE_SDK_WAVE: ${{ needs.sdk-native-result.outputs.sdk_state_wave }}
     steps: &sdk_ios_validation_steps
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-67
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-67.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-67 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-67-retry
+        if: ${{ !cancelled() && steps.checkout-67.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -6203,7 +7858,22 @@ jobs:
       signing_required: ${{ steps.outcome.outputs.signing_required }}
       signing_matrix: ${{ steps.outcome.outputs.signing_matrix }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-68
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-68.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-68 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-68-retry
+        if: ${{ !cancelled() && steps.checkout-68.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -6230,7 +7900,24 @@ jobs:
               trusted_workflow_sha=os.environ['TRUSTED_WORKFLOW_SHA'], token=os.environ['GITHUB_TOKEN'])
           github_output(Path(os.environ['GITHUB_OUTPUT']), outcome)
           PYTHON
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-20
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-sdk-wave-9-outcomes-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/validation-outcomes.json
+          if-no-files-found: ignore
+          overwrite: false
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-20.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-20 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-20-retry
+        if: ${{ !cancelled() && steps.upload-artifact-20.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-sdk-wave-9-outcomes-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
           path: build/validation-outcomes.json
@@ -6261,7 +7948,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-69
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-69.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-69 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-69-retry
+        if: ${{ !cancelled() && steps.checkout-69.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -6326,14 +8028,48 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.sdk-ios-validation-outcome.outputs.signing_matrix || needs.sdk-native-result.outputs.sdk_matrix || '{"include":[]}') }}
     steps:
-      - name: Check out reviewed Apple signer code only
+      - id: checkout-70
+        continue-on-error: true
+        name: Check out reviewed Apple signer code only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
           ref: ${{ needs.plan.outputs.source_sha }}
           path: trusted-source
           persist-credentials: false
-      - name: Check out candidate as inventory data only
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-70.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-70 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-70-retry
+        if: ${{ !cancelled() && steps.checkout-70.outcome == 'failure' }}
+        name: Check out reviewed Apple signer code only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ needs.plan.outputs.source_sha }}
+          path: trusted-source
+          persist-credentials: false
+      - id: checkout-71
+        continue-on-error: true
+        name: Check out candidate as inventory data only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.validation_commit }}
+          path: candidate-source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-71.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-71 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-71-retry
+        if: ${{ !cancelled() && steps.checkout-71.outcome == 'failure' }}
+        name: Check out candidate as inventory data only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.validation_commit }}
@@ -6379,7 +8115,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-72
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-72.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-72 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-72-retry
+        if: ${{ !cancelled() && steps.checkout-72.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -6449,7 +8200,22 @@ jobs:
       state_wave: ${{ steps.result.outputs.state_wave }}
       sdk_state_wave: ${{ steps.result.outputs.sdk_state_wave }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-73
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-73.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-73 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-73-retry
+        if: ${{ !cancelled() && steps.checkout-73.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -6482,7 +8248,22 @@ jobs:
       sdk_matrix: ${{ steps.capture.outputs.sdk-matrix }}
       sdk_workers_required: ${{ steps.capture.outputs.sdk-workers-required }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-74
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-74.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-74 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-74-retry
+        if: ${{ !cancelled() && steps.checkout-74.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -6539,7 +8320,22 @@ jobs:
       CODEX_AGENT_SDK_CHECKPOINT: ${{ needs.sdk-checkpoint-9.outputs.checkpoint }}
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-75
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-75.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-75 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-75-retry
+        if: ${{ !cancelled() && steps.checkout-75.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -6608,7 +8404,22 @@ jobs:
       CODEX_AGENT_SDK_CHECKPOINT: ${{ needs.sdk-checkpoint-9.outputs.checkpoint }}
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-76
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-76.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-76 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-76-retry
+        if: ${{ !cancelled() && steps.checkout-76.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -6702,7 +8513,22 @@ jobs:
       state_wave: ${{ steps.result.outputs.state_wave }}
       sdk_state_wave: ${{ steps.result.outputs.sdk_state_wave }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-77
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-77.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-77 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-77-retry
+        if: ${{ !cancelled() && steps.checkout-77.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -6765,7 +8591,22 @@ jobs:
       sdk_matrix: ${{ steps.capture.outputs.sdk-matrix }}
       sdk_workers_required: ${{ steps.capture.outputs.sdk-workers-required }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-78
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-78.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-78 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-78-retry
+        if: ${{ !cancelled() && steps.checkout-78.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -6886,7 +8727,22 @@ jobs:
       sdk_matrix: ${{ steps.capture.outputs.sdk-matrix }}
       sdk_workers_required: ${{ steps.capture.outputs.sdk-workers-required }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-79
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-79.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-79 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-79-retry
+        if: ${{ !cancelled() && steps.checkout-79.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -6947,7 +8803,22 @@ jobs:
       sdk_workers_required: ${{ steps.capture.outputs.sdk-workers-required }}
       retained_android_authority: ${{ steps.retained-device.outputs.authority }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-80
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-80.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-80 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-80-retry
+        if: ${{ !cancelled() && steps.checkout-80.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -7024,7 +8895,22 @@ jobs:
     outputs:
       artifact_name: ${{ steps.upload.outcome == 'success' && format('codex-agent-sdk-android-apk-{0}', needs.plan.outputs.validation_tree) || '' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-81
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-81.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-81 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-81-retry
+        if: ${{ !cancelled() && steps.checkout-81.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -7060,7 +8946,8 @@ jobs:
           produce(root, selected['plan-path'],
                   {name: selected[name] for name in POLICY_PROPERTIES}, root / 'build/sdk-android-apk')
           PY
-      - id: upload
+      - id: upload-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-sdk-android-apk-${{ needs.plan.outputs.validation_tree }}
@@ -7069,8 +8956,60 @@ jobs:
           overwrite: false
           compression-level: 0
           retention-days: 90
-      - name: Preserve test-consumer execution diagnostics
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-retry
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-sdk-android-apk-${{ needs.plan.outputs.validation_tree }}
+          path: build/sdk-android-apk
+          if-no-files-found: error
+          overwrite: false
+          compression-level: 0
+          retention-days: 90
+      - id: upload
+        if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+      - id: upload-artifact-21
+        name: Preserve test-consumer execution diagnostics
         if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sdk-android-apk-diagnostics-${{ github.run_attempt }}
+          path: |
+            build/sdk-android-apk-diagnostics
+            ${{ steps.upload.outcome != 'success' && 'tooling/android-runtime-evidence/build/outputs/apk/' || '' }}
+          if-no-files-found: ignore
+          overwrite: false
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-21.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-21 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-21-retry
+        if: ${{ !cancelled() && steps.upload-artifact-21.outcome == 'failure' }}
+        name: Preserve test-consumer execution diagnostics
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: sdk-android-apk-diagnostics-${{ github.run_attempt }}
@@ -7127,7 +9066,22 @@ jobs:
       sdk_matrix: ${{ steps.capture.outputs.sdk-matrix }}
       sdk_workers_required: ${{ steps.capture.outputs.sdk-workers-required }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-82
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-82.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-82 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-82-retry
+        if: ${{ !cancelled() && steps.checkout-82.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -7223,7 +9177,22 @@ jobs:
       SDK_ANDROID_METADATA_RESULT: ${{ toJSON(needs.sdk-android-metadata-result) }}
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps: &sdk_completion_steps
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-83
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-83.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-83 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-83-retry
+        if: ${{ !cancelled() && steps.checkout-83.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -7369,8 +9338,9 @@ jobs:
           raw = read_regular_file_bytes(path, max_bytes=1024 * 1024, reject_symlink_parents=True)
           github_output(Path(os.environ['GITHUB_OUTPUT']), {'sha256': sha256_bytes(raw)})
           PYCODE
-      - id: validation-contributions-upload
+      - id: validation-contributions-upload-first
         if: (needs.plan.outputs.retained_android == 'true' || needs.plan.outputs.retained_node_js == 'true' || needs.plan.outputs.retained_consumers == 'true') && steps.validation-contributions.outputs.sha256 != ''
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-sdk-validation-contributions-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -7379,6 +9349,37 @@ jobs:
           overwrite: false
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.validation-contributions-upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: validation-contributions-upload-first failed; retrying in 30s'
+          sleep 30
+      - id: validation-contributions-upload-retry
+        if: ${{ !cancelled() && steps.validation-contributions-upload-first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-sdk-validation-contributions-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/validation-contributions/canonical-contributions.json
+          if-no-files-found: error
+          overwrite: false
+          compression-level: 0
+          retention-days: 90
+      - id: validation-contributions-upload
+        if: ${{ !cancelled() && steps.validation-contributions-upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.validation-contributions-upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.validation-contributions-upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.validation-contributions-upload-first.outcome == 'success' && steps.validation-contributions-upload-first.outputs.artifact-id || steps.validation-contributions-upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.validation-contributions-upload-first.outcome == 'success' && steps.validation-contributions-upload-first.outputs.artifact-digest || steps.validation-contributions-upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.validation-contributions-upload-first.outcome == 'success' && steps.validation-contributions-upload-first.outputs.artifact-url || steps.validation-contributions-upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: validation-contributions-upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   sdk-completion-full-reuse:
     needs: [plan, contract-validation, product-resume]
@@ -7438,7 +9439,22 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-84
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-84.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-84 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-84-retry
+        if: ${{ !cancelled() && steps.checkout-84.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -7568,8 +9584,27 @@ jobs:
           [[ "$TREE" =~ ^[0-9a-f]{40}$ ]] || exit 1
           [[ "$ATTEMPT" =~ ^[1-9][0-9]*$ ]] || exit 1
           echo "name=codex-agent-sdk-partial-catalog-v1-pull-request-$PR-$TREE-attempt-$ATTEMPT" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-22
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.catalog.outputs.phaseCount != '0'
+        with:
+          name: ${{ steps.identity.outputs.name }}
+          path: build/ci/sdk-partial-catalog
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-22.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-22 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-22-retry
+        if: ${{ !cancelled() && steps.upload-artifact-22.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ steps.identity.outputs.name }}
           path: build/ci/sdk-partial-catalog
@@ -7607,7 +9642,22 @@ jobs:
       SDK_CHECKPOINT: ${{ needs.sdk-completion.outputs.checkpoint }}
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-85
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-85.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-85 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-85-retry
+        if: ${{ !cancelled() && steps.checkout-85.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -7704,7 +9754,8 @@ jobs:
           [[ "$TREE" =~ ^[0-9a-f]{40}$ ]] || exit 1
           [[ "$ATTEMPT" =~ ^[1-9][0-9]*$ ]] || exit 1
           echo "name=codex-agent-product-catalog-v1-pull-request-$PR-$TREE-attempt-$ATTEMPT" >> "$GITHUB_OUTPUT"
-      - id: upload
+      - id: upload-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ steps.identity.outputs.name }}
@@ -7714,6 +9765,38 @@ jobs:
           include-hidden-files: true
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-retry
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.identity.outputs.name }}
+          path: build/ci/sdk-catalog
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - id: upload
+        if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   sdk-parity:
     if: >-
@@ -7736,7 +9819,7 @@ jobs:
        needs.plan.outputs.native_wrappers == 'true' || needs.plan.outputs.retained_node_js == 'true') &&
       !contains(needs.*.result, 'failure') &&
       !contains(needs.*.result, 'cancelled')
-    needs: [workflow-lint, plan, product, contract-validation, product-resume, runtime-linux-arm64-supervisor, runtime-workers-1, runtime-collect-1, runtime-workers-2, runtime-collect-2, runtime-workers-3, runtime-collect-3, runtime-workers-4, runtime-collect-4, runtime-continuation, runtime-signing-prepare-native, runtime-native-attestation, runtime-aggregate, runtime-collect-5, runtime-aggregate-continuation, runtime-signing-prepare-aggregate, runtime-aggregate-attestation, sdk-inputs, sdk-ios-binary-plan, sdk-ios-binary, sdk-collect-3, android, android-runtime-evidence, desktop, sdk-native-wrappers, apple, consumers, sdk-javascript, sdk-native-packages, sdk-ios-packages, sdk-javascript-metadata-result, sdk-native-result, sdk-android-binary-result, sdk-android-package-result, sdk-android-validation-result, sdk-android-metadata-result, sdk-completion, sdk-completion-full-reuse]
+    needs: [workflow-lint, plan, contract-validation, product-resume, runtime-linux-arm64-supervisor, runtime-workers-1, runtime-collect-1, runtime-workers-2, runtime-collect-2, runtime-workers-3, runtime-collect-3, runtime-workers-4, runtime-collect-4, runtime-continuation, runtime-signing-prepare-native, runtime-native-attestation, runtime-aggregate, runtime-collect-5, runtime-aggregate-continuation, runtime-signing-prepare-aggregate, runtime-aggregate-attestation, sdk-inputs, sdk-ios-binary-plan, sdk-ios-binary, sdk-collect-3, android, android-runtime-evidence, sdk-native-wrappers, apple, consumers, sdk-javascript, sdk-native-packages, sdk-ios-packages, sdk-javascript-metadata-result, sdk-native-result, sdk-android-binary-result, sdk-android-package-result, sdk-android-validation-result, sdk-android-metadata-result, sdk-completion, sdk-completion-full-reuse]
     uses: ./.github/workflows/sdk-binding-parity.yml
     with:
       validationCommit: ${{ needs.plan.outputs.validation_commit }}
@@ -7757,7 +9840,7 @@ jobs:
   merge-gate:
     name: CI / merge-gate
     if: always() && !inputs.toolingOnly
-    needs: [workflow-lint, plan, product, contract-validation, contract-phase10-pgp-authority, contract-phase10-maven, contract-phase10-output-record, product-resume, runtime-linux-arm64-supervisor, runtime-workers-1, runtime-collect-1, runtime-workers-2, runtime-collect-2, runtime-workers-3, runtime-collect-3, runtime-workers-4, runtime-collect-4, runtime-continuation, runtime-signing-prepare-native, runtime-native-attestation, runtime-aggregate, runtime-collect-5, runtime-aggregate-continuation, runtime-signing-prepare-aggregate, runtime-aggregate-attestation, runtime-phase10-maven, sdk-inputs, sdk-ios-binary-plan, sdk-ios-binary, sdk-collect-3, android, android-runtime-evidence, desktop, retained-native-source, retained-apple-source, retained-apple-package, sdk-native-wrappers, apple, consumers, retained-consumers, sdk-javascript, sdk-native-packages, sdk-ios-packages, sdk-javascript-metadata-result, sdk-native-result, sdk-android-binary-result, sdk-android-package-result, sdk-android-validation-result, sdk-android-metadata-result, sdk-completion, sdk-completion-full-reuse, sdk-catalog, sdk-parity, workflow-source-reuse, workflow-source-shards, workflow-source-checks]
+    needs: [workflow-lint, plan, contract-validation, contract-phase10-pgp-authority, contract-phase10-maven, contract-phase10-output-record, product-resume, runtime-linux-arm64-supervisor, runtime-workers-1, runtime-collect-1, runtime-workers-2, runtime-collect-2, runtime-workers-3, runtime-collect-3, runtime-workers-4, runtime-collect-4, runtime-continuation, runtime-signing-prepare-native, runtime-native-attestation, runtime-aggregate, runtime-collect-5, runtime-aggregate-continuation, runtime-signing-prepare-aggregate, runtime-aggregate-attestation, runtime-phase10-maven, sdk-inputs, sdk-ios-binary-plan, sdk-ios-binary, sdk-collect-3, android, android-runtime-evidence, retained-native-source, retained-apple-source, retained-apple-package, sdk-native-wrappers, apple, consumers, retained-consumers, sdk-javascript, sdk-native-packages, sdk-ios-packages, sdk-javascript-metadata-result, sdk-native-result, sdk-android-binary-result, sdk-android-package-result, sdk-android-validation-result, sdk-android-metadata-result, sdk-completion, sdk-completion-full-reuse, sdk-catalog, sdk-parity, workflow-source-reuse, workflow-source-shards, workflow-source-checks]
     runs-on: ubuntu-24.04
     outputs:
       retained_contributions_digest: ${{ steps.upload_retained_contributions.outputs.artifact-digest }}
@@ -8038,7 +10121,22 @@ jobs:
               exit 1
               ;;
           esac
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-86
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.plan.outputs.validation_commit }}
+          fetch-depth: ${{ (needs.plan.outputs.retained_consumers == 'true' || needs.plan.outputs.retained_native_source == 'true' || needs.plan.outputs.retained_apple_source == 'true' || needs.plan.outputs.reviewed_runtime == 'true') && '0' || '1' }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-86.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-86 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-86-retry
+        if: ${{ !cancelled() && steps.checkout-86.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.plan.outputs.validation_commit }}
@@ -8051,7 +10149,7 @@ jobs:
       - if: ${{ !inputs.fullReuseAcceptanceOnly }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: ${{ needs.plan.outputs.plan_artifact }}
+          name: ${{ needs.plan.outputs.plan_artifact || 'upstream-artifact-missing' }}
           path: build/ci/plan
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         if: ${{ !inputs.fullReuseAcceptanceOnly }}
@@ -8135,9 +10233,10 @@ jobs:
                   if os.environ['RETAINED_CONSUMERS'] == 'true' else {}),
               auxiliary_contracts=os.environ['TOOLING_MISS'] == 'true' and not any(contract[k] for k in ('build', 'test', 'metadata')))
           PYCODE
-      - id: upload_retained_contributions
+      - id: upload_retained_contributions_first
         name: Preserve distinct current validation contributions
         if: needs.plan.outputs.retained_android == 'true' || needs.plan.outputs.retained_node_js == 'true' || needs.plan.outputs.retained_consumers == 'true' || needs.plan.outputs.retained_native_source == 'true' || needs.plan.outputs.retained_apple_source == 'true' || needs.plan.outputs.reviewed_runtime == 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-current-validation-contributions-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -8146,6 +10245,38 @@ jobs:
           overwrite: false
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_retained_contributions_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_retained_contributions_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_retained_contributions_retry
+        if: ${{ !cancelled() && steps.upload_retained_contributions_first.outcome == 'failure' }}
+        name: Preserve distinct current validation contributions
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-current-validation-contributions-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/ci/current-validation-contributions
+          if-no-files-found: error
+          overwrite: false
+          compression-level: 0
+          retention-days: 90
+      - id: upload_retained_contributions
+        if: ${{ !cancelled() && steps.upload_retained_contributions_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_retained_contributions_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_retained_contributions_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_retained_contributions_first.outcome == 'success' && steps.upload_retained_contributions_first.outputs.artifact-id || steps.upload_retained_contributions_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_retained_contributions_first.outcome == 'success' && steps.upload_retained_contributions_first.outputs.artifact-digest || steps.upload_retained_contributions_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_retained_contributions_first.outcome == 'success' && steps.upload_retained_contributions_first.outputs.artifact-url || steps.upload_retained_contributions_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_retained_contributions failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
       - name: Require an exact receipt set
         if: ${{ !inputs.fullReuseAcceptanceOnly && needs.plan.outputs.retained_android != 'true' && needs.plan.outputs.retained_node_js != 'true' && needs.plan.outputs.retained_consumers != 'true' && needs.plan.outputs.retained_native_source != 'true' && needs.plan.outputs.retained_apple_source != 'true' && needs.plan.outputs.reviewed_runtime != 'true' && !(github.event_name == 'merge_group' && needs.plan.outputs.validation_reused == 'true' && needs.plan.outputs.validation_reuse_kind == 'retained') }}
         env:
@@ -8209,8 +10340,26 @@ jobs:
           fi
           count=$(find "$validation_root" -maxdepth 1 -type f | wc -l | tr -d ' ')
           test "$count" -eq 2 || test "$count" -eq 11 || test "$count" -eq 16
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-23
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !inputs.fullReuseAcceptanceOnly && needs.plan.outputs.retained_android != 'true' && needs.plan.outputs.retained_node_js != 'true' && needs.plan.outputs.retained_consumers != 'true' && needs.plan.outputs.retained_native_source != 'true' && needs.plan.outputs.retained_apple_source != 'true' && needs.plan.outputs.reviewed_runtime != 'true' && !(github.event_name == 'merge_group' && needs.plan.outputs.validation_reused == 'true' && needs.plan.outputs.validation_reuse_kind == 'retained') }}
+        with:
+          if-no-files-found: error
+          overwrite: true
+          name: codex-agent-ci-validation-${{ needs.plan.outputs.validation_tree }}
+          path: build/ci/final-validation/*
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-23.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-23 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-23-retry
+        if: ${{ !cancelled() && steps.upload-artifact-23.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
           overwrite: true
@@ -8244,8 +10393,10 @@ jobs:
               repository_root=Path.cwd(), environ=os.environ, trusted_workflow_sha=os.environ['TRUSTED_WORKFLOW_SHA'],
               source_run_id=int(os.environ['SOURCE_RUN_ID']), source_run_attempt=int(os.environ['SOURCE_RUN_ATTEMPT']))
           PYCODE
-      - name: Preserve the distinct merge-group retained PR validation
+      - id: upload-artifact-24
+        name: Preserve the distinct merge-group retained PR validation
         if: ${{ !inputs.fullReuseAcceptanceOnly && github.event_name == 'merge_group' && needs.plan.outputs.validation_reused == 'true' && needs.plan.outputs.validation_reuse_kind == 'retained' }}
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-merge-group-retained-validation-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
@@ -8254,7 +10405,43 @@ jobs:
           overwrite: false
           compression-level: 0
           retention-days: 90
-      - if: ${{ !inputs.fullReuseAcceptanceOnly && (steps.restore-reused-native-wrapper-release.outputs.restored == 'true') }}
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-24.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-24 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-24-retry
+        if: ${{ !cancelled() && steps.upload-artifact-24.outcome == 'failure' }}
+        name: Preserve the distinct merge-group retained PR validation
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-merge-group-retained-validation-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/ci/merge-group-retained-validation
+          if-no-files-found: error
+          overwrite: false
+          compression-level: 0
+          retention-days: 90
+      - id: upload-artifact-25
+        if: ${{ !inputs.fullReuseAcceptanceOnly && (steps.restore-reused-native-wrapper-release.outputs.restored == 'true') }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: true
+          include-hidden-files: true
+          name: codex-agent-native-wrapper-packages-${{ needs.plan.outputs.validation_tree }}
+          path: build/ci/native-wrapper-release
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-25.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-25 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-25-retry
+        if: ${{ !cancelled() && steps.upload-artifact-25.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -8300,8 +10487,27 @@ jobs:
             --report-artifact-sha256 "$REPORT_ARTIFACT_SHA256" \
             --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" --repository-root "$GITHUB_WORKSPACE" \
             --destination build/ci/current-head-acceptance
-      - name: Preserve distinct current-head acceptance evidence
+      - id: upload-artifact-26
+        name: Preserve distinct current-head acceptance evidence
         if: inputs.fullReuseAcceptanceOnly
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-current-head-acceptance-${{ needs.plan.outputs.validation_tree }}
+          path: build/ci/current-head-acceptance
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-26.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-26 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-26-retry
+        if: ${{ !cancelled() && steps.upload-artifact-26.outcome == 'failure' }}
+        name: Preserve distinct current-head acceptance evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error

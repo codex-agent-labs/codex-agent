@@ -10,6 +10,7 @@ internal suspend fun CodexAgentClient.refreshBuiltInPluginEnablementAction(
     if (builtInEnablementLoaded) return
     builtInToolGate.withLock {
         if (builtInEnablementLoaded) return
+        val runtimeFailures = connection.runtimeFailures.value
         runCatching {
             val result = pluginRequest(
                 AppServerClientMethods.PluginInstalled,
@@ -21,7 +22,7 @@ internal suspend fun CodexAgentClient.refreshBuiltInPluginEnablementAction(
         }.onFailure {
             builtInPluginEnabled.keys.forEach { builtInPluginEnabled[it] = false }
         }
-        builtInEnablementLoaded = true
+        builtInEnablementRuntimeFailures = runtimeFailures
     }
 }
 

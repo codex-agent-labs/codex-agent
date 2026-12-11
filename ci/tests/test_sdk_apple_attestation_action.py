@@ -9,6 +9,7 @@ import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -46,7 +47,7 @@ class SdkAppleAttestationActionTest(unittest.TestCase):
             "TRUSTED_WORKFLOW_SHA": "c" * 40,
             "TRUSTED_SOURCE_SHA": "d" * 40,
         }
-        self.source = (ROOT / ".github/actions/attest-sdk-apple-validation/action.yml").read_text()
+        self.source = collapse((ROOT / ".github/actions/attest-sdk-apple-validation/action.yml").read_text())
 
     def execute_capture(self):
         code = self.source.split("        python3 -B - <<'PY'\n", 1)[1].split("\n        PY", 1)[0]

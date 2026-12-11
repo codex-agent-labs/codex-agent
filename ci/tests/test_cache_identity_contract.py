@@ -140,32 +140,25 @@ class CacheIdentityContractTest(unittest.TestCase):
         workflow = (REPOSITORY / ".github/workflows/product-validation.yml").read_text(encoding="utf-8")
         self.assertIn("id: production-execution", lane)
         self.assertIn("id: execution", lane)
-        self.assertIn("id: portable-runtime-products", lane)
-        self.assertIn("id: runtime-validation-handoff", lane)
+        # 9.5.1: the portable and desktop Runtime handoff steps are retired with their lanes.
+        self.assertNotIn("id: portable-runtime-products", lane)
+        self.assertNotIn("id: runtime-validation-handoff", lane)
         self.assertIn("steps.production-execution.outcome == 'success'", lane)
         self.assertIn("steps.execution.outcome == 'failure'", lane)
-        self.assertGreaterEqual(lane.count("steps.runtime-validation-handoff.outcome == 'failure'"), 3)
         self.assertIn("--production-only", lane)
         self.assertIn("VALIDATION_ACTIONS_KEY", stage)
         self.assertIn("codex-agent-ci-${{ inputs.lane }}-production-", lane)
         self.assertIn("Fail after preserving reusable production and diagnostics", lane)
         self.assertIn("runs-on: ${{ matrix.runner }}", workflow)
-        binary = lane.index("Stage the exact Desktop Runtime binary product")
-        package = lane.index("Stage the exact Desktop Runtime package handoff")
-        validation = lane.index("Stage the exact Desktop Runtime validation handoff")
-        execution = lane.index("- id: execution")
-        preservation = lane.index("Stage reusable production after a later validation failure")
-        self.assertLess(binary, package)
-        self.assertLess(package, execution)
-        self.assertLess(execution, validation)
-        self.assertLess(validation, preservation)
-        self.assertIn("-PcodexAgent.phase=binary", lane[binary:package])
-        self.assertIn("-PcodexAgent.phase=package", lane[package:execution])
-        self.assertIn("-PcodexAgent.runtimeBinaryStage=\"$binary\"", lane[package:execution])
-        self.assertIn("python3 -m ci.products receipt snapshot-tree", lane[package:execution])
-        self.assertIn("-PcodexAgent.phase=validation", lane[validation:preservation])
-        self.assertIn("-PcodexAgent.runtimePackageStage=\"$package\"", lane[validation:preservation])
-        self.assertIn("-PcodexAgent.runtimeNativePackageStage=\"$package\"", lane[validation:preservation])
+        # 9.5.1: the portable/desktop Runtime staging steps left with their lanes; the Runtime phase
+        # pipeline stages these products. Preservation still follows the lane execution.
+        for retired in ("Stage the exact portable Runtime binary and package products",
+                        "Stage the exact Desktop Runtime binary product",
+                        "Stage the exact Desktop Runtime package handoff",
+                        "Stage the exact Desktop Runtime validation handoff"):
+            self.assertNotIn(retired, lane)
+        self.assertLess(lane.index("- id: execution"),
+                        lane.index("Stage reusable production after a later validation failure"))
         for desktop in (
             "desktop-macos-arm64", "desktop-macos-x64", "desktop-linux-arm64",
             "desktop-linux-x64", "desktop-windows-x64",
@@ -180,12 +173,6 @@ class CacheIdentityContractTest(unittest.TestCase):
                     OUTPUTS[desktop],
                 )
 
-        portable = lane.index("Stage the exact portable Runtime binary and package products")
-        desktop_binary = lane.index("Stage the exact Desktop Runtime binary product")
-        portable_step = lane[portable:desktop_binary]
-        self.assertIn("for component in jvm node-js node-wasm", portable_step)
-        self.assertIn("-PcodexAgent.phase=binary", portable_step)
-        self.assertIn("-PcodexAgent.phase=package", portable_step)
         for component in ("jvm", "node-js", "node-wasm"):
             for phase in ("binary", "package"):
                 self.assertIn(

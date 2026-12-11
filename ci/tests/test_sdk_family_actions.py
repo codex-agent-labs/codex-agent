@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,7 +35,7 @@ class SdkFamilyActionsTest(unittest.TestCase):
             "sdk-native-metadata-worker": "sdk-worker",
         }.items():
             with self.subTest(action=action):
-                source = (ROOT / ".github/actions" / action / "action.yml").read_text()
+                source = collapse((ROOT / ".github/actions" / action / "action.yml").read_text())
                 block = source.split("        path: |\n", 1)[1].split("        if-no-files-found:", 1)[0]
                 self.assertEqual([
                     f"build/{directory}/shard", f"build/{directory}/worker/execution.json",
@@ -44,8 +45,8 @@ class SdkFamilyActionsTest(unittest.TestCase):
                 ], [line.strip() for line in block.splitlines()])
 
     def setUp(self):
-        self.capture = (ROOT / ".github/actions/capture-runtime-state/action.yml").read_text()
-        self.collect = (ROOT / ".github/actions/collect-runtime-wave/action.yml").read_text()
+        self.capture = collapse((ROOT / ".github/actions/capture-runtime-state/action.yml").read_text())
+        self.collect = collapse((ROOT / ".github/actions/collect-runtime-wave/action.yml").read_text())
         self.shell = shutil.which("bash")
         self.assertIsNotNone(self.shell, "Composite routing tests require the repository's Bash shell")
 

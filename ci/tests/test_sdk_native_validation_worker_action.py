@@ -22,11 +22,12 @@ if str(CI_ROOT) not in sys.path:
 import native_wrappers
 from ci import sdk_native_validation_workflow as worker
 from ci.products.inventory import canonical_json_bytes, sha256_bytes
+from ci.tests.upload_retry_shape import collapse
 
 
 class SdkNativeValidationWorkerActionTest(unittest.TestCase):
     def setUp(self):
-        self.action = (ROOT / '.github/actions/sdk-native-validation-worker/action.yml').read_text()
+        self.action = collapse((ROOT / '.github/actions/sdk-native-validation-worker/action.yml').read_text())
         self.temporary = tempfile.TemporaryDirectory(prefix='native-validation-action-')
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
@@ -260,7 +261,7 @@ class SdkNativeValidationWorkerActionTest(unittest.TestCase):
         self.assertLess(self.action.index('- id: runtime-authorization'), self.action.index('uses: ./.github/actions/setup-kmp'))
 
     def test_paired_capture_shell_preserves_optional_wave_and_policy(self):
-        action = (ROOT / '.github/actions/capture-runtime-state/action.yml').read_text()
+        action = collapse((ROOT / '.github/actions/capture-runtime-state/action.yml').read_text())
         script = textwrap.dedent(action.split('        script: |\n', 1)[1])
         binary = self.root / 'bin'
         binary.mkdir()

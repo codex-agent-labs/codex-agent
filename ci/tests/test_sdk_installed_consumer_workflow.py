@@ -13,15 +13,16 @@ import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
+from ci.tests.upload_retry_shape import collapse
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class InstalledConsumerWorkflowTest(unittest.TestCase):
     def setUp(self):
-        self.parent = (ROOT / '.github/workflows/product-validation.yml').read_text()
-        self.child = (ROOT / '.github/workflows/sdk-consumer-validation.yml').read_text()
-        self.apple = (ROOT / '.github/workflows/apple-runtime-evidence.yml').read_text()
+        self.parent = collapse((ROOT / '.github/workflows/product-validation.yml').read_text())
+        self.child = collapse((ROOT / '.github/workflows/sdk-consumer-validation.yml').read_text())
+        self.apple = collapse((ROOT / '.github/workflows/apple-runtime-evidence.yml').read_text())
 
     def test_authorized_native_selection_is_exact_and_does_not_change_plan(self):
         from ci.receipt import LANES

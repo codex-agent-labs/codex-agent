@@ -433,7 +433,30 @@ runs:
           --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" \
           --keyring "$GITHUB_WORKSPACE/gradle/release/product-signing-keys.json" \
           --keys-directory "$GITHUB_WORKSPACE/gradle/release/keys" ${tooling[@]+"${tooling[@]}"} ${reuse[@]+"${reuse[@]}"}
-    - if: always() && steps.identity.outcome == 'success'
+    - id: upload-artifact-1
+      if: always() && steps.identity.outcome == 'success'
+      continue-on-error: true
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: codex-agent-sdk-worker-${{ inputs.component }}-package-desktop-${{ steps.identity.outputs.key_hex }}-${{ inputs.tree }}-attempt-${{ github.run_attempt }}
+        path: |
+          build/sdk-worker/shard
+          build/sdk-worker/worker/execution.json
+          build/sdk-worker/worker/gradle.log
+          ${{ job.status != 'success' && 'build/sdk-worker' || '' }}
+        if-no-files-found: warn
+        overwrite: false
+        include-hidden-files: true
+        compression-level: 0
+        retention-days: 90
+    - name: Wait before retrying an artifact upload lost to the runner network
+      if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+      shell: bash
+      run: |
+        echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+        sleep 30
+    - id: upload-artifact-1-retry
+      if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: codex-agent-sdk-worker-${{ inputs.component }}-package-desktop-${{ steps.identity.outputs.key_hex }}-${{ inputs.tree }}-attempt-${{ github.run_attempt }}

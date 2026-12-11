@@ -2,3 +2,4 @@ codex-agent-runtime-desktop/src/commonTest/**
 codex-agent-runtime-desktop/src/wasmJsTest/**
 codex-agent-runtime-desktop/src/webTest/**
 gradle/build-logic/src/test/**/*Node*
+runtime/gradle/kotlin-js-store/wasm-tooling/**

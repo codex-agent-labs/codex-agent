@@ -95,6 +95,72 @@ class CodexRuntimeFailureTest {
     }
 
     @Test
+    fun aRestartWaitsUntilTheFailedRuntimeStateIsDiscarded(): Unit = runBlocking {
+        // S87: the next authenticate restarted the dead runtime and reported the authentication cached for it before
+        // the event collector had discarded that state. Holding the collector makes that interleaving certain.
+        val collector = HeldDispatcher()
+        val processes = CopyOnWriteArrayList<FakeCodexRuntime>()
+        val accountReads = AtomicInteger()
+        val client = CodexAgentClient(
+            { authenticatingRuntime(accountReads).also(processes::add) },
+            requestTimeoutMillis = 5_000,
+            coroutineDispatcher = collector,
+        )
+        try {
+            val events = async { withTimeout(10_000) { client.events.take(3).toList() } }
+            client.authenticate()
+            collector.hold()
+            processes.single().exit(9)
+            val restarted = async { client.authenticate() }
+            assertNull(
+                withTimeoutOrNull(500) { restarted.await() },
+                "the restarted runtime was used before the failed runtime's state was discarded",
+            )
+            collector.release()
+            restarted.await()
+
+            val received = events.await()
+            assertIs<AgentEvent.Authenticated>(received[0])
+            assertIs<AgentEvent.Failure>(received[1])
+            assertIs<AgentEvent.Authenticated>(received[2])
+            assertEquals(2, processes.size)
+            assertEquals(2, accountReads.get(), "the restarted runtime's account was not rechecked")
+        } finally {
+            collector.release()
+            client.close()
+            collector.close()
+        }
+    }
+
+    @Test
+    fun failureHandlingNeverWaitsForTheBuiltInToolGate(): Unit = runBlocking {
+        // A built-in plugin refresh holds this gate across a plugin request, and every request now waits for the
+        // failure handling: if that handling needed the gate, the two would wait for each other.
+        val processes = CopyOnWriteArrayList<FakeCodexRuntime>()
+        val accountReads = AtomicInteger()
+        val client = CodexAgentClient(
+            { authenticatingRuntime(accountReads).also(processes::add) },
+            requestTimeoutMillis = 5_000,
+        )
+        try {
+            val events = async { withTimeout(10_000) { client.events.take(3).toList() } }
+            client.authenticate()
+            client.builtInToolGate.withLock {
+                processes.single().exit(9)
+                withTimeout(5_000) { client.authenticate() }
+            }
+
+            val received = events.await()
+            assertIs<AgentEvent.Authenticated>(received[0])
+            assertIs<AgentEvent.Failure>(received[1])
+            assertIs<AgentEvent.Authenticated>(received[2])
+            assertEquals(2, accountReads.get())
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
     fun terminalFailureClosesRuntimeWhileEventDeliveryIsBackpressured(): Unit = runBlocking {
         val notificationsSent = CountDownLatch(1)
         val process = FakeCodexRuntime { message, server ->
@@ -273,6 +339,57 @@ class CodexRuntimeFailureTest {
         }
     }
 
+}
+
+private fun authenticatingRuntime(accountReads: AtomicInteger) = FakeCodexRuntime { message, server ->
+    when (message.method) {
+        "initialize" -> server.respond(message.id, buildJsonObject {})
+        "account/read" -> {
+            accountReads.incrementAndGet()
+            server.respond(
+                message.id,
+                buildJsonObject {
+                    putJsonObject("account") { put("type", "chatgpt") }
+                    put("requiresOpenaiAuth", true)
+                },
+            )
+        }
+    }
+}
+
+/** Runs coroutines on one thread, in order; while held it queues them, so a test can stop the event collector. */
+private class HeldDispatcher : CoroutineDispatcher(), AutoCloseable {
+    private val executor = Executors.newSingleThreadExecutor { task -> Thread(task, "held-collector").apply { isDaemon = true } }
+    private val held = ArrayList<Runnable>()
+    private var holding = false
+    private var closed = false
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        synchronized(this) {
+            when {
+                closed -> Dispatchers.Default.dispatch(context, block)
+                holding -> held.add(block)
+                else -> executor.execute(block)
+            }
+        }
+    }
+
+    fun hold() {
+        synchronized(this) { holding = true }
+    }
+
+    fun release() {
+        synchronized(this) {
+            holding = false
+            held.forEach(executor::execute)
+            held.clear()
+        }
+    }
+
+    override fun close() {
+        synchronized(this) { closed = true }
+        executor.shutdown()
+    }
 }
 
 private fun completedTurn(turnId: String) = buildJsonObject {

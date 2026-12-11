@@ -53,22 +53,38 @@ _GIB = 1024**3
 _RECAPTURE_SCRATCH_BYTES = 46 * _GIB
 
 
-def package_recapture_required_free_bytes(package_archive_bytes, *, clones):
+def package_recapture_required_free_bytes(package_archive_bytes, *, clones, held=False):
     """Free space one full P recapture plus one Apple replay needs on its volume.
 
     A retained capture is archive + extraction (~2 S); without native clones the
-    staged publication and private replay snapshots add about 2 S more.
+    staged publication and private replay snapshots add about 2 S more. A held
+    capture is never published: its archive is deleted once extracted, so only
+    the extraction (~S) stays beside the replay scratch, and its own transient
+    2 S verification peak is preflighted again by the capture itself. Without
+    clones the held P verification alone needs the measured S89 Linux work
+    (60 GiB + reserve), more than the macOS V/M figure.
     """
+    from runtime_reference_transport import _HEADROOM_RESERVE, apple_held_verification_bytes
     require_integer(package_archive_bytes, "Apple original archive bytes", 0)
-    if type(clones) is not bool:
-        raise ValueError("Clone capability must be boolean")
+    if type(clones) is not bool or type(held) is not bool:
+        raise ValueError("Clone capability and held capture must be boolean")
+    if held:
+        return package_archive_bytes + (_RECAPTURE_SCRATCH_BYTES if clones else
+                                        apple_held_verification_bytes(clones=False) + _HEADROOM_RESERVE)
     return (2 if clones else 4) * package_archive_bytes + _RECAPTURE_SCRATCH_BYTES
 
 
-def package_recapture_preflight(roots, *, stage, package_archive_bytes=None):
-    """Refuse a full P recapture up front when the measured peak cannot fit."""
+def package_recapture_preflight(roots, *, stage, package_archive_bytes=None, held=False, environ=None):
+    """Refuse a full P recapture up front when the measured peak cannot fit.
+
+    On a hosted Linux runner that is short, hosted toolchains this job never uses
+    are removed first (S82: ubuntu-24.04 collectors start with ~56 GB free); the
+    Android SDK and .NET only on the iOS-only collectors, never in sdk-completion.
+    Capacity is printed before and after, never inferred.
+    """
     from runtime_reference_transport import (
-        MEASURED_IOS_PACKAGE_ARCHIVE_BYTES, native_clone_capable, require_volume_headroom,
+        MEASURED_IOS_PACKAGE_ARCHIVE_BYTES, native_clone_capable, reclaim_hosted_linux_toolchains,
+        require_volume_headroom,
     )
     paths = [Path(root) for root in roots]
     if not paths or any(not path.is_dir() for path in paths):
@@ -76,8 +92,10 @@ def package_recapture_preflight(roots, *, stage, package_archive_bytes=None):
     clones = len({path.stat().st_dev for path in paths}) == 1 and native_clone_capable(*paths)
     required = package_recapture_required_free_bytes(
         MEASURED_IOS_PACKAGE_ARCHIVE_BYTES if package_archive_bytes is None else package_archive_bytes,
-        clones=clones)
-    return require_volume_headroom(paths[0], required, stage=stage + ("" if clones else "-byte-copy"))
+        clones=clones, held=held)
+    reclaim_hosted_linux_toolchains(paths[0], required, stage=stage, environ=environ)
+    suffix = "-held" if held else "" if clones else "-byte-copy"
+    return require_volume_headroom(paths[0], required, stage=stage + suffix)
 
 
 @contextmanager
@@ -135,7 +153,7 @@ def _recaptured_reference_package(plan, package_path, locator, **policy):
             # Phase 9.1 capacity control, never admission: refuse before a ~20 GB
             # download that cannot fit (e.g. a Linux collector without clones).
             package_recapture_preflight([Path(tempfile.gettempdir()).resolve()],
-                                        stage="apple-package-reference-recapture")
+                                        stage="apple-package-reference-recapture", held=True, environ=environment)
         # The held private receipt copy outlives this V replay's private directory.
         receipt_root = Path(state["held"].enter_context(tempfile.TemporaryDirectory(
             prefix="ios-package-reference-receipt-"))).resolve()
@@ -144,7 +162,8 @@ def _recaptured_reference_package(plan, package_path, locator, **policy):
         held = state["held"].enter_context(verified_original_ios_package(plan, receipt_copy,
             artifact_id=locator["artifactId"], artifact_sha256=locator["artifactSha256"],
             trusted_workflow_sha=state["trustedWorkflowSha"], environ=state["environ"], token=state["token"],
-            **policy))
+            # Held for the wave, never published: the admission capture drops its archive once extracted.
+            ephemeral_capture=True, **policy))
         state["captures"][key] = (identity, held)
     else:
         from runtime_reference_transport import count

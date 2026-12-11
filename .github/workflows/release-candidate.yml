@@ -34,7 +34,21 @@ jobs:
           release_version="${BASH_REMATCH[1]}"
           [[ "$release_version" =~ ^0\.[0-7]\.[0-9]+$ ]]
           printf 'release_tag=v%s\n' "$release_version" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-1
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-1 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-1-retry
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -93,7 +107,21 @@ jobs:
         run: |
           test -n "$SIGNING_IN_MEMORY_KEY"
           test -n "$SIGNING_IN_MEMORY_KEY_PASSWORD"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-2
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.identity.outputs.candidate_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-2 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-2-retry
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.identity.outputs.candidate_commit }}
@@ -259,7 +287,9 @@ jobs:
           printf 'promotionRunId=%s\npromotionRunAttempt=%s\ncandidateRunId=%s\ncandidateRunAttempt=%s\n' \
             "$PROMOTION_RUN_ID" "$PROMOTION_RUN_ATTEMPT" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
             >> build/candidate-identity.txt
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-1
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
           overwrite: false
@@ -267,7 +297,25 @@ jobs:
           path: build/candidate-identity.txt
           compression-level: 0
           retention-days: 30
-      - name: Upload the exact technical candidate
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-1-retry
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-candidate-identity-${{ github.run_attempt }}
+          path: build/candidate-identity.txt
+          compression-level: 0
+          retention-days: 30
+      - id: upload-artifact-2
+        name: Upload the exact technical candidate
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -276,8 +324,45 @@ jobs:
           path: ${{ steps.paths.outputs.payload }}/**
           compression-level: 0
           retention-days: 30
-      - name: Upload candidate diagnostics
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-2 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-2-retry
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        name: Upload the exact technical candidate
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-protected-candidate-${{ github.run_attempt }}
+          path: ${{ steps.paths.outputs.payload }}/**
+          compression-level: 0
+          retention-days: 30
+      - id: upload-artifact-3
+        name: Upload candidate diagnostics
         if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: ignore
+          overwrite: true
+          name: codex-agent-protected-candidate-diagnostics-${{ needs.identity.outputs.candidate_commit }}
+          path: |
+            build/protected-candidate/${{ needs.identity.outputs.candidate_commit }}/reports/**
+            build/reports/**
+          retention-days: 30
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-3.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-3 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-3-retry
+        if: ${{ !cancelled() && steps.upload-artifact-3.outcome == 'failure' }}
+        name: Upload candidate diagnostics
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: ignore

@@ -16,6 +16,7 @@ from unittest.mock import patch
 from ci import sdk_workflow  # Bootstrap the existing script-module namespace.
 from ci import product_reuse, sdk_native_continuation
 from ci.tests import test_sdk_native_continuation as selector_fixture
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,13 +48,13 @@ class SdkNativeWorkflowWiringTest(unittest.TestCase):
         self.assertIn('flags = ["-std=gnu11", "-Wall", "-Wextra", "-Werror"]', consumer)
 
     def test_source_checks_need_no_preparation_but_canonical_worker_keeps_optional_sdk_wave(self):
-        child = (ROOT / '.github/workflows/sdk-validation.yml').read_text()
+        child = collapse((ROOT / '.github/workflows/sdk-validation.yml').read_text())
         inputs = child.split('    inputs:\n', 1)[1].split('\npermissions:', 1)[0]
         self.assertEqual(['planArtifact', 'validationCommit', 'validationTree'],
                          re.findall(r'^      ([a-zA-Z]+):', inputs, re.M))
         self.assertNotIn('preparation', child)
         self.assertNotIn('sdk-state-wave', child)
-        worker = (ROOT / '.github/actions/sdk-native-package-worker/action.yml').read_text()
+        worker = collapse((ROOT / '.github/actions/sdk-native-package-worker/action.yml').read_text())
         for name in ('sdk-state-wave', 'preparation-sdk-state-wave'):
             block = worker.split('  ' + name + ':\n', 1)[1].split('\n  ', 1)[0]
             self.assertIn("default: ''", block)
@@ -62,7 +63,7 @@ class SdkNativeWorkflowWiringTest(unittest.TestCase):
         self.assertIn('if [ -n "$SDK_STATE_WAVE" ]; then selected=(--sdk-state-wave "$SDK_STATE_WAVE"); fi', preparation)
 
     def test_same_preparation_transport_reuses_capture_but_every_difference_recaptures(self):
-        source = (ROOT / ".github/actions/sdk-native-package-worker/action.yml").read_text()
+        source = collapse((ROOT / ".github/actions/sdk-native-package-worker/action.yml").read_text())
         block = source.split("    - id: preparation\n", 1)[1].split("    - id: identity\n", 1)[0]
         script = textwrap.dedent(block.split("      run: |\n", 1)[1])
         with tempfile.TemporaryDirectory() as temporary:
@@ -98,7 +99,7 @@ class SdkNativeWorkflowWiringTest(unittest.TestCase):
                     self.assertIn("sdk_matrix=" + environment["CURRENT_MATRIX"], output.read_text())
 
     def setUp(self):
-        self.workflow = (ROOT / ".github/workflows/product-validation.yml").read_text()
+        self.workflow = collapse((ROOT / ".github/workflows/product-validation.yml").read_text())
 
     def test_package_inspection_forwards_existing_caller_workflow_pin(self):
         source = (ROOT / "ci/sdk_native_package_workflow.py").read_text()
@@ -218,7 +219,7 @@ class SdkNativeWorkflowWiringTest(unittest.TestCase):
         for flag, field in (("artifact-id", "artifact_id"), ("artifact-sha256", "artifact_digest"),
                             ("state-wave", "state_wave"), ("sdk-state-wave", "sdk_state_wave")):
             self.assertIn(flag + ": ${{ needs.sdk-csharp-binary-result.outputs." + field + " }}", native)
-        action = (ROOT / ".github/actions/sdk-csharp-binary-worker/action.yml").read_text()
+        action = collapse((ROOT / ".github/actions/sdk-csharp-binary-worker/action.yml").read_text())
         self.assertLess(action.index("uses: ./.github/actions/capture-runtime-state"),
                         action.index("uses: ./.github/actions/setup-kmp"))
         self.assertIn("--sdk-inputs-artifact-sha256", action)
@@ -226,7 +227,7 @@ class SdkNativeWorkflowWiringTest(unittest.TestCase):
         self.assertIn("codex-agent-sdk-worker-sdk-csharp-binary-desktop-", action)
 
     def test_canonical_package_consumes_authenticated_csharp_binary_without_compiling_it(self):
-        worker = (ROOT / '.github/actions/sdk-native-package-worker/action.yml').read_text()
+        worker = collapse((ROOT / '.github/actions/sdk-native-package-worker/action.yml').read_text())
         self.assertIn('sdk-validation-tooling: ${{ inputs.sdk-validation-tooling }}', worker)
         self.assertIn('--expected-build-key "$BUILD_KEY"', worker)
         source = (ROOT / 'ci/sdk_native_package_workflow.py').read_text()

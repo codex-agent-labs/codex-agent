@@ -48,7 +48,9 @@ jobs:
           for value in "$ORIGINAL_RUN_ID" "$ORIGINAL_RUN_ATTEMPT" "$UPLOAD_ID"; do
             [[ "$value" =~ ^[1-9][0-9]*$ ]] || exit 1
           done
-      - name: Check out reviewed Runtime capture verifier only
+      - id: checkout-1
+        continue-on-error: true
+        name: Check out reviewed Runtime capture verifier only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
@@ -56,7 +58,41 @@ jobs:
           path: trusted-source
           fetch-depth: 0
           persist-credentials: false
-      - name: Check out exact landed tree as data
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-1 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-1-retry
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        name: Check out reviewed Runtime capture verifier only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ env.SOURCE_SHA }}
+          path: trusted-source
+          fetch-depth: 0
+          persist-credentials: false
+      - id: checkout-2
+        continue-on-error: true
+        name: Check out exact landed tree as data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ github.sha }}
+          path: landed-source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-2 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-2-retry
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        name: Check out exact landed tree as data
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
@@ -85,7 +121,27 @@ jobs:
             --expected-carrier-inventory-sha256 "$CARRIER_SHA256" \
             --expected-attestation-sha256 "$ATTESTATION_SHA256" \
             --expected-signature-sha256 "$SIGNATURE_SHA256"
-      - name: Retain the exact Runtime original and unsigned capture for independent approval
+      - id: upload-artifact-1
+        name: Retain the exact Runtime original and unsigned capture for independent approval
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-runtime-promoted-capture-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-promoted-capture
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-1-retry
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        name: Retain the exact Runtime original and unsigned capture for independent approval
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -128,7 +184,9 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_REF_PROTECTED" = true
           [[ "$CAPTURE_INVENTORY_SHA256" =~ ^sha256:[0-9a-f]{64}$ ]]
-      - name: Check out reviewed Runtime signer only
+      - id: checkout-3
+        continue-on-error: true
+        name: Check out reviewed Runtime signer only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
@@ -136,7 +194,41 @@ jobs:
           path: trusted-source
           fetch-depth: 0
           persist-credentials: false
-      - name: Check out exact landed tree as data
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-3.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-3 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-3-retry
+        if: ${{ !cancelled() && steps.checkout-3.outcome == 'failure' }}
+        name: Check out reviewed Runtime signer only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ env.SOURCE_SHA }}
+          path: trusted-source
+          fetch-depth: 0
+          persist-credentials: false
+      - id: checkout-4
+        continue-on-error: true
+        name: Check out exact landed tree as data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ github.sha }}
+          path: landed-source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-4.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-4 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-4-retry
+        if: ${{ !cancelled() && steps.checkout-4.outcome == 'failure' }}
+        name: Check out exact landed tree as data
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
@@ -172,7 +264,27 @@ jobs:
             --expected-attestation-sha256 "$ATTESTATION_SHA256" \
             --expected-signature-sha256 "$SIGNATURE_SHA256" \
             --expected-capture-inventory-sha256 "$CAPTURE_INVENTORY_SHA256"
-      - name: Preserve the immutable signed Runtime promoted catalog
+      - id: upload-artifact-2
+        name: Preserve the immutable signed Runtime promoted catalog
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-promoted-runtime-catalog-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-promoted-catalog
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-2 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-2-retry
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        name: Preserve the immutable signed Runtime promoted catalog
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error

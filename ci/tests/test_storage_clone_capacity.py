@@ -308,6 +308,140 @@ class HeadroomTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "existing workspace"):
             transport.sdk_ios_worker_preflight("ios-arm64", [Path(tempfile.gettempdir()) / "missing-p91"])
 
+    def test_compact_capture_budgets_only_the_archive_regardless_of_clones(self):
+        roots = [tempfile.gettempdir(), tempfile.gettempdir()]
+        seen = []
+
+        def record(root, required, *, stage):
+            seen.append((stage, required))
+            return 1
+        with mock.patch.object(transport, "require_volume_headroom", side_effect=record):
+            for clones in (True, False):
+                with mock.patch.object(transport, "native_clone_capable", return_value=clones):
+                    transport.apple_capture_preflight(roots[0], roots[1], self.PACKAGE, phase="binary",
+                                                      compact=True)
+        self.assertEqual([("apple-binary-compact-capture", 2 * self.PACKAGE + transport._HEADROOM_RESERVE)] * 2,
+                         seen)
+        with self.assertRaisesRegex(ValueError, "boolean"):
+            transport.apple_capture_preflight(roots[0], roots[1], self.PACKAGE, phase="binary", compact=1)
+
+    def test_held_capture_budgets_archive_snapshot_and_exact_extraction_regardless_of_clones(self):
+        roots = [tempfile.gettempdir(), tempfile.gettempdir()]
+        seen = []
+
+        def record(root, required, *, stage):
+            seen.append((stage, required))
+            return 1
+        with mock.patch.object(transport, "require_volume_headroom", side_effect=record):
+            for clones in (True, False):
+                with mock.patch.object(transport, "native_clone_capable", return_value=clones):
+                    transport.apple_capture_preflight(roots[0], roots[1], self.PACKAGE, phase="package", held=True)
+            transport.apple_extraction_preflight(roots[0], 123, phase="package")
+        self.assertEqual([("apple-package-held-capture", 2 * self.PACKAGE + transport._HEADROOM_RESERVE)] * 2
+                         + [("apple-package-held-extraction", 123 + transport._HEADROOM_RESERVE)], seen)
+        # S81 shape: a 56.3 GB Linux collector fits the held 2S budget for the measured 19.94 GB P.
+        s81 = 19_941_060_050
+        self.assertGreater(56_297_459_712, 2 * s81 + transport._HEADROOM_RESERVE)
+        self.assertLess(56_297_459_712, 4 * s81 + transport._HEADROOM_RESERVE)
+        for flags in ({"held": 1}, {"compact": True, "held": True}):
+            with self.subTest(flags=flags), self.assertRaisesRegex(ValueError, "Held|held"):
+                transport.apple_capture_preflight(roots[0], roots[1], self.PACKAGE, phase="package", **flags)
+        with self.assertRaises(ValueError):
+            transport.apple_extraction_preflight(roots[0], -1, phase="package")
+
+    def test_held_verification_budgets_the_measured_s89_linux_work_after_the_archive_is_gone(self):
+        root = tempfile.gettempdir()
+        seen = []
+
+        def record(path, required, *, stage):
+            seen.append((stage, required))
+            return 1
+        with mock.patch.object(transport, "require_volume_headroom", side_effect=record):
+            for clones in (False, True):
+                with mock.patch.object(transport, "native_clone_capable", return_value=clones):
+                    transport.apple_held_verification_preflight(root, phase="package")
+        self.assertEqual([("apple-package-held-verification-byte-copy", 66 * 1024**3),
+                          ("apple-package-held-verification", 41 * 1024**3)], seen)
+        # S89 sdk-collect-5: 56,291,389,440 B used inside the replay's final comparison, which still had at
+        # most both product archives (3,708,723,377 + 3,708,281,334 B) to extract and then only reads.
+        self.assertLess(56_291_389_440 + 3_708_723_377 + 3_708_281_334,
+                        transport.apple_held_verification_bytes(clones=False))
+        required = transport.apple_held_verification_bytes(clones=False) + transport._HEADROOM_RESERVE
+        # The S89 collector could not hold it; after the measured reclaim (probe 48824911045, du KiB) it can,
+        # even without the iOS-collector-only Android SDK and .NET.
+        unused, ios_only = (3833300 + 1405840 + 3629616 + 1399328 + 701440 + 885488 + 470196 + 711004
+                            + 813536 + 538932 + 320256) * 1024, (11562136 + 6584580) * 1024
+        self.assertLess(56_291_389_440, required)
+        self.assertGreaterEqual(56_291_389_440 + unused, required)
+        self.assertGreaterEqual(56_291_389_440 + unused + ios_only - required, 19 * 10**9)
+        for value in (1, None, "false"):
+            with self.subTest(clones=value), self.assertRaises(ValueError):
+                transport.apple_held_verification_bytes(clones=value)
+        with self.assertRaisesRegex(ValueError, "held"):
+            transport.apple_capture_preflight(root, root, self.PACKAGE, phase="package", environ={})
+
+    def test_every_held_admission_check_reclaims_its_own_exact_budget_first(self):
+        root, environ, order = tempfile.gettempdir(), {"GITHUB_JOB": "sdk-collect-5"}, []
+        with mock.patch.object(transport, "reclaim_hosted_linux_toolchains",
+                               side_effect=lambda path, required, *, stage, environ: order.append(
+                                   ("reclaim", stage, required, environ))), \
+                mock.patch.object(transport, "require_volume_headroom",
+                                  side_effect=lambda path, required, *, stage: order.append(("require", stage, required))), \
+                mock.patch.object(transport, "native_clone_capable", return_value=False):
+            transport.apple_capture_preflight(root, root, self.PACKAGE, phase="package", held=True, environ=environ)
+            transport.apple_extraction_preflight(root, 123, phase="package", environ=environ)
+            transport.apple_held_verification_preflight(root, phase="package", environ=environ)
+        budgets = [("apple-package-held-capture", 2 * self.PACKAGE + transport._HEADROOM_RESERVE),
+                   ("apple-package-held-extraction", 123 + transport._HEADROOM_RESERVE),
+                   ("apple-package-held-verification-byte-copy", 66 * 1024**3)]
+        self.assertEqual([step for stage, required in budgets
+                          for step in (("reclaim", stage, required, environ), ("require", stage, required))], order)
+
+    def test_hosted_reclaim_removes_android_and_dotnet_only_on_ios_collectors(self):
+        hosted = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "Linux", "RUNNER_ENVIRONMENT": "github-hosted"}
+        unused = list(transport._UNUSED_HOSTED_LINUX_TOOLCHAINS)
+        android_dotnet = ["/usr/local/lib/android", "/usr/share/dotnet"]
+        self.assertEqual(android_dotnet, list(transport._IOS_COLLECTOR_TOOLCHAINS))
+        self.assertFalse(set(android_dotnet) & set(unused))
+        cases = [({**hosted, "GITHUB_JOB": job, "SDK_FAMILY": family}, unused + android_dotnet)
+                 for job, family in (("sdk-collect-5", "ios-package"), ("sdk-collect-9", "ios-validation"),
+                                     ("sdk-collect-10", "ios-metadata"))]
+        cases += [({**hosted, "GITHUB_JOB": "sdk-completion"}, unused),
+                  ({**hosted, "GITHUB_JOB": "sdk-completion", "SDK_FAMILY": "ios-package"}, unused),
+                  ({**hosted, "GITHUB_JOB": "sdk-collect-5", "SDK_FAMILY": "ios-validation"}, unused),
+                  ({**hosted, "GITHUB_JOB": "sdk-collect-14", "SDK_FAMILY": "core-metadata"}, unused),
+                  (hosted, unused)]
+        for environ, removed in cases:
+            free = [10]
+
+            def run(command, check):
+                self.assertTrue(check)
+                free[0] = 1000
+            with self.subTest(environ=environ), redirect_stderr(io.StringIO()) as err, \
+                    mock.patch.object(transport.shutil, "disk_usage",
+                                      side_effect=lambda path: mock.Mock(free=free[0])), \
+                    mock.patch.object(transport.subprocess, "run", side_effect=run) as remove:
+                self.assertEqual(1000, transport.reclaim_hosted_linux_toolchains("/", 100, stage="s",
+                                                                                 environ=environ))
+                self.assertEqual([mock.call(["sudo", "-n", "rm", "-rf", "--", *removed], check=True)],
+                                 remove.call_args_list)
+                report = json.loads(err.getvalue().split("hosted-toolchain-reclaim ", 1)[1])
+                self.assertEqual({"stage": "s", "job": environ.get("GITHUB_JOB"), "beforeFreeBytes": 10,
+                                  "afterFreeBytes": 1000, "requiredFreeBytes": 100, "reclaimed": True,
+                                  "removed": removed}, report)
+        # Enough space, another runner, or no environment: nothing is removed.
+        for environ, free_bytes in ((hosted, 100), ({**hosted, "RUNNER_OS": "macOS"}, 10),
+                                    ({**hosted, "RUNNER_ENVIRONMENT": "self-hosted"}, 10), (None, 10)):
+            with self.subTest(environ=environ), redirect_stderr(io.StringIO()), \
+                    mock.patch.object(transport.shutil, "disk_usage", return_value=mock.Mock(free=free_bytes)), \
+                    mock.patch.object(transport.subprocess, "run") as remove:
+                transport.reclaim_hosted_linux_toolchains("/", 100, stage="s", environ=environ)
+                remove.assert_not_called()
+        for bad in ({"required_bytes": -1, "stage": "s"}, {"required_bytes": 1, "stage": ""}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                transport.reclaim_hosted_linux_toolchains("/", bad["required_bytes"], stage=bad["stage"],
+                                                          environ=hosted)
+
     def test_clone_probe_reports_unsupported_hosts(self):
         with mock.patch.object(restore, "_native_clone_operation", return_value=None):
             self.assertFalse(transport.native_clone_capable(tempfile.gettempdir()))

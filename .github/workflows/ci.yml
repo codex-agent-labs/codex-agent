@@ -73,7 +73,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-1
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-1 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-1-retry
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -95,11 +109,11 @@ jobs:
           cache-read-only: "true"
       - if: inputs.diagnosticFixture != 'csharp-package-determinism'
         name: Resolve declared plugin inputs before offline fixture checks
-        run: ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g --no-configuration-cache --stacktrace
+        run: python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g --no-configuration-cache --stacktrace
       - if: inputs.diagnosticFixture != 'csharp-package-determinism'
         name: Capture nested offline fixture failures without product orchestration
         run: >-
-          ./gradlew -p gradle/build-logic test
+          python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew -p gradle/build-logic test
           --tests '*AppleBinaryPackageGraphTest'
           --tests '*AppleCanonicalPackageGraphTest'
           --tests '*ContractIsolationFixtureTest'
@@ -108,8 +122,26 @@ jobs:
           --tests '*JavaScriptSdkValidationArtifactGraphTest'
           -Pkotlin.daemon.jvmargs=-Xmx2g
           --configuration-cache --configuration-cache-problems=fail --no-build-cache --info --stacktrace
-      - name: Preserve original nested exceptions even on failure
+      - id: upload-artifact-1
+        name: Preserve original nested exceptions even on failure
         if: always() && inputs.diagnosticFixture != 'csharp-package-determinism'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-logic-diagnostics-${{ github.sha }}-${{ github.run_attempt }}
+          path: gradle/build-logic/build/test-results/test/*.xml
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: false
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-1-retry
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        name: Preserve original nested exceptions even on failure
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: build-logic-diagnostics-${{ github.sha }}-${{ github.run_attempt }}
@@ -170,7 +202,26 @@ jobs:
           if not report['passed']:
               raise SystemExit(1)
           PYCODE
-      - if: always() && inputs.diagnosticFixture == 'csharp-package-determinism'
+      - id: upload-artifact-2
+        if: always() && inputs.diagnosticFixture == 'csharp-package-determinism'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: csharp-package-determinism-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/csharp-package-determinism/result.json
+            ${{ runner.temp }}/csharp-package-determinism/fixture.log
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: false
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-2 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-2-retry
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: csharp-package-determinism-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -190,7 +241,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-2
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-2 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-2-retry
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Ordinary-mode gate suite

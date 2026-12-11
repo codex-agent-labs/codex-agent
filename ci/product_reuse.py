@@ -25,7 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from threading import Lock
+from threading import Lock, Timer
 from typing import Any, Mapping
 import urllib.error
 import urllib.parse
@@ -48,6 +48,260 @@ _RATE_LIMIT_MARGIN = 5  # Seconds past the advertised reset before the first re-
 _RATE_LIMIT_JITTER = (0, 20)  # Spread concurrent jobs that share one installation bucket.
 _RATE_LIMIT_STALE_BACKOFF = (15, 30)  # Reset not yet advanced: back off and re-read it.
 _RATE_LIMIT_WAITS = 3  # Primary-quota waits allowed per call.
+# GitHub secondary (concurrency/abuse) limits carry no exhausted quota headers.
+# Honour retry-after when given, otherwise back off exponentially from one minute.
+_SECONDARY_RATE_LIMIT_WAITS = 3
+_SECONDARY_RATE_LIMIT_BASE = 60
+_SECONDARY_RATE_LIMIT_MAX_RETRY_AFTER = 300
+_SECONDARY_RATE_LIMIT_JITTER = (0, 15)
+# S50: GitHub serves artifact and reference-archive bytes from signed redirects to these hosts,
+# which also answer 429. Only a bare 429 from them backs off; 403s and other hosts never do.
+_GITHUB_TRANSPORT_HOST_SUFFIXES = ('.blob.core.windows.net', '.actions.githubusercontent.com')
+
+
+# A Runtime phase Gradle run never takes this long when healthy; a stalled build fails here with its
+# log tail instead of silently holding the job until GitHub's 6-hour limit. The slowest healthy phase is
+# node-js/binary, whose production Kotlin/JS link (DCE) alone takes most of its 48-68 min (97ba3798,
+# bcce257a); 45 min stopped it three times (S39-S41), so the bound keeps ~1.75x headroom over that.
+_RUNTIME_PHASE_TIMEOUT_SECONDS = 120 * 60
+_SLOWEST_HEALTHY_RUNTIME_PHASE_SECONDS = 68 * 60
+_RUNTIME_PHASE_LOG_TAIL_LINES = 200
+# A stall prints nothing to gradle.log, so thread dumps of the live Gradle JVMs are taken this long
+# before the bound stops the build; they name the blocked task where the log cannot.
+_RUNTIME_PHASE_THREAD_DUMP_LEAD_SECONDS = 5 * 60
+_RUNTIME_PHASE_THREAD_DUMP_LINES = 1500
+_THREAD_DUMP_JVM_MARKERS = ("org.gradle", "kotlin.daemon")
+
+
+def _run_bounded_gradle(command, *, cwd, env, log, timeout=None, dump_directory=None, dump_after=None):
+    """Run one Runtime phase Gradle command, stopping it after the phase bound.
+
+    subprocess.run stops the Gradle client on timeout; the failing job's runner
+    then reaps the single-use daemon. The bound exists to turn a silent stall
+    into a named failure with the log tail, not to recover the run. With a
+    dump_directory, thread dumps of the live Gradle JVMs are taken dump_after
+    seconds in (default: the lead before the bound), while the stall is live.
+    """
+    timeout = _RUNTIME_PHASE_TIMEOUT_SECONDS if timeout is None else timeout
+    timer = None
+    if dump_directory is not None:
+        delay = max(timeout - _RUNTIME_PHASE_THREAD_DUMP_LEAD_SECONDS, 0) if dump_after is None else dump_after
+        timer = Timer(delay, _dump_gradle_threads, args=(Path(dump_directory),))
+        timer.daemon = True
+        timer.start()
+    try:
+        completed = subprocess.run(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                   check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if timer is not None:
+            timer.join(120)
+        return -9, True
+    finally:
+        if timer is not None:
+            timer.cancel()
+    return completed.returncode, False
+
+
+# Only a resolution failure before any product task ran is retried: configuration time, or while
+# only the included build-logic build was compiling (S82: a runner lost DNS while :build-logic
+# resolved its Kotlin compiler plugins). Nothing product-bearing has run, so a repeat changes no
+# product output and every verification still applies.
+# The plugin portal refuses a cold-cache kotlin-dsl fetch for minutes at a time (six campaigns in 9.5;
+# S42: three attempts within two minutes all refused), so retries back off for minutes, not seconds.
+_RUNTIME_PHASE_RESOLUTION_DELAYS_SECONDS = (60, 180, 360)
+_RUNTIME_PHASE_RESOLUTION_ATTEMPTS = len(_RUNTIME_PHASE_RESOLUTION_DELAYS_SECONDS) + 1
+_TRANSIENT_RESOLUTION_MARKERS = (
+    "could not resolve plugin artifact", "Could not resolve all files for configuration",
+    "Could not resolve all dependencies for configuration", "Could not GET ", "Could not HEAD ",
+    "Read timed out", "Connection reset", "Connect timed out",
+    # Lost name resolution; the same wordings as gradle_retry.NAME_RESOLUTION_FAILURES (parity-tested).
+    "UnknownHostException", "nodename nor servname provided", "Temporary failure in name resolution",
+    "Name or service not known", "No such host is known",
+)
+_GRADLE_TASK_LINE = re.compile(r"(?m)^> Task (:\S+)")
+_BUILD_LOGIC_TASK_PREFIX = ":build-logic:"
+
+
+def _transient_resolution_failure(log_path, offset):
+    """True when the Gradle attempt logged from offset failed resolving a dependency before any product task ran."""
+    try:
+        with open(log_path, "rb") as handle:
+            handle.seek(offset)
+            text = handle.read(4 * 1024 * 1024).decode("utf-8", "replace")
+    except OSError:
+        return False
+    if "FAILURE: Build failed" not in text:
+        return False
+    if any(not task.startswith(_BUILD_LOGIC_TASK_PREFIX) for task in _GRADLE_TASK_LINE.findall(text)):
+        return False
+    # Tests are evidence, never a fetch, even inside build-logic.
+    if "There were failing tests" in text or re.search(r"\d+ tests? completed", text):
+        return False
+    # A verification refusal is deterministic evidence, never a transient fetch.
+    if "Dependency verification failed" in text or "verification-metadata" in text:
+        return False
+    return any(marker in text for marker in _TRANSIENT_RESOLUTION_MARKERS)
+
+
+_PLUGIN_ARTIFACT = re.compile(r"could not resolve plugin artifact '([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+):([A-Za-z0-9_.+-]+)'")
+_FAILED_FETCH = re.compile(r"Could not (?:GET|HEAD) '(https://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+)'")
+_PLUGIN_REPOSITORIES = ("https://repo.maven.apache.org/maven2/", "https://plugins.gradle.org/m2/")
+_RESOLUTION_PROBE_LIMIT = 4
+
+
+def _resolution_probe_urls(text):
+    """The repository URLs a failed resolution asked for. Gradle's "plugin was not found" names the
+    marker but hides the HTTP answer, so the marker POM is probed in every plugin repository."""
+    urls = []
+    for group, name, version in _PLUGIN_ARTIFACT.findall(text):
+        path = f"{group.replace('.', '/')}/{name}/{version}/{name}-{version}.pom"
+        urls.extend(base + path for base in _PLUGIN_REPOSITORIES)
+    urls.extend(_FAILED_FETCH.findall(text))
+    return list(dict.fromkeys(urls))[:_RESOLUTION_PROBE_LIMIT]
+
+
+# Maven Central throttles single hosted runners for many minutes (S45: HTTP 429 to the jvm worker for
+# 11 min while the plugin portal answered 200), and Gradle stops at that refusal instead of trying the
+# next repository. Once the probe sees Maven Central refuse, the remaining attempts of a strictly verified
+# fetch read Google's public mirror of Maven Central instead. Strict dependency verification still checks
+# every artifact and metadata file against the reviewed sha256 pins, so the mirror changes where bytes
+# come from, never which bytes are accepted. A healthy run never uses it.
+_MAVEN_CENTRAL = "https://repo.maven.apache.org/maven2/"
+_MAVEN_CENTRAL_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
+_MAVEN_CENTRAL_REFUSALS = frozenset({429, 500, 502, 503, 504})
+_MAVEN_CENTRAL_MIRROR_INIT = f"""// Written by ci/product_reuse.py only after Maven Central refused this runner.
+// --dependency-verification=strict still pins every artifact and metadata file by sha256.
+def central = '{_MAVEN_CENTRAL.rstrip("/")}'
+def mirror = new URI('{_MAVEN_CENTRAL_MIRROR}')
+def redirect = {{ handler ->
+    handler.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach {{ repository ->
+        if (repository.url.toString().replaceAll('/+$', '') == central) {{
+            repository.url = mirror
+        }}
+    }}
+}}
+beforeSettings {{ settings ->
+    redirect(settings.buildscript.repositories)
+    redirect(settings.pluginManagement.repositories)
+    redirect(settings.dependencyResolutionManagement.repositories)
+}}
+allprojects {{ project ->
+    redirect(project.buildscript.repositories)
+    redirect(project.repositories)
+}}
+"""
+
+
+def _with_maven_central_mirror(command, directory):
+    """The same strictly verified Gradle command, reading Maven Central through its mirror."""
+    if "--dependency-verification=strict" not in command:
+        raise ValueError("Only a strictly verified dependency fetch may read the Maven Central mirror")
+    script = Path(directory) / "maven-central-mirror.init.gradle"
+    with script.open("x", encoding="utf-8") as handle:
+        handle.write(_MAVEN_CENTRAL_MIRROR_INIT)
+    return [command[0], "-I", str(script), *command[1:]]
+
+
+def _probe_resolution_failure(log_path, offset, *, opener=None):
+    """Print what this runner gets from the repositories a failed resolution asked for.
+
+    Returns True when Maven Central itself refused (429 or 5xx). Diagnostic otherwise: every
+    failure is reported and swallowed, and each line starts with "runtime-phase:" so none can
+    start a workflow command.
+    """
+    import urllib.request
+    central_refused = False
+    try:
+        with open(log_path, "rb") as handle:
+            handle.seek(offset)
+            text = handle.read(4 * 1024 * 1024).decode("utf-8", "replace")
+        opener = opener or urllib.request.build_opener()
+        for url in _resolution_probe_urls(text):
+            request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "codex-agent-ci-probe"})
+            try:
+                with opener.open(request, timeout=20) as response:
+                    outcome = f"{response.status} via {urllib.parse.urlsplit(response.geturl()).netloc}"
+            except urllib.error.HTTPError as error:
+                retry = error.headers.get("Retry-After") if error.headers else None
+                error.close()
+                outcome = f"HTTP {error.code}" + (f" Retry-After={retry[:40]!r}" if retry else "")
+                central_refused |= url.startswith(_MAVEN_CENTRAL) and error.code in _MAVEN_CENTRAL_REFUSALS
+            except Exception as error:  # noqa: BLE001 - diagnostic only
+                outcome = f"{type(error).__name__}: {str(error)[:160]!r}"
+            print(f"runtime-phase: probe {url} -> {outcome}", file=sys.stderr, flush=True)
+    except Exception as error:  # noqa: BLE001 - diagnostic only
+        print(f"runtime-phase: resolution probe failed: {type(error).__name__}", file=sys.stderr, flush=True)
+    return central_refused
+
+
+def _jcmd():
+    java_home = os.environ.get("JAVA_HOME")
+    candidate = Path(java_home) / "bin" / ("jcmd.exe" if os.name == "nt" else "jcmd") if java_home else None
+    return str(candidate) if candidate is not None and candidate.is_file() else shutil.which("jcmd")
+
+
+def _dump_gradle_threads(directory, *, lines=_RUNTIME_PHASE_THREAD_DUMP_LINES):
+    """Write thread dumps of this user's Gradle/Kotlin JVMs and print a bounded excerpt.
+
+    Diagnostic only: every failure here is reported and swallowed, so it can never
+    change the phase outcome. Lines are indented so none can start a workflow command.
+    """
+    try:
+        jcmd = _jcmd()
+        if jcmd is None:
+            print("runtime-phase: thread dump skipped: jcmd not found", file=sys.stderr, flush=True)
+            return
+        listing = subprocess.run([jcmd, "-l"], capture_output=True, text=True, timeout=60, check=False).stdout
+        targets = []
+        for row in listing.splitlines():
+            pid, _, name = row.strip().partition(" ")
+            if pid.isdigit() and int(pid) != os.getpid() and any(m in name for m in _THREAD_DUMP_JVM_MARKERS):
+                targets.append((pid, name.split(" ")[0]))
+        directory.mkdir(parents=True, exist_ok=True)
+        budget = lines
+        print(f"runtime-phase: thread dumps of {len(targets)} Gradle JVM(s), written under {directory}:",
+              file=sys.stderr)
+        for pid, name in targets:
+            dump = subprocess.run([jcmd, pid, "Thread.print", "-l"], capture_output=True, text=True,
+                                  timeout=60, check=False).stdout
+            (directory / f"thread-dump-{pid}.txt").write_text(dump, encoding="utf-8")
+            print(f"  | === pid {pid} {name}", file=sys.stderr)
+            # Idle pool threads say nothing about a stall: keep only blocks that run build code.
+            blocks = dump.split("\n\n")
+            # Worker threads first: they hold the running task, and the excerpt is bounded.
+            blocks.sort(key=lambda block: not ("Execution worker" in block or "Daemon worker" in block))
+            for block in blocks:
+                if budget <= 0:
+                    break
+                if not any(marker in block for marker in ("org.gradle", "codexagent", "kotlin")):
+                    continue
+                if "TIMED_WAITING (parking)" in block and "Execution worker" not in block and "Daemon worker" not in block:
+                    continue
+                for text in block.splitlines()[:60]:
+                    if budget <= 0:
+                        break
+                    print(f"  | {text}", file=sys.stderr)
+                    budget -= 1
+                print("  |", file=sys.stderr)
+        sys.stderr.flush()
+    except Exception as error:  # noqa: BLE001 - diagnostics must never fail the phase
+        print(f"runtime-phase: thread dump failed: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+
+
+def _print_gradle_log_tail(log_path, *, lines=_RUNTIME_PHASE_LOG_TAIL_LINES):
+    """Copy the end of a private Gradle log into the job log, never as workflow commands."""
+    try:
+        with open(log_path, "rb") as handle:
+            tail = deque(handle, maxlen=lines)
+    except OSError as error:
+        print(f"runtime-phase: gradle.log unavailable: {error}", file=sys.stderr, flush=True)
+        return
+    print(f"runtime-phase: last {len(tail)} lines of {log_path}:", file=sys.stderr)
+    for raw in tail:
+        text = raw.decode("utf-8", "replace").rstrip("\r\n")
+        # A leading "::" would be parsed as a workflow command; indent every line.
+        print(f"  | {text}", file=sys.stderr)
+    sys.stderr.flush()
 
 
 def _uniform(low, high):
@@ -87,6 +341,34 @@ def _primary_rate_limit_window(error, *, previous_reset=None):
     return reset, max(0, delay)
 
 
+def _secondary_rate_limit_delay(error, waits):
+    """Seconds to wait for a GitHub API secondary rate limit, else None.
+
+    A secondary limit is a 429, or a 403 carrying retry-after, from api.github.com
+    without an exhausted primary quota (that case is _primary_rate_limit_window's).
+    Other 403s (permission, scope) never qualify.
+    """
+    if not isinstance(error, urllib.error.HTTPError) or error.code not in {403, 429}:
+        return None
+    origin = urllib.parse.urlsplit(error.geturl())
+    if origin.scheme != 'https' or origin.username or origin.password or origin.port is not None:
+        return None
+    if origin.netloc != 'api.github.com':
+        host = origin.hostname or ''
+        if error.code != 429 or not host.endswith(_GITHUB_TRANSPORT_HOST_SUFFIXES):
+            return None
+    retry_after = error.headers.get('retry-after') if error.headers else None
+    if retry_after is not None:
+        if not isinstance(retry_after, str) or re.fullmatch(r'[0-9]{1,4}', retry_after) is None:
+            return None
+        if int(retry_after) > _SECONDARY_RATE_LIMIT_MAX_RETRY_AFTER:
+            return None
+        return int(retry_after) + _uniform(*_SECONDARY_RATE_LIMIT_JITTER)
+    if error.code != 429:
+        return None
+    return _SECONDARY_RATE_LIMIT_BASE * 2 ** waits + _uniform(*_SECONDARY_RATE_LIMIT_JITTER)
+
+
 def _primary_rate_limit_delay(error):
     """Only a GitHub API exhaustion response authorizes waiting for its reset.
 
@@ -108,6 +390,7 @@ def _retry_github_get(operation, *, retry_delays=(1, 2, 4)):
     def retry(*args, **kwargs):
         transient_retries = 0
         rate_limit_waits = 0
+        secondary_waits = 0
         last_reset = None
         while True:
             try:
@@ -119,9 +402,21 @@ def _retry_github_get(operation, *, retry_delays=(1, 2, 4)):
                     or isinstance(error, urllib.error.HTTPError) and error.code in {500, 502, 503, 504}
                     or isinstance(error, urllib.error.URLError)
                     and isinstance(error.reason, (socket.gaierror, TimeoutError, ConnectionError)))
-                if window is None and (not transient or transient_retries == len(retry_delays)):
+                secondary = (None if window is not None or secondary_waits >= _SECONDARY_RATE_LIMIT_WAITS
+                             else _secondary_rate_limit_delay(error, secondary_waits))
+                if (window is None and secondary is None
+                        and (not transient or transient_retries == len(retry_delays))):
                     raise
-                if window is not None:
+                if secondary is not None:
+                    report_api_error(error)
+                    secondary_waits += 1
+                    delay = secondary
+                    count('secondaryRateLimitRetries')
+                    count('secondaryRateLimitWaitSeconds', delay)
+                    print(f'github-api-rate-limit: waiting {delay:.3f}s for a secondary rate limit'
+                          f' (wait {secondary_waits}/{_SECONDARY_RATE_LIMIT_WAITS})',
+                          file=sys.stderr, flush=True)
+                elif window is not None:
                     reset, wait = window
                     report_api_error(error)
                     rate_limit_waits += 1
@@ -149,6 +444,17 @@ def _retry_github_get(operation, *, retry_delays=(1, 2, 4)):
 api_json = _retry_github_get(api_json, retry_delays=(1, 2, 4, 8, 16, 30, 30))
 paginated_items = partial(paginated_items, request_json=api_json)
 download_artifact = _retry_github_get(download_artifact)
+
+
+def _api_json_array(url, token):
+    """One same-origin GitHub API array (``api_json`` admits only objects), retried like it."""
+    import json
+    from reuse import api_request
+    from runtime_reference_transport import token_for
+    return json.loads(api_request(url, token_for(url, token)))
+
+
+_api_json_array = _retry_github_get(_api_json_array, retry_delays=(1, 2, 4, 8, 16, 30, 30))
 download_artifact_to_file = _retry_github_get(download_artifact_to_file)
 from products.aggregate import RUNTIME_EVIDENCE_TARGETS, RUNTIME_TARGETS, validate_product_index
 from products.contract_attestation import (
@@ -461,10 +767,7 @@ def _association_fetch(api, repository, token):
     def fetch(path):
         url = f"{api}/repos/{repository}/{path}"
         if path.startswith("commits/") and path.endswith("/pulls"):
-            import json
-            from reuse import api_request
-            from runtime_reference_transport import token_for
-            return json.loads(api_request(url, token_for(url, token)))
+            return _api_json_array(url, token)
         return api_json(url, token)
     return fetch
 
@@ -6469,7 +6772,10 @@ def _provision_runtime_native_toolchain(root, revision, component, destination, 
 
 
 def _allow_locked_runtime_node_fetch(instance, environment):
-    if (instance.component in {"node-js", "node-wasm"} and instance.phase == "binary" and
+    # Binary phases install the project locks; node-wasm validation also installs the wasmJsNodeTest
+    # tooling lock (runtime/gradle/kotlin-js-store/wasm-tooling). Every entry is sha512-pinned.
+    node_fetch_phases = {"node-js": {"binary"}, "node-wasm": {"binary", "validation"}}
+    if (instance.phase in node_fetch_phases.get(instance.component, ()) and
             environment.get("CODEX_AGENT_VERIFIED_DEPENDENCY_FETCH") == "true"):
         environment["npm_config_offline"] = "false"
         environment["npm_config_registry"] = "https://registry.npmjs.org/"
@@ -6729,6 +7035,7 @@ def execute_runtime_phase(
                 root, state.producer["commit"], environment, runtime_package_tooling))
         started = time.monotonic_ns()
         log_path = destination / ("package.log" if instance.phase == "package" else "gradle.log")
+        timed_out = False
         with log_path.open("xb") as log:
             if instance.phase == "package":
                 if native_package:
@@ -6742,15 +7049,38 @@ def execute_runtime_phase(
                 command, return_code = execution["command"], execution["returnCode"]
             else:
                 command = _runtime_worker_command(wrapper, properties, environment, init_script=init_script)
-                completed = subprocess.run(command, cwd=root, env=environment, stdout=log,
-                                           stderr=subprocess.STDOUT, check=False)
-                return_code = completed.returncode
+                for attempt in range(1, _RUNTIME_PHASE_RESOLUTION_ATTEMPTS + 1):
+                    attempt_start = log.tell()
+                    return_code, timed_out = _run_bounded_gradle(command, cwd=root, env=environment, log=log,
+                                                                     dump_directory=log_path.parent / "thread-dumps")
+                    if return_code == 0 or timed_out or not _transient_resolution_failure(log_path, attempt_start):
+                        break
+                    central_refused = _probe_resolution_failure(log_path, attempt_start)
+                    if attempt == _RUNTIME_PHASE_RESOLUTION_ATTEMPTS:
+                        break
+                    if (central_refused and "--dependency-verification=strict" in command
+                            and not any(part.endswith("maven-central-mirror.init.gradle") for part in command)):
+                        command = _with_maven_central_mirror(command, package_scope.enter_context(
+                            tempfile.TemporaryDirectory(prefix="codex-maven-central-mirror-")))
+                        print(f"runtime-phase: Maven Central refused this runner; the remaining attempts read"
+                              f" {_MAVEN_CENTRAL_MIRROR} under strict dependency verification",
+                              file=sys.stderr, flush=True)
+                    delay = _RUNTIME_PHASE_RESOLUTION_DELAYS_SECONDS[attempt - 1]
+                    print(f"runtime-phase: Gradle could not resolve a build dependency before any task ran"
+                          f" (attempt {attempt}); retrying in {delay}s", file=sys.stderr, flush=True)
+                    log.write(f"\n--- runtime-phase: resolution retry {attempt + 1} ---\n".encode())
+                    log.flush()
+                    time.sleep(delay)
         write_canonical_json(destination / "execution.json", {
             "schemaVersion": 1, "producer": state.producer, "buildKey": ready["buildKey"],
             "command": command, "host": host, "observations": observation,
             "returnCode": return_code, "elapsedNs": time.monotonic_ns() - started,
         })
         if return_code != 0:
+            _print_gradle_log_tail(log_path)
+            if timed_out:
+                raise ValueError(f"Runtime phase Gradle run exceeded {_RUNTIME_PHASE_TIMEOUT_SECONDS // 60} min"
+                                 f" and was stopped; see the thread dumps and log tail above and {log_path}")
             raise ValueError(f"Runtime phase failed with exit code {return_code}; see {log_path}")
         _runtime_worker_checkout(root, state.producer)
         if (destination / "python-bytecode").exists() or (destination / "python-bytecode").is_symlink():
@@ -9985,13 +10315,23 @@ class _StreamedZipMembers:
             raise ValueError("Original upload ZIP stream ended before every member")
 
 
+def _mark_sparse(path):
+    """NTFS files are not sparse unless flagged: writing a late span would allocate every earlier
+    byte (a 16.5 GB projection on a 28 GB Windows runner, S71). POSIX filesystems need no flag."""
+    if os.name == "nt":
+        subprocess.run(["fsutil", "sparse", "setflag", str(path)], check=True,
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+
+
 def _stream_upload_projection(artifact, *, token, etag, download_url, members, spans, sparse, max_bytes):
     """Hash the whole official body once; keep only selected byte spans on disk."""
     from runtime_reference_archive import _Archive, _DOWNLOAD_BLOCK_BYTES
     import hashlib
     size = artifact["size_in_bytes"]
     bound = max(16 * 1024**3, max_bytes)
-    with sparse.open("xb") as output:
+    sparse.open("xb").close()
+    _mark_sparse(sparse)
+    with sparse.open("r+b") as output:
         output.truncate(size)
         digest = hashlib.sha256()
 
@@ -10040,7 +10380,7 @@ def _stream_upload_projection(artifact, *, token, etag, download_url, members, s
 
 @measured
 def _project_sdk_ios_package_upload(artifact, token, original, scratch, environment, limits):
-    """Plan-time compact P: full outer SHA and member CRCs, but only shard/ bytes on disk.
+    """Compact binary or package capture: full outer SHA and member CRCs, but only shard/ bytes on disk.
 
     The whole 20 GB upload is streamed through SHA-256 and per-member CRC/size
     checks without being stored. Consumers still authenticate the complete
@@ -10129,7 +10469,7 @@ def captured_sdk_ios_package_for_admission(plan_path, destination, *, package_re
     authenticated bytes survive until context exit. No persisted verdict is issued.
     """
     with _captured_sdk_ios_upload(plan_path, destination, phase="package",
-            receipt_path=package_receipt_path, **arguments) as (prepared, _, expected):
+            receipt_path=package_receipt_path, held=True, **arguments) as (prepared, _, expected):
         archive = prepared / "transport.zip"
         with verification_session() as session:
             cached = session.get("iosPackageUploads", {})
@@ -10139,6 +10479,12 @@ def captured_sdk_ios_package_for_admission(plan_path, destination, *, package_re
                     del cached[provenance]
         archive.unlink()
         expected = [row for row in expected if row["relativePath"] != "transport.zip"]
+        environment = os.environ if arguments.get("environ") is None else arguments["environ"]
+        if environment.get("GITHUB_ACTIONS") == "true":
+            # S89: capture and extraction fit a 56.3 GB Linux collector; the verification after them did
+            # not. Measured now, with only the extraction left on disk, before any of that work starts.
+            from runtime_reference_transport import apple_held_verification_preflight
+            apple_held_verification_preflight(prepared.parent, phase="package", environ=environment)
         try:
             yield prepared
         finally:
@@ -10146,11 +10492,16 @@ def captured_sdk_ios_package_for_admission(plan_path, destination, *, package_re
                 raise ValueError("Original Apple admission capture changed during use")
 
 
+def _windows_runner():
+    from products.inventory import _is_windows
+    return _is_windows()
+
+
 @contextmanager
 def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
         artifact_id, artifact_sha256, trusted_workflow_sha, repository_root, environ, token,
         elected_target=None, elected_build_key=None, compact_recovery=False, qualify_original=False,
-        expected_plan_revision=None, transport_archive=None):
+        expected_plan_revision=None, transport_archive=None, held=False):
     from products.sdk_package import _require_capability_output_separate
     from products.signing_isolation import require_no_signing_secret
     bootstrap = receipt_path is None
@@ -10161,6 +10512,8 @@ def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
         raise ValueError("Compact Apple capture requires an exact original binary or package receipt")
     if type(qualify_original) is not bool or qualify_original and (not compact_recovery or phase != "binary"):
         raise ValueError("SDK qualification requires full cold authentication of an original binary")
+    if type(held) is not bool or held and (phase != "package" or compact_recovery or transport_archive is not None):
+        raise ValueError("Held Apple capture requires a full, unpublished original package capture")
     environment = os.environ if environ is None else environ
     if bootstrap:
         require_no_signing_secret(environment)
@@ -10273,8 +10626,11 @@ def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
                 raise ValueError("SDK original qualification has an unsupported projection")
             for row in retained:
                 _copy_exact(source / row["relativePath"], original / row["relativePath"], row)
-        elif phase == "package" and compact_recovery and transport_archive is None:
-            # Plan/product-resume need only the shard: never store the whole upload there.
+        elif (compact_recovery and not qualify_original and transport_archive is None
+                and (phase == "package" or _windows_runner())):
+            # Plan/product-resume need only the shard: never store the whole upload there. S71: a
+            # stored 16.5 GB binary upload plus its full verification snapshot exhausted 28-31 GB
+            # Windows runners. The streamed projection still hashes the full upload and every CRC.
             streamed_projection = True
             retained = _project_sdk_ios_package_upload(artifact, token, original, prepared.parent,
                 environment, _ios_upload_zip_limits(phase))
@@ -10286,7 +10642,8 @@ def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
                     from runtime_reference_transport import apple_capture_preflight
                     apple_capture_preflight(prepared.parent,
                         destination.parent if destination.parent.is_dir() else prepared.parent,
-                        artifact["size_in_bytes"], phase=phase)
+                        artifact["size_in_bytes"], phase=phase, compact=compact_recovery,
+                        **({"held": True, "environ": environment} if held else {}))
                 _reuse_contract_ci_upload(artifact, producer, observed[0]["run"], token,
                     destination=archive, limit=_ios_upload_zip_limits(phase)["max_archive_bytes"], artifact_sha256=artifact_sha256,
                     size=artifact["size_in_bytes"])
@@ -10303,8 +10660,21 @@ def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
             retained = ([row for row in zipped if row["relativePath"].startswith("shard/")]
                         if compact_recovery else zipped)
             if compact_recovery:
+                if environment.get("GITHUB_ACTIONS") == "true":
+                    # The archive is already on disk: budget only the exact
+                    # authenticated projection (+ its publication copy).
+                    from runtime_reference_transport import apple_capture_preflight
+                    apple_capture_preflight(prepared.parent,
+                        destination.parent if destination.parent.is_dir() else prepared.parent,
+                        sum(row["bytes"] for row in retained), phase=f"{phase}-projection")
                 _extract_runtime_original_projection(archive, retained, original)
             else:
+                if held and environment.get("GITHUB_ACTIONS") == "true":
+                    # The verification snapshot is gone and nothing is published:
+                    # budget only the exact authenticated extraction beside the archive.
+                    from runtime_reference_transport import apple_extraction_preflight
+                    apple_extraction_preflight(prepared.parent, sum(row["bytes"] for row in zipped), phase=phase,
+                                               environ=environment)
                 safe_extract(archive, original)
         verified = verify_phase_shard(original / "shard", instance)
         if bootstrap:
@@ -11452,6 +11822,8 @@ def discover(
     def native_completion():
         from reuse_qualification import CompletedFrozenReuse
         cap = completed_frozen_future.result()
+        if cap is None:
+            return None  # Not applicable to the current inputs; reported by completed_frozen_options.
         if type(cap) is not CompletedFrozenReuse:
             raise ValueError("Deferred native discovery requires concrete native completion")
         return cap
@@ -12107,8 +12479,17 @@ def main(argv: list[str] | None = None) -> int:
                         "artifactSha256": getattr(arguments, f"{name}_control_sha256")}
                         for name in ("state", "release")}} if all(value is not None for value in controls) else {}))
             elif arguments.command == "prepare-contract-resume-controls":
-                prepare_contract_resume_controls(arguments.plan, arguments.discovery_root, arguments.state_root,
-                    arguments.destination, **semantic)
+                if "completed_frozen" in semantic:
+                    prepare_contract_resume_controls(arguments.plan, arguments.discovery_root, arguments.state_root,
+                        arguments.destination, **semantic)
+                elif not arguments.completed_frozen_policy:
+                    raise ValueError("Contract resume controls require the completed-reuse policy")
+                else:
+                    # completed_frozen_options declined the approved reuse because the current inputs changed
+                    # (it already warned). The Contract was built in this run, so there is nothing to resume and
+                    # no controls are published; consumers then authenticate the fresh state without them.
+                    print("::notice::[route:completed-reuse:inputs-changed] Contract resume controls not prepared",
+                          file=sys.stderr, flush=True)
             elif arguments.command == "prepare-contract-release-controls":
                 prepare_contract_release_controls(arguments.handoff_root, arguments.destination)
             elif arguments.command == "resume-products":
@@ -12179,6 +12560,9 @@ def main(argv: list[str] | None = None) -> int:
                     with_receipt=arguments.with_receipt,
                 )
     except (OSError, ValueError) as error:
+        if isinstance(error, urllib.error.HTTPError):
+            # S50: name the refusing host (never the signed path or query) so a refusal is attributable.
+            parser().error(f"{error} from {urllib.parse.urlsplit(error.geturl() or '').hostname or 'unknown host'}")
         parser().error(str(error))
     return 0
 

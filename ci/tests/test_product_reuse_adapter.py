@@ -139,7 +139,7 @@ class ContractProducerRunTest(unittest.TestCase):
                 listing.assert_called_once_with(url + "/jobs", "jobs", "not-a-real-token")
         self.assertEqual(before, (self.producers, self.run, self.jobs))
         source = (CI_ROOT.parent / ".github/workflows/product-validation.yml").read_text()
-        self.assertIn("  product:\n    name: product-${{ matrix.lane }}\n", source)
+        self.assertNotIn("  product:\n    name: product-${{ matrix.lane }}\n", source)  # 9.5.1 retired
         contract = (CI_ROOT.parent / ".github/workflows/contract-validation.yml").read_text()
         self.assertIn("  contract-continuation:\n    name: contract-continuation\n", contract)
 

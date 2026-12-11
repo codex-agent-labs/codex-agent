@@ -15,6 +15,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.COpaquePointerVar
@@ -520,7 +522,7 @@ class CodexAgentCLifecycleTest {
 
             val prompt = alloc<codex_agent_string_view>().also { writeUtf8(it, "cancel me") }
             val sendSlot = alloc<COpaquePointerVar>().also { it.value = null }
-            val observer = OperationObserver(sendSlot.ptr)
+            val observer = OperationObserver(sendSlot.ptr, holdCallback = true)
             assertEquals(
                 CODEX_AGENT_STATUS_OK,
                 codexAgentConversationSend(
@@ -534,10 +536,14 @@ class CodexAgentCLifecycleTest {
             )
             withTimeout(TIMEOUT_MILLIS) { fixture.turnStartObserved.await() }
             assertEquals(CODEX_AGENT_STATUS_OK, codexAgentOperationCancel(context, sendSlot.value))
-            assertEquals(CODEX_AGENT_STATUS_BUSY, codexAgentOperationDestroy(context, sendSlot.ptr))
-            assertNotNull(sendSlot.value)
-
-            receiveOperation(observer, context, sendSlot.value)
+            try {
+                // The callback cannot finish while held, so the operation is not quiescent.
+                assertEquals(CODEX_AGENT_STATUS_BUSY, codexAgentOperationDestroy(context, sendSlot.ptr))
+                assertNotNull(sendSlot.value)
+                receiveOperation(observer, context, sendSlot.value)
+            } finally {
+                observer.releaseCallback()
+            }
             assertEquals(CODEX_AGENT_STATUS_CANCELLED, awaitOperationResult(context, sendSlot.value))
             destroyOperation(context, sendSlot.ptr)
             assertNull(sendSlot.value)
@@ -981,11 +987,21 @@ private class OperationObserver(
     val throwOnFirst: Boolean = false,
     val conflictingConversations: COpaquePointer? = null,
     val conflictingOperationOutput: CPointer<COpaquePointerVar>? = null,
+    holdCallback: Boolean = false,
 ) {
     val events = Channel<OperationEvent>(Channel.UNLIMITED)
     val callbacks = AtomicInt(0)
+
+    /**
+     * While held, the callback publishes its event and then stays inside the callback, so the
+     * operation cannot quiesce: destroy must answer BUSY. Without it a fast runner can finish the
+     * cancelled job between cancel and destroy, and OK is then also a contract-valid answer.
+     */
+    val callbackHeld = AtomicInt(if (holdCallback) 1 else 0)
     private val reference = StableRef.create(this)
     val userData: COpaquePointer = reference.asCPointer()
+
+    fun releaseCallback() = callbackHeld.store(0)
 
     fun dispose() = reference.dispose()
 }
@@ -1061,8 +1077,20 @@ private val operationCallback = staticCFunction {
             conflictingOperation = observer.conflictingOperationOutput?.pointed?.value,
         ),
     )
+    holdOperationCallback(observer.callbackHeld)
     if (observer.throwOnFirst && invocation == 1) error("injected operation callback failure")
 }
+
+/** Bounded so a test that fails before releasing never pins a runtime thread for good. */
+internal fun holdOperationCallback(held: AtomicInt) {
+    // Callbacks run on runtime threads, never on the test thread, so spinning cannot deadlock it.
+    val started = TimeSource.Monotonic.markNow()
+    while (held.load() != 0) {
+        if (started.elapsedNow() >= CALLBACK_HOLD_LIMIT) return
+    }
+}
+
+private val CALLBACK_HOLD_LIMIT = 60.seconds
 
 private val stateCallback = staticCFunction {
         context: COpaquePointer?,

@@ -181,6 +181,70 @@ class ReferenceDownloadTest(unittest.TestCase):
                 self.assertEqual([{'status': 403, 'messageKind': 'unclassified',
                     'rateLimit': {name: int(value) for name, value in headers.items()}}], diagnostics)
 
+    def test_secondary_limit_backs_off_on_the_same_range_and_is_bounded(self):
+        # S50: a 429 on an archive range (API or signed transport host) raised at once.
+        from ci.tests.test_runtime_reference_transport import RangeOpener
+        from products.inventory import sha256_bytes
+        import product_reuse
+        raw = b'original bytes'
+        artifact = dict(id=1, size_in_bytes=len(raw), digest=sha256_bytes(raw),
+            archive_download_url='https://api.github.com/repos/codex-agent-labs/codex-agent/actions/artifacts/1/zip')
+        for limited_url, refusals, recovers in (
+                (None, 2, True),
+                ('https://productionresultssa1.blob.core.windows.net/actions-results/x?sig=secret', 1, True),
+                (None, 9, False)):
+            with self.subTest(limited_url=limited_url, refusals=refusals):
+                requests = []
+                opener = RangeOpener({1: raw})
+                def open_range(request, timeout):
+                    requests.append(request)
+                    if len(requests) <= refusals:
+                        raise urllib.error.HTTPError(limited_url or request.full_url, 429, 'limited',
+                                                     {}, io.BytesIO(b'private body secret'))
+                    return opener.open(request, timeout)
+                with mock.patch.object(transport.urllib.request, 'build_opener') as factory, \
+                        mock.patch.object(product_reuse, '_uniform', return_value=0.0), \
+                        mock.patch.object(transport.time, 'sleep') as sleep, \
+                        mock.patch.object(sys, 'stderr', new_callable=io.StringIO) as log:
+                    factory.return_value.open.side_effect = open_range
+                    stream = transport._Archive(artifact, 'secret')
+                    if recovers:
+                        self.assertEqual(raw, stream.read(len(raw)))
+                        self.assertEqual(refusals + 1, len(requests))
+                        self.assertEqual([mock.call(60.0 * 2 ** i) for i in range(refusals)], sleep.call_args_list)
+                    else:
+                        with self.assertRaises(urllib.error.HTTPError) as caught:
+                            stream.read(len(raw))
+                        caught.exception.close()
+                        self.assertEqual(0, stream.tell())
+                        self.assertEqual(product_reuse._SECONDARY_RATE_LIMIT_WAITS + 1, len(requests))
+                        self.assertEqual([mock.call(60.0), mock.call(120.0), mock.call(240.0)],
+                                         sleep.call_args_list)
+                    self.assertTrue(all(r.full_url == requests[0].full_url for r in requests))
+                    self.assertNotIn('secret', log.getvalue())
+                    self.assertNotIn('private body', log.getvalue())
+
+    def test_untrusted_hosts_and_transport_403s_never_get_secondary_waits(self):
+        from ci.tests.test_runtime_reference_transport import RangeOpener
+        from products.inventory import sha256_bytes
+        raw = b'original bytes'
+        artifact = dict(id=1, size_in_bytes=len(raw), digest=sha256_bytes(raw),
+            archive_download_url='https://api.github.com/repos/codex-agent-labs/codex-agent/actions/artifacts/1/zip')
+        for url, status in (('https://example.com/x', 429), ('https://evil.blob.core.windows.net.example.com/x', 429),
+                            ('https://productionresultssa1.blob.core.windows.net/x', 403)):
+            with self.subTest(url=url, status=status):
+                requests = []
+                def open_range(request, timeout):
+                    requests.append(request)
+                    raise urllib.error.HTTPError(url, status, 'limited', {'retry-after': '5'}, io.BytesIO(b''))
+                with mock.patch.object(transport.urllib.request, 'build_opener') as factory, \
+                        mock.patch.object(transport.time, 'sleep') as sleep:
+                    factory.return_value.open.side_effect = open_range
+                    with self.assertRaises(urllib.error.HTTPError) as caught:
+                        transport._Archive(artifact, 'secret').read(len(raw))
+                    caught.exception.close()
+                sleep.assert_not_called()
+
     def test_large_stored_member_uses_two_bounded_ranges_and_keeps_exact_digest(self):
         from ci.tests.test_runtime_reference_transport import RangeOpener
         from products.inventory import sha256_bytes
@@ -353,10 +417,13 @@ class ReferenceDownloadTest(unittest.TestCase):
             stream = transport._Archive(artifact, 'unused-fixture-token')
             with self.assertRaises(urllib.error.HTTPError):
                 stream.read(4)
-            self.assertEqual(3, factory.return_value.open.call_count)
+            # S71: a runner's DNS outage outlasted 1+2 s; the budget matches product_reuse.api_json.
+            delays = transport._RANGE_NETWORK_DELAYS
+            self.assertEqual((1, 2, 4, 8, 16, 30, 30), delays)
+            self.assertEqual(len(delays) + 1, factory.return_value.open.call_count)
             self.assertEqual(0, stream.tell())
-            self.assertEqual([mock.call(1), mock.call(2)], sleep.call_args_list)
-            for content, content_range, attempts in ((b'ab', 'bytes 0-3/4', 3),
+            self.assertEqual([mock.call(delay) for delay in delays], sleep.call_args_list)
+            for content, content_range, attempts in ((b'ab', 'bytes 0-3/4', len(delays) + 1),
                     (b'abcde', 'bytes 0-3/4', 1), (b'abcd', 'bytes 0-2/4', 1)):
                 def response_for_range(*args, **kwargs):
                     response = io.BytesIO(content)

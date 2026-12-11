@@ -11,6 +11,7 @@ import unittest
 from ci.products.inventory import sha256_bytes
 from ci.tests.test_contract_attestation_workflow import workflow_job
 from ci.tests.test_reviewed_workflow_publication import publication
+from ci.tests.upload_retry_shape import collapse
 
 
 WORKFLOW = (Path(__file__).resolve().parents[2] /
@@ -19,7 +20,7 @@ WORKFLOW = (Path(__file__).resolve().parents[2] /
 
 class SdkCatalogCustodyWorkflowTest(unittest.TestCase):
     def test_later_dispatch_is_isolated_from_product_validation_and_merge_gate(self):
-        caller = WORKFLOW.with_name("ci.yml").read_text(encoding="utf-8")
+        caller = collapse(WORKFLOW.with_name("ci.yml").read_text(encoding="utf-8"))
         dispatch = caller.split("  workflow_dispatch:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertIn("default: validation", dispatch)
         self.assertIn("options: [validation, build-logic-diagnostics, sdk-catalog-custody, runtime-toolchain-capture, runtime-phase10-record, contract-phase10-record, sdk-phase10-authority, sdk-phase10-record, sdk-phase10-maven-sidecars, sdk-runtime-library-validation, runtime-library-authorizations]", dispatch)
@@ -59,7 +60,7 @@ class SdkCatalogCustodyWorkflowTest(unittest.TestCase):
         self.assertEqual(WORKFLOW.read_bytes(), closure[WORKFLOW.relative_to(root).as_posix()])
 
     def test_protected_selection_precedes_checkout_and_rejects_substitution(self):
-        workflow = WORKFLOW.read_text(encoding="utf-8")
+        workflow = collapse(WORKFLOW.read_text(encoding="utf-8"))
         step = workflow.split(
             "      - name: Require independently approved catalog and source before checkout\n", 1
         )[1]
@@ -110,7 +111,7 @@ class SdkCatalogCustodyWorkflowTest(unittest.TestCase):
                     output.unlink()
 
     def test_signing_is_scoped_and_no_catalog_is_repacked(self):
-        workflow = WORKFLOW.read_text(encoding="utf-8")
+        workflow = collapse(WORKFLOW.read_text(encoding="utf-8"))
         self.assertIn("  workflow_call:\n", workflow)
         self.assertNotIn("  workflow_dispatch:\n", workflow)
         self.assertIn("    environment: product-attestation\n", workflow)

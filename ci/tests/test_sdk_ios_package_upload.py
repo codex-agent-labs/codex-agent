@@ -273,7 +273,7 @@ class SdkIosPackageUploadTest(unittest.TestCase):
                 self.call()
 
     @contextmanager
-    def held_package(self):
+    def held_package(self, environ=None):
         with patch.object(capture, "_validate_plan", return_value=self.plan), \
                 patch("reuse.api_request", side_effect=self.api), \
                 patch.object(capture, "download_artifact_to_file",
@@ -281,8 +281,66 @@ class SdkIosPackageUploadTest(unittest.TestCase):
                 capture.captured_sdk_ios_package_for_admission(self.plan_path, self.output,
                     package_receipt_path=self.receipt_path, artifact_id=701,
                     artifact_sha256=self.artifact["digest"], trusted_workflow_sha=self.pin,
-                    repository_root=self.root, environ={}, token="synthetic-token") as held:
+                    repository_root=self.root, environ={} if environ is None else environ,
+                    token="synthetic-token") as held:
             yield held
+
+    def test_held_admission_budgets_archive_snapshot_then_exact_extraction(self):
+        if self.phase != "package":
+            self.skipTest("held admission is package-only")
+        import runtime_reference_transport as transport
+        events = []
+
+        def headroom(root, required, *, stage):
+            # Before download nothing is on disk; before extraction only the authenticated archive is;
+            # before verification only the extraction is.
+            capture_root = Path(root) / "capture"
+            events.append((stage, required, (capture_root / "transport.zip").is_file(),
+                           (capture_root / "original").exists()))
+            return required
+        environment = {"GITHUB_ACTIONS": "true", "GITHUB_JOB": "sdk-collect-5", "SDK_FAMILY": "ios-package"}
+        for clones, verification in ((False, ("apple-package-held-verification-byte-copy", 66 * 1024**3)),
+                                     (True, ("apple-package-held-verification", 41 * 1024**3))):
+            events.clear()
+            reclaims = []
+            with self.subTest(clones=clones), \
+                    patch.object(transport, "require_volume_headroom", side_effect=headroom), \
+                    patch.object(transport, "reclaim_hosted_linux_toolchains",
+                                 side_effect=lambda root, required, *, stage, environ: reclaims.append(
+                                     (stage, required, environ))), \
+                    patch.object(transport, "native_clone_capable", return_value=clones):
+                with self.held_package(environment) as held:
+                    extracted = sum(len(raw) for raw in self.files.values())
+                    self.assertEqual(extracted, sum(row["bytes"] for row in regular_file_inventory(held / "original", allow_empty=True)))
+                # S81: never the 4S byte-copy publication budget; exact members after authentication.
+                # S89: then, with only the extraction left, the whole verification still to run.
+                self.assertEqual([("apple-package-held-capture", 2 * len(self.raw) + transport._HEADROOM_RESERVE,
+                                   False, False),
+                                  ("apple-package-held-extraction", extracted + transport._HEADROOM_RESERVE,
+                                   True, False),
+                                  (*verification, False, True)], events)
+                # Each check may first reclaim hosted space for exactly its own budget, as this job.
+                self.assertEqual([(stage, required, environment) for stage, required, _, _ in events], reclaims)
+
+    def test_published_capture_keeps_the_copy_budget_and_held_flag_is_package_only(self):
+        if self.phase != "package":
+            self.skipTest("held admission is package-only")
+        import runtime_reference_transport as transport
+        stages = []
+        with patch.object(transport, "require_volume_headroom",
+                          side_effect=lambda root, required, *, stage: stages.append(stage)), \
+                patch.object(transport, "native_clone_capable", return_value=False):
+            self.call(environ={"GITHUB_RUN_ID": "unrelated-current-run", "GITHUB_ACTIONS": "true"})
+        self.assertEqual(["apple-package-capture-byte-copy"], stages)
+        for changes in ({"phase": "binary", "receipt_path": self.receipt_path},
+                        {"phase": "package", "receipt_path": self.receipt_path, "compact_recovery": True},
+                        {"phase": "package", "receipt_path": self.receipt_path, "held": 1}):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "Held Apple capture"):
+                with capture._captured_sdk_ios_upload(self.plan_path, self.work / "unused-held",
+                        artifact_id=701, artifact_sha256=self.artifact["digest"], trusted_workflow_sha=self.pin,
+                        repository_root=self.root, environ={}, token="synthetic-token",
+                        **{"held": True, **changes}):
+                    pass
 
     def test_held_admission_uses_exact_capture_without_publication_or_retained_archive(self):
         if self.phase != "package":
@@ -576,6 +634,50 @@ class SdkIosBinaryUploadTest(SdkIosPackageUploadTest):
         self.assertEqual(self.artifact["digest"], transport["artifact"]["digest"])
         self.assertEqual(1, publish.call_count)
         self.assertEqual(files, publish.call_args.kwargs["expected_inventory"])
+
+    def test_hosted_compact_recovery_budgets_archive_then_exact_shard_projection(self):
+        # S55 (47163376752): a 16.5 GB compact binary capture on a Linux runner
+        # was charged 4x the archive (full extraction + byte-copy publication)
+        # although only the shard is ever materialized.
+        import runtime_reference_transport
+        with patch.object(runtime_reference_transport, "apple_capture_preflight") as preflight:
+            self.call(compact_recovery=True,
+                      environ={"GITHUB_RUN_ID": "unrelated-current-run", "GITHUB_ACTIONS": "true"})
+        shard = sum(len(contents) for name, contents in self.files.items() if name.startswith("shard/"))
+        self.assertEqual([(len(self.raw), {"phase": "binary", "compact": True}),
+                          (shard, {"phase": "binary-projection"})],
+                         [(call.args[2], call.kwargs) for call in preflight.call_args_list])
+
+    def test_hosted_full_binary_capture_keeps_the_whole_upload_budget(self):
+        import runtime_reference_transport
+        with patch.object(runtime_reference_transport, "apple_capture_preflight") as preflight:
+            self.call(environ={"GITHUB_RUN_ID": "unrelated-current-run", "GITHUB_ACTIONS": "true"})
+        self.assertEqual([(len(self.raw), {"phase": "binary", "compact": False})],
+                         [(call.args[2], call.kwargs) for call in preflight.call_args_list])
+
+    def test_windows_compact_binary_recovery_streams_only_the_shard(self):
+        # S71 (47586790629): Windows runners (28-31 GB free) stored the 16.5 GB binary upload and
+        # its full verification snapshot and ran out of disk. There the compact binary capture uses
+        # the streamed shard projection; other hosts keep the stored path under a 2x preflight.
+        class Streamed(Exception):
+            pass
+
+        with patch.object(capture, "_project_sdk_ios_package_upload", side_effect=Streamed) as streamed:
+            with patch.object(capture, "_windows_runner", return_value=True):
+                with self.assertRaises(Streamed):
+                    self.call(compact_recovery=True)
+            self.assertEqual(1, streamed.call_count)
+            self.call(compact_recovery=True)
+            self.assertEqual(1, streamed.call_count)
+
+    def test_streamed_projection_file_is_sparse_on_windows_only(self):
+        with patch.object(capture.subprocess, "run") as run:
+            capture._mark_sparse(Path("projected-transport.zip"))
+            run.assert_not_called()
+            with patch.object(capture.os, "name", "nt"):
+                capture._mark_sparse(Path("projected-transport.zip"))
+        self.assertEqual(["fsutil", "sparse", "setflag", "projected-transport.zip"], run.call_args.args[0])
+        self.assertTrue(run.call_args.kwargs["check"])
 
     def test_compact_recovery_rejects_corrupt_unselected_member_crc(self):
         # Official whole digest matches the deliberately corrupted fixture, but

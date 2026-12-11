@@ -77,7 +77,21 @@ jobs:
       matrix: ${{ fromJSON(fromJSON(inputs.planOutputs).contract_matrix) }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-1
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-1 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-1-retry
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
@@ -87,7 +101,9 @@ jobs:
           force-build: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' }}
           contract-tooling-only: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' && fromJSON(inputs.planOutputs).contract_next_phase != 'binary' }}
           tooling-purpose: ${{ inputs.toolingPurpose }}
-          reuse-disabled: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' }}
+          # S33 (46314669358): a binary election must emit this run's phase shard, which a production reuse from
+          # another run (e.g. the tooling refresh on the same tree) skips. Build it here.
+          reuse-disabled: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' || fromJSON(inputs.planOutputs).contract_next_phase == 'binary' }}
           plan-artifact: ${{ fromJSON(inputs.planOutputs).plan_artifact }}
           validation-commit: ${{ fromJSON(inputs.planOutputs).validation_commit }}
           validation-tree: ${{ fromJSON(inputs.planOutputs).validation_tree }}
@@ -119,7 +135,25 @@ jobs:
       artifact_sha256: sha256:${{ steps.upload_tooling.outputs.artifact-digest }}
       transport_producer: ${{ steps.identity.outputs.transport_producer }}
     steps:
-      - name: Check out reviewed tooling signer only
+      - id: checkout-2
+        continue-on-error: true
+        name: Check out reviewed tooling signer only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ inputs.trustedSourceSha || inputs.trustedWorkflowSha }}
+          path: trusted-source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-2 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-2-retry
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        name: Check out reviewed tooling signer only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
@@ -199,7 +233,26 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               output.write('transport_producer=' + json.dumps(caller['transportProducer'], sort_keys=True, separators=(',', ':')) + '\n')
           PY
-      - id: upload_tooling
+      - id: upload_tooling_first
+        name: Preserve exact signed tooling and original provenance
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: ${{ inputs.toolingPurpose == 'runtime-package' && 'codex-agent-runtime-package-tooling' || 'codex-agent-release-tooling' }}-${{ fromJSON(inputs.planOutputs).validation_tree }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tooling-release-evidence
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_tooling_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_tooling_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_tooling_retry
+        if: ${{ !cancelled() && steps.upload_tooling_first.outcome == 'failure' }}
         name: Preserve exact signed tooling and original provenance
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -210,6 +263,21 @@ jobs:
           path: ${{ runner.temp }}/tooling-release-evidence
           compression-level: 0
           retention-days: 90
+      - id: upload_tooling
+        if: ${{ !cancelled() && steps.upload_tooling_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_tooling_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_tooling_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_tooling_first.outcome == 'success' && steps.upload_tooling_first.outputs.artifact-id || steps.upload_tooling_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_tooling_first.outcome == 'success' && steps.upload_tooling_first.outputs.artifact-digest || steps.upload_tooling_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_tooling_first.outcome == 'success' && steps.upload_tooling_first.outputs.artifact-url || steps.upload_tooling_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_tooling failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   product-tooling:
     needs: [tooling-attestation]
@@ -224,7 +292,22 @@ jobs:
       artifact_sha256: ${{ steps.tooling-locator.outputs.artifact_sha256 }}
       transport_producer: ${{ steps.tooling-locator.outputs.transport_producer }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-3
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-3.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-3 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-3-retry
+        if: ${{ !cancelled() && steps.checkout-3.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -285,7 +368,22 @@ jobs:
       retained_handoff_id: ${{ steps.upload_retained_handoff.outputs.artifact-id }}
       retained_handoff_digest: ${{ steps.upload_retained_handoff.outputs.artifact-digest && format('sha256:{0}', steps.upload_retained_handoff.outputs.artifact-digest) || '' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-4
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+          fetch-depth: 0
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-4.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-4 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-4-retry
+        if: ${{ !cancelled() && steps.checkout-4.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
@@ -394,7 +492,10 @@ jobs:
           VALIDATION_TREE: ${{ fromJSON(inputs.planOutputs).validation_tree }}
         shell: bash
         run: |
-          ./gradlew ciProductPhase \
+          # S85: strictly verified, mirrored root prefetch, then the phase offline (run-ci-lane/root-dependency-prefetch.sh).
+          bash .github/actions/run-ci-lane/root-dependency-prefetch.sh
+          python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --offline \
+            --init-script "$PWD/.github/actions/run-ci-lane/maven-central-mirror-offline.init.gradle" ciProductPhase \
             -PcodexAgent.product=contract \
             -PcodexAgent.component=contract \
             -PcodexAgent.phase=package \
@@ -410,8 +511,27 @@ jobs:
             --product-version "$contract_version" \
             --trust-domain "$CONTRACT_TRUST_DOMAIN" \
             --destination build/product-phase/contract-contract-package-common
-      - name: Upload the Contract package phase
+      - id: upload-artifact-1
+        name: Upload the Contract package phase
         if: steps.select_after_binary.outputs.next_phase == 'package'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-product-phase-contract-contract-package-common-${{ fromJSON(inputs.planOutputs).validation_tree }}
+          path: build/product-phase/contract-contract-package-common
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-1-retry
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        name: Upload the Contract package phase
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -483,7 +603,10 @@ jobs:
           package_receipt=$PWD/build/contract-handoff/package/receipt/phase-receipt.json
           binary_digest=sha256:$(sha256sum "$binary_receipt" | cut -d' ' -f1)
           package_digest=sha256:$(sha256sum "$package_receipt" | cut -d' ' -f1)
-          ./gradlew ciProductPhase \
+          # S85: strictly verified, mirrored root prefetch, then the phase offline (run-ci-lane/root-dependency-prefetch.sh).
+          bash .github/actions/run-ci-lane/root-dependency-prefetch.sh
+          python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --offline \
+            --init-script "$PWD/.github/actions/run-ci-lane/maven-central-mirror-offline.init.gradle" ciProductPhase \
             -PcodexAgent.product=contract \
             -PcodexAgent.component=contract \
             -PcodexAgent.phase=validation \
@@ -503,8 +626,27 @@ jobs:
             --product-version "$contract_version" \
             --trust-domain "$CONTRACT_TRUST_DOMAIN" \
             --destination build/product-phase/contract-contract-validation-common
-      - name: Upload the Contract validation phase
+      - id: upload-artifact-2
+        name: Upload the Contract validation phase
         if: steps.select_after_package.outputs.next_phase == 'validation'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-product-phase-contract-contract-validation-common-${{ fromJSON(inputs.planOutputs).validation_tree }}
+          path: build/product-phase/contract-contract-validation-common
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-2 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-2-retry
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        name: Upload the Contract validation phase
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -572,7 +714,10 @@ jobs:
           VALIDATION_TREE: ${{ fromJSON(inputs.planOutputs).validation_tree }}
         shell: bash
         run: |
-          ./gradlew ciProductPhase \
+          # S85: strictly verified, mirrored root prefetch, then the phase offline (run-ci-lane/root-dependency-prefetch.sh).
+          bash .github/actions/run-ci-lane/root-dependency-prefetch.sh
+          python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --offline \
+            --init-script "$PWD/.github/actions/run-ci-lane/maven-central-mirror-offline.init.gradle" ciProductPhase \
             -PcodexAgent.product=contract \
             -PcodexAgent.component=contract \
             -PcodexAgent.phase=metadata \
@@ -588,8 +733,27 @@ jobs:
             --product-version "$contract_version" \
             --trust-domain "$CONTRACT_TRUST_DOMAIN" \
             --destination build/product-phase/contract-contract-metadata-common
-      - name: Upload the Contract metadata phase
+      - id: upload-artifact-3
+        name: Upload the Contract metadata phase
         if: steps.select_after_validation.outputs.next_phase == 'metadata'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-product-phase-contract-contract-metadata-common-${{ fromJSON(inputs.planOutputs).validation_tree }}
+          path: build/product-phase/contract-contract-metadata-common
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-3.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-3 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-3-retry
+        if: ${{ !cancelled() && steps.upload-artifact-3.outcome == 'failure' }}
+        name: Upload the Contract metadata phase
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -638,6 +802,7 @@ jobs:
           printf 'state=%s\nnext_phase=%s\ncontract_complete=%s\n' \
             "$state" "$next_phase" "$complete" >> "$GITHUB_OUTPUT"
       - name: Prepare native-authenticated Contract resume controls
+        id: prepare_resume_controls
         if: env.CODEX_AGENT_COMPLETED_REUSE_POLICY != ''
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -647,8 +812,12 @@ jobs:
             --state-root "${{ steps.select_final_state.outputs.state }}" \
             --destination build/contract-resume-controls \
             --completed-frozen-policy "$CODEX_AGENT_COMPLETED_REUSE_POLICY"
-      - id: upload_resume_controls
-        if: env.CODEX_AGENT_COMPLETED_REUSE_POLICY != ''
+          # Absent only when the approved completed reuse no longer covers the current inputs (S35).
+          if [ -d build/contract-resume-controls ]; then prepared=true; else prepared=false; fi
+          printf 'prepared=%s\n' "$prepared" >> "$GITHUB_OUTPUT"
+      - id: upload_resume_controls_first
+        if: steps.prepare_resume_controls.outputs.prepared == 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -657,8 +826,40 @@ jobs:
           path: build/contract-resume-controls
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_resume_controls_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_resume_controls_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_resume_controls_retry
+        if: ${{ !cancelled() && steps.upload_resume_controls_first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-contract-resume-controls-${{ fromJSON(inputs.planOutputs).validation_tree }}
+          path: build/contract-resume-controls
+          compression-level: 0
+          retention-days: 90
+      - id: upload_resume_controls
+        if: ${{ !cancelled() && steps.upload_resume_controls_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_resume_controls_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_resume_controls_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_resume_controls_first.outcome == 'success' && steps.upload_resume_controls_first.outputs.artifact-id || steps.upload_resume_controls_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_resume_controls_first.outcome == 'success' && steps.upload_resume_controls_first.outputs.artifact-digest || steps.upload_resume_controls_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_resume_controls_first.outcome == 'success' && steps.upload_resume_controls_first.outputs.artifact-url || steps.upload_resume_controls_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_resume_controls failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
       - name: Preserve the complete unsigned Contract state for separate attestation
-        id: upload_final_state
+        id: upload_final_state_first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -668,6 +869,39 @@ jobs:
           path: ${{ steps.select_final_state.outputs.state }}
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_final_state_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_final_state_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_final_state_retry
+        if: ${{ !cancelled() && steps.upload_final_state_first.outcome == 'failure' }}
+        name: Preserve the complete unsigned Contract state for separate attestation
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-contract-phase-state-${{ fromJSON(inputs.planOutputs).validation_tree }}
+          path: ${{ steps.select_final_state.outputs.state }}
+          compression-level: 0
+          retention-days: 90
+      - id: upload_final_state
+        if: ${{ !cancelled() && steps.upload_final_state_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_final_state_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_final_state_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_final_state_first.outcome == 'success' && steps.upload_final_state_first.outputs.artifact-id || steps.upload_final_state_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_final_state_first.outcome == 'success' && steps.upload_final_state_first.outputs.artifact-digest || steps.upload_final_state_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_final_state_first.outcome == 'success' && steps.upload_final_state_first.outputs.artifact-url || steps.upload_final_state_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_final_state failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
       - name: Capture unsigned Contract attestation inputs from exact original phases
         id: capture_attestation_inputs
         shell: bash
@@ -692,7 +926,8 @@ jobs:
             --metadata-receipt "$originals/metadata/receipt/phase-receipt.json" \
             --output-directory build/contract-attestation-inputs/execution-closure
       - name: Preserve unsigned payload and full original execution closure
-        id: upload_attestation_inputs
+        id: upload_attestation_inputs_first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -703,10 +938,45 @@ jobs:
             build/contract-attestation-inputs/execution-closure
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_attestation_inputs_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_attestation_inputs_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_attestation_inputs_retry
+        if: ${{ !cancelled() && steps.upload_attestation_inputs_first.outcome == 'failure' }}
+        name: Preserve unsigned payload and full original execution closure
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-contract-attestation-inputs-${{ fromJSON(inputs.planOutputs).validation_tree }}
+          path: |
+            build/contract-attestation-inputs/phases/metadata/stage
+            build/contract-attestation-inputs/execution-closure
+          compression-level: 0
+          retention-days: 90
+      - id: upload_attestation_inputs
+        if: ${{ !cancelled() && steps.upload_attestation_inputs_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_attestation_inputs_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_attestation_inputs_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_attestation_inputs_first.outcome == 'success' && steps.upload_attestation_inputs_first.outputs.artifact-id || steps.upload_attestation_inputs_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_attestation_inputs_first.outcome == 'success' && steps.upload_attestation_inputs_first.outputs.artifact-digest || steps.upload_attestation_inputs_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_attestation_inputs_first.outcome == 'success' && steps.upload_attestation_inputs_first.outputs.artifact-url || steps.upload_attestation_inputs_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_attestation_inputs failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
       - name: Preserve the independently authenticated retained release envelope
-        id: upload_retained_handoff
+        id: upload_retained_handoff_first
         if: hashFiles('build/ci/product-reuse/retained-contract/capture/release-upload/contract-input/execution-closure/contract-execution-closure.json') != ''
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -716,6 +986,39 @@ jobs:
           path: build/ci/product-reuse/retained-contract/capture/release-upload/contract-input
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_retained_handoff_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_retained_handoff_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_retained_handoff_retry
+        if: ${{ !cancelled() && steps.upload_retained_handoff_first.outcome == 'failure' }}
+        name: Preserve the independently authenticated retained release envelope
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-contract-forwarded-handoff-${{ fromJSON(inputs.planOutputs).validation_tree }}
+          path: build/ci/product-reuse/retained-contract/capture/release-upload/contract-input
+          compression-level: 0
+          retention-days: 90
+      - id: upload_retained_handoff
+        if: ${{ !cancelled() && steps.upload_retained_handoff_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_retained_handoff_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_retained_handoff_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_retained_handoff_first.outcome == 'success' && steps.upload_retained_handoff_first.outputs.artifact-id || steps.upload_retained_handoff_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_retained_handoff_first.outcome == 'success' && steps.upload_retained_handoff_first.outputs.artifact-digest || steps.upload_retained_handoff_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_retained_handoff_first.outcome == 'success' && steps.upload_retained_handoff_first.outputs.artifact-url || steps.upload_retained_handoff_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_retained_handoff failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   contract-attestation:
     name: contract-attestation
@@ -739,7 +1042,24 @@ jobs:
       controls_id: ${{ steps.upload_release_controls.outputs.artifact-id }}
       controls_digest: sha256:${{ steps.upload_release_controls.outputs.artifact-digest }}
     steps:
-      - name: Check out reviewed signer code only
+      - id: checkout-5
+        continue-on-error: true
+        name: Check out reviewed signer code only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ inputs.trustedSourceSha || inputs.trustedWorkflowSha }}
+          path: trusted-source
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-5.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-5 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-5-retry
+        if: ${{ !cancelled() && steps.checkout-5.outcome == 'failure' }}
+        name: Check out reviewed signer code only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
@@ -793,7 +1113,8 @@ jobs:
           python3 -B trusted-source/ci/product_reuse.py prepare-contract-release-controls \
             --handoff-root "$RUNNER_TEMP/contract-release-evidence/contract-input" \
             --destination "$RUNNER_TEMP/contract-release-controls"
-      - id: upload_release_controls
+      - id: upload_release_controls_first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -802,8 +1123,40 @@ jobs:
           path: ${{ runner.temp }}/contract-release-controls
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_release_controls_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_release_controls_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_release_controls_retry
+        if: ${{ !cancelled() && steps.upload_release_controls_first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-contract-release-controls-${{ fromJSON(inputs.planOutputs).validation_tree }}
+          path: ${{ runner.temp }}/contract-release-controls
+          compression-level: 0
+          retention-days: 90
+      - id: upload_release_controls
+        if: ${{ !cancelled() && steps.upload_release_controls_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_release_controls_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_release_controls_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_release_controls_first.outcome == 'success' && steps.upload_release_controls_first.outputs.artifact-id || steps.upload_release_controls_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_release_controls_first.outcome == 'success' && steps.upload_release_controls_first.outputs.artifact-digest || steps.upload_release_controls_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_release_controls_first.outcome == 'success' && steps.upload_release_controls_first.outputs.artifact-url || steps.upload_release_controls_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_release_controls failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
       - name: Preserve the exact release handoff and all external source evidence
-        id: upload_attestation
+        id: upload_attestation_first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -813,6 +1166,39 @@ jobs:
           path: ${{ runner.temp }}/contract-release-evidence
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload_attestation_first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload_attestation_first failed; retrying in 30s'
+          sleep 30
+      - id: upload_attestation_retry
+        if: ${{ !cancelled() && steps.upload_attestation_first.outcome == 'failure' }}
+        name: Preserve the exact release handoff and all external source evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-contract-release-handoff-${{ fromJSON(inputs.planOutputs).validation_tree }}
+          path: ${{ runner.temp }}/contract-release-evidence
+          compression-level: 0
+          retention-days: 90
+      - id: upload_attestation
+        if: ${{ !cancelled() && steps.upload_attestation_first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload_attestation_first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload_attestation_retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload_attestation_first.outcome == 'success' && steps.upload_attestation_first.outputs.artifact-id || steps.upload_attestation_retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_attestation_first.outcome == 'success' && steps.upload_attestation_first.outputs.artifact-digest || steps.upload_attestation_retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload_attestation_first.outcome == 'success' && steps.upload_attestation_first.outputs.artifact-url || steps.upload_attestation_retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload_attestation failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   contract-status:
     if: always()

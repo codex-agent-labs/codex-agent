@@ -63,7 +63,25 @@ jobs:
             printf 'authority_sha256=%s\n' "$AUTHORITY_SHA256"
             printf 'original_producer_sha256=%s\n' "$ORIGINAL_PRODUCER_SHA256"
           } >> "$GITHUB_OUTPUT"
-      - name: Check out protected reviewed authority verifier
+      - id: checkout-1
+        continue-on-error: true
+        name: Check out protected reviewed authority verifier
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ steps.approval.outputs.source_sha }}
+          path: trusted-source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-1 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-1-retry
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        name: Check out protected reviewed authority verifier
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
@@ -102,7 +120,8 @@ jobs:
               output.write("original_tree=" + tree + "\n")
           PY
       - name: Upload exact authority for later independent artifact approval
-        id: upload
+        id: upload-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -112,3 +131,36 @@ jobs:
           path: ${{ runner.temp }}/sdk-authority-stage
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-retry
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        name: Upload exact authority for later independent artifact approval
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-sdk-campaign-authority-${{ steps.stage.outputs.original_tree }}-attestation-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sdk-authority-stage
+          compression-level: 0
+          retention-days: 90
+      - id: upload
+        if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"

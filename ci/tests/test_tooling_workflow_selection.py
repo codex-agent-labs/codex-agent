@@ -154,21 +154,20 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
         self.assertIn("Contract product lane is duplicated", result.stderr)
 
     def test_workflow_uses_selected_matrix_and_forces_only_missing_tooling_contracts(self):
-        # Since 2ef368af the plan output is the reviewed-Runtime refinement of this selection.
-        self.assertIn("      product_matrix: ${{ steps.reviewed-runtime-selection.outputs.product_matrix }}\n",
+        # 9.5.1 retired the reviewed-Runtime refinement: the plan output is this selection again.
+        self.assertIn("      product_matrix: ${{ steps.product-selection.outputs.product_matrix }}\n",
                       self.source)
-        self.assertEqual(1, self.source.count("steps.product-selection.outputs.product_matrix"))
-        reviewed = self.source.split("      - id: reviewed-runtime-selection\n", 1)[1].split("\n      - ", 1)[0]
-        self.assertIn("PRODUCT_MATRIX: ${{ steps.product-selection.outputs.product_matrix }}", reviewed)
+        self.assertNotIn("reviewed-runtime-selection", self.source)
         self.assertIn("contract_matrix: ${{ steps.product-selection.outputs.contract_matrix }}", self.source)
         self.assertIn("ORIGINAL_PRODUCT_MATRIX: ${{ steps.impact.outputs.product_matrix }}", self.selection)
-        product = self.source.split("\n  product:\n", 1)[1].split("\n  contract-validation:\n", 1)[0]
+        # 9.5.1: the product job ran only the retired portable/node lanes and is gone.
+        self.assertNotIn("\n  product:\n", self.source)
         child = (WORKFLOW.parent / "contract-validation.yml").read_text(encoding="utf-8")
         contract = child.split("\n  contract-binary:\n", 1)[1].split("\n  tooling-attestation:\n", 1)[0]
-        self.assertNotIn("matrix.lane == 'contracts'", product)
         self.assertIn("name: product-contracts", contract)
         self.assertIn("force-build: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' }}", contract)
-        self.assertIn("reuse-disabled: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' }}", contract)
+        self.assertIn("reuse-disabled: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' || "
+                      "fromJSON(inputs.planOutputs).contract_next_phase == 'binary' }}", contract)
         self.assertIn("needs: [contract-binary]", child)
         self.assertIn("uses: ./.github/workflows/contract-validation.yml", self.source)
 
@@ -178,7 +177,7 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
         self.assertIn("contract_next_phase == 'binary' ||", job)
         self.assertIn("contract-tooling-only: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' && fromJSON(inputs.planOutputs).contract_next_phase != 'binary' }}", job)
         action = (WORKFLOW.parents[1] / "actions/run-ci-lane/action.yml").read_text()
-        production = action.split("    - id: production-execution\n", 1)[1].split("    - id: portable-runtime-products\n", 1)[0]
+        production = action.split("    - id: production-execution\n", 1)[1].split("    - id: contract-product\n", 1)[0]
         script = production.split("      run: |\n", 1)[1]
         script = textwrap.dedent(script).replace("${{ inputs.contract-tooling-only }}", "true")
         script = script.replace("${{ inputs.tooling-purpose }}", "full")
@@ -187,20 +186,193 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
             gradle = Path(temporary) / "gradlew"
             gradle.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "' + str(log) + '"\n')
             gradle.chmod(0o755)
+            pins = Path(temporary) / ".github/actions/run-ci-lane/root-configuration-verification-metadata.xml"
+            pins.parent.mkdir(parents=True)
+            pins.write_text("<reviewed root pins/>\n")
+            prefetch = ".github/actions/run-ci-lane/root-dependency-prefetch.sh"
+            (Path(temporary) / prefetch).write_text((WORKFLOW.parents[2] / prefetch).read_text())
+            (Path(temporary) / "gradle").mkdir()
+            installed = Path(temporary) / "gradle/verification-metadata.xml"
             checker = Path(temporary) / "python3"
             checks = Path(temporary) / "checks"
-            checker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "' + str(checks) + '"\n')
+            # Records each call and whether the reviewed root pins were installed while it ran.
+            checker.write_text('#!/bin/sh\nprintf "%s pins=%s\\n" "$*" "$(cat gradle/verification-metadata.xml '
+                               '2>/dev/null || echo none)" >> "' + str(checks) + '"\n')
             checker.chmod(0o755)
             environment = {**os.environ, "PATH": temporary + os.pathsep + os.environ["PATH"]}
             subprocess.run(["bash", "-e", "-c", script], cwd=temporary, env=environment, check=True)
-            self.assertEqual(f"--init-script {Path(temporary).resolve()}/.github/actions/run-ci-lane/release_tooling.init.gradle :build-logic:releaseToolingJar --info --stacktrace\n", log.read_text())
-            self.assertEqual("-B -m unittest ci.tests.test_tooling_apple_classpath\n", checks.read_text())
+            # S85: every root dependency is fetched by the shared strict, mirrored prefetch with the reviewed root pins
+            # installed only for it (S57/S85: Maven Central 429); the jar is then built offline without the pins, through
+            # the offline-only mirror view, and the classpath check runs last.
+            self.assertFalse(log.exists())
+            lane = f"{Path(temporary).resolve()}/.github/actions/run-ci-lane"
+            self.assertEqual(f"-B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --dependency-verification=strict --no-configuration-cache --init-script {lane}/root-dependency-prefetch.init.gradle --init-script {lane}/release_tooling.init.gradle help --stacktrace pins=<reviewed root pins/>\n"
+                             f"-B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --offline --init-script {lane}/maven-central-mirror-offline.init.gradle --init-script {lane}/release_tooling.init.gradle :build-logic:releaseToolingJar --info --stacktrace pins=none\n"
+                             "-B -m unittest ci.tests.test_tooling_apple_classpath pins=none\n", checks.read_text())
+            self.assertFalse(installed.exists())
             checker.write_text("#!/bin/sh\nexit 7\n")
             failed = subprocess.run(["bash", "-e", "-c", script], cwd=temporary, env=environment)
             self.assertEqual(7, failed.returncode)
+            self.assertFalse(installed.exists())
+            installed.write_text("stale pins\n")
+            refused = subprocess.run(["bash", "-e", "-c", script], cwd=temporary, env=environment)
+            self.assertNotEqual(0, refused.returncode)
+            self.assertEqual("stale pins\n", installed.read_text())
+        # S85 try 4 (job 148373172924): the offline view reads the mirror first, exactly as the strict prefetch did,
+        # and Central only after it, because a restored runner cache can hold Central-keyed metadata without files.
+        view = (WORKFLOW.parents[1] / "actions/run-ci-lane/maven-central-mirror-offline.init.gradle").read_text()
+        self.assertIn("if (!gradle.startParameter.offline) {\n    return\n}", view)
+        self.assertIn("def central = 'https://repo.maven.apache.org/maven2'\n"
+                      "def mirror = new URI('https://maven-central.storage-download.googleapis.com/maven2/')\n", view)
+        self.assertIn("if (repository.name != fallback && repository.url.toString().replaceAll('/+$', '') == central) {\n"
+                      "            repository.url = mirror\n"
+                      "            handler.maven {\n"
+                      "                name = fallback\n"
+                      "                url = new URI(central + '/')\n", view)
+        self.assertNotIn("handler.maven { url = mirror }", view)
         for step, end in (("contract-product", "contract-product-shard"), ("execution", "runtime-validation-handoff")):
             self.assertIn("inputs.contract-tooling-only != 'true'", action.split("    - id: " + step + "\n", 1)[1].split("    - id: " + end + "\n", 1)[0])
         self.assertIn('forced=(--production-only)', action)
+
+
+    def test_android_lane_builds_strictly_against_the_reviewed_root_pins(self):
+        # S88 (job 149666893413): Maven Central refused the android lane's unverified root build (HTTP 429) for the
+        # whole 30-minute retry window. The lane's one build now runs strictly, mirror first (gradle_retry.py), with
+        # the reviewed root pins installed only while it runs; the pins hold the aapt2 binary that the Android Gradle
+        # plugin resolves only at execution time, for every runner OS.
+        root = WORKFLOW.parents[2]
+        lane_dir = ".github/actions/run-ci-lane"
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary).resolve()
+            (work / lane_dir).mkdir(parents=True)
+            (work / "ci").mkdir()
+            (work / "gradle").mkdir()
+            for name in ("ci/run-lane.sh", f"{lane_dir}/strict-root-build.sh"):
+                (work / name).write_text((root / name).read_text())
+            (work / lane_dir / "root-configuration-verification-metadata.xml").write_text("<reviewed root pins/>\n")
+            installed = work / "gradle/verification-metadata.xml"
+            checks = work / "checks"
+            bin_dir = work / "bin"
+            bin_dir.mkdir()
+            checker = bin_dir / "python3"
+            checker.write_text('#!/bin/sh\nprintf "%s pins=%s\\n" "$*" "$(cat gradle/verification-metadata.xml '
+                               '2>/dev/null || echo none)" >> "' + str(checks) + '"\n')
+            checker.chmod(0o755)
+            args = f"--build-cache --parallel --stacktrace -PcodexAgent.candidateCommit={'c' * 40} -PcodexAgent.candidateTree={'t' * 40}"
+            strict = f"-B {lane_dir}/gradle_retry.py ./gradlew --dependency-verification=strict"
+            for build, test, metadata, tasks in (
+                    ("true", "false", "false", ":codex-agent-runtime-android:assembleRelease "
+                     ":tooling:android-runtime-evidence:assembleDebug :tooling:android-runtime-evidence:assembleDebugAndroidTest"),
+                    ("true", "true", "true", ":codex-agent-runtime-android:assembleRelease "
+                     ":tooling:android-runtime-evidence:assembleDebug :tooling:android-runtime-evidence:assembleDebugAndroidTest "
+                     ":codex-agent-runtime-android:testDebugUnitTest :codex-agent-runtime-android:lintRelease")):
+                with self.subTest(build=build, test=test, metadata=metadata):
+                    checks.unlink(missing_ok=True)
+                    environment = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+                                   "CI_LANE_BUILD": build, "CI_LANE_TEST": test, "CI_LANE_METADATA": metadata,
+                                   "CI_VALIDATION_COMMIT": "c" * 40, "CI_VALIDATION_TREE": "t" * 40}
+                    subprocess.run(["bash", "ci/run-lane.sh", "android"], cwd=work, env=environment, check=True)
+                    self.assertEqual(f"{strict} {tasks} {args} pins=<reviewed root pins/>\n", checks.read_text())
+                    self.assertFalse(installed.exists())
+            # A failed build removes the pins and fails the lane; existing build policy is refused and preserved.
+            checks.unlink()
+            checker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "' + str(checks) + '"\nexit 7\n')
+            lane = ["bash", "ci/run-lane.sh", "android"]
+            self.assertEqual(7, subprocess.run(lane, cwd=work, env=environment).returncode)
+            self.assertFalse(installed.exists())
+            checks.unlink()
+            installed.write_text("stale pins\n")
+            self.assertNotEqual(0, subprocess.run(lane, cwd=work, env=environment).returncode)
+            self.assertEqual("stale pins\n", installed.read_text())
+            self.assertFalse(checks.exists())
+        pins = (root / lane_dir / "root-configuration-verification-metadata.xml").read_text()
+        component = pins.split('<component group="com.android.tools.build" name="aapt2" version="9.2.1-15009934">', 1)[1]
+        component = component.split("</component>", 1)[0]
+        for name in ("linux.jar", "osx.jar", "windows.jar"):
+            self.assertRegex(component, rf'<artifact name="aapt2-9\.2\.1-15009934-{name.replace(".", "[.]")}">\s*'
+                                        r'<sha256 value="[0-9a-f]{64}"')
+        self.assertIn('<artifact name="aapt2-9.2.1-15009934.pom">', component)
+
+    def test_contract_path_fetches_strictly_once_then_builds_offline(self):
+        # S85 (job 148272987410; S58 job 144603739802): Maven Central refused the unverified Contract root build for
+        # 30 min. Each Contract-path job now fetches every root dependency in one strict, mirrored `help` build with
+        # the reviewed root pins installed only for it, and every Gradle command after it runs offline.
+        root = WORKFLOW.parents[2]
+        lane_dir = ".github/actions/run-ci-lane"
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary).resolve()
+            (work / lane_dir).mkdir(parents=True)
+            (work / "ci").mkdir()
+            (work / "gradle").mkdir()
+            for name in ("ci/run-lane.sh", f"{lane_dir}/root-dependency-prefetch.sh"):
+                (work / name).write_text((root / name).read_text())
+            (work / lane_dir / "root-configuration-verification-metadata.xml").write_text("<reviewed root pins/>\n")
+            installed = work / "gradle/verification-metadata.xml"
+            checks = work / "checks"
+            bin_dir = work / "bin"
+            bin_dir.mkdir()
+            checker = bin_dir / "python3"
+            # Records each call and whether the reviewed root pins were installed while it ran.
+            checker.write_text('#!/bin/sh\nprintf "%s pins=%s\\n" "$*" "$(cat gradle/verification-metadata.xml '
+                               '2>/dev/null || echo none)" >> "' + str(checks) + '"\n')
+            checker.chmod(0o755)
+            environment = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+                           "CI_LANE_BUILD": "true", "CI_LANE_TEST": "true", "CI_VALIDATION_COMMIT": "c" * 40,
+                           "CI_VALIDATION_TREE": "t" * 40}
+            lane = ["bash", "ci/run-lane.sh", "contracts"]
+            subprocess.run(lane, cwd=work, env=environment, check=True)
+            offline = (f"-B {work}/{lane_dir}/gradle_retry.py ./gradlew --offline "
+                       f"--init-script {work}/{lane_dir}/maven-central-mirror-offline.init.gradle")
+            args = f"--build-cache --parallel --stacktrace -PcodexAgent.candidateCommit={'c' * 40} -PcodexAgent.candidateTree={'t' * 40}"
+            self.assertEqual(
+                f"-B {lane_dir}/gradle_retry.py ./gradlew --dependency-verification=strict --no-configuration-cache "
+                f"--init-script {work}/{lane_dir}/root-dependency-prefetch.init.gradle "
+                f"--init-script {work}/{lane_dir}/release_tooling.init.gradle help --stacktrace pins=<reviewed root pins/>\n"
+                f"{offline} :codex-agent-core:verifyProtocolSource :codex-agent-core:verifyKotlinBindingParity {args} pins=none\n"
+                f"{offline} --init-script {work}/{lane_dir}/release_tooling.init.gradle :build-logic:releaseToolingJar --stacktrace pins=none\n"
+                f"{offline} :codex-agent-core:jvmTest :tooling:protocol-generator:test {args} pins=none\n",
+                checks.read_text())
+            self.assertFalse(installed.exists())
+            # A failed fetch removes the pins and stops the lane; existing build policy is refused and preserved.
+            checks.unlink()
+            checker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "' + str(checks) + '"\nexit 7\n')
+            self.assertEqual(7, subprocess.run(lane, cwd=work, env=environment).returncode)
+            self.assertEqual(1, len(checks.read_text().splitlines()))
+            self.assertFalse(installed.exists())
+            checks.unlink()
+            installed.write_text("stale pins\n")
+            self.assertNotEqual(0, subprocess.run(lane, cwd=work, env=environment).returncode)
+            self.assertEqual("stale pins\n", installed.read_text())
+            self.assertFalse(checks.exists())
+        # The prefetch resolves every configuration and fails closed: only a failure made purely of variant or
+        # artifact selection (nothing left to fetch) is printed and skipped; refusals and verification always fail.
+        init = (root / lane_dir / "root-dependency-prefetch.init.gradle").read_text()
+        self.assertIn("it.canBeResolved", init)
+        self.assertIn("artifacts.artifactFiles.files", init)
+        self.assertIn("componentFilter { it instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier }", init)
+        self.assertIn("repository.content { excludeGroup('org.jetbrains.kotlin') }", init)
+        self.assertIn("def kind = selectionOnly(failure) ? 'variant selection only' :\n"
+                      "                            localInputOnly(failure) ? 'reads a local input this host lacks' : null\n"
+                      "                        if (kind == null) {\n                            throw new GradleException(", init)
+        self.assertIn("def fetched = !(text =~ /Could not (?:GET|HEAD) '|Received status code|timed out|Connection reset|"
+                      "UnknownHost|ConnectException|SocketException|offline mode/)", init)
+        self.assertIn("def verified = !(text =~ /(?i)verification/)", init)
+        self.assertIn("chain.any { it.class.name == 'org.gradle.api.internal.provider.MissingValueException' }", init)
+        # Every Contract product phase runs offline through the view, after a prefetch in the same job.
+        view_flags = ('--offline \\\n', '--init-script "$PWD/.github/actions/run-ci-lane/maven-central-mirror-offline.init.gradle" ciProductPhase')
+        action = (root / lane_dir / "action.yml").read_text()
+        product = action.split("    - id: contract-product\n", 1)[1].split("    - id: contract-product-shard\n", 1)[0]
+        for flag in view_flags:
+            self.assertIn(flag, product)
+        self.assertEqual(1, product.count("gradle_retry.py ./gradlew"))
+        continuation = (root / ".github/workflows/contract-validation.yml").read_text()
+        phases = continuation.split("gradle_retry.py ./gradlew")[1:]
+        self.assertEqual(3, len(phases))
+        for before, phase in zip(continuation.split("gradle_retry.py ./gradlew")[:-1], phases):
+            self.assertTrue(phase.startswith(" --offline \\\n"), phase[:120])
+            self.assertIn(view_flags[1], phase.split("\n", 2)[1])
+            self.assertTrue(before.rstrip().splitlines()[-2].strip()
+                            == "bash .github/actions/run-ci-lane/root-dependency-prefetch.sh", before[-300:])
 
 
 if __name__ == "__main__":

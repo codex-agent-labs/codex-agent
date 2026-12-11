@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from ci.tests.test_sdk_native_continuation import locator, needs_for
+from ci.tests.upload_retry_shape import collapse
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/product-validation.yml"
@@ -18,7 +19,7 @@ CHILD = WORKFLOW.with_name("sdk-core-validation.yml")
 
 class CoreValidationWorkflowTest(unittest.TestCase):
     def test_cpp_failure_diagnostics_are_scoped_and_collect_both_failures(self):
-        source = WORKFLOW.with_name("portable-reuse-proof.yml").read_text()
+        source = collapse(WORKFLOW.with_name("portable-reuse-proof.yml").read_text())
         block = re.search(r"(?ms)^  cpp-failure-diagnostics:\n.*?(?=^  [a-z][a-z0-9-]*:|\Z)", source)[0]
         for required in ("ci:cpp-failure-diagnostics", "pull_request.base.ref == 'main'", "head.repo.fork == false",
                          "runs-on: windows-2025", "persist-credentials: false", "GIT_CONFIG_VALUE_0: 'false'",
@@ -133,7 +134,7 @@ class CoreValidationWorkflowTest(unittest.TestCase):
             unchanged.assert_called_once()
 
     def test_native_diagnostics_are_narrow_and_collect_before_failure(self):
-        source = WORKFLOW.with_name("portable-reuse-proof.yml").read_text()
+        source = collapse(WORKFLOW.with_name("portable-reuse-proof.yml").read_text())
         block = source.split("  native-validation-diagnostics:\n", 1)[1].split("  windows-control-diagnostics:\n", 1)[0]
         for required in ("ci:native-validation-diagnostics", "pull_request.base.ref == 'main'",
                          "head.repo.fork == false", "persist-credentials: false",
@@ -194,7 +195,7 @@ class CoreValidationWorkflowTest(unittest.TestCase):
 
     def test_windows_controls_use_only_existing_inputs_and_collect_all_outcomes(self):
         from ci.tests import native_windows_diagnostic as diagnostic
-        source = WORKFLOW.with_name("portable-reuse-proof.yml").read_text()
+        source = collapse(WORKFLOW.with_name("portable-reuse-proof.yml").read_text())
         block = source.split("  windows-control-diagnostics:\n", 1)[1].split("  core-validation-diagnostics:\n", 1)[0]
         for required in ("ci:windows-control-diagnostics", "pull_request.base.ref == 'main'",
                          "head.repo.fork == false", "persist-credentials: false",
@@ -208,7 +209,7 @@ class CoreValidationWorkflowTest(unittest.TestCase):
         self.assertEqual(3, block.count("continue-on-error: true"))
         self.assertEqual(2, block.count("if: runner.os == 'Windows'"))
         self.assertNotIn("rust-host-exit", block)  # Existing fifteen exit observations are sufficient.
-        worker = (WORKFLOW.parents[1] / "actions/sdk-native-validation-worker/action.yml").read_text()
+        worker = collapse((WORKFLOW.parents[1] / "actions/sdk-native-validation-worker/action.yml").read_text())
         self.assertIn("python-version: '3.12.10'", block)
         self.assertIn("uses: ./.github/actions/setup-msvc", block)
         rust = re.search(r"uses: dtolnay/rust-toolchain@\w+", block).group()
@@ -461,7 +462,7 @@ class CoreValidationWorkflowTest(unittest.TestCase):
             self.assertTrue((output / "0.log").is_file())
 
     def test_narrow_diagnostics_are_read_only_and_separate_from_product_proofs(self):
-        source = WORKFLOW.with_name("portable-reuse-proof.yml").read_text()
+        source = collapse(WORKFLOW.with_name("portable-reuse-proof.yml").read_text())
         block = source.split("  core-validation-diagnostics:\n", 1)[1].split("  recovery-diagnostics:\n", 1)[0]
         for required in ("ci:core-validation-diagnostics", "pull_request.base.ref == 'main'",
                          "head.repo.fork == false", "persist-credentials: false", "'archiveBodyBytesRead': 0",
@@ -479,7 +480,7 @@ class CoreValidationWorkflowTest(unittest.TestCase):
                          "GITHUB_TOKEN: ${{ github.token }}", "x-ratelimit-remaining", "report_api_error"):
             self.assertIn(required, block)
     def test_wave_thirteen_uses_original_inputs_and_fails_after_collection(self):
-        source = CHILD.read_text()
+        source = collapse(CHILD.read_text())
         self.assertIn("GIT_CONFIG_KEY_0: core.autocrlf", source)
         self.assertIn("GIT_CONFIG_VALUE_0: 'false'", source)
 
@@ -488,7 +489,7 @@ class CoreValidationWorkflowTest(unittest.TestCase):
             self.assertIsNotNone(found, name)
             return found[0]
 
-        parent = WORKFLOW.read_text()
+        parent = collapse(WORKFLOW.read_text())
         plan, worker, collect, result = (job(name) for name in (
             "sdk-core-validation-plan", "sdk-core-validation", "sdk-collect-13",
             "sdk-core-validation-result"))
@@ -519,7 +520,7 @@ class CoreValidationWorkflowTest(unittest.TestCase):
         self.assertIn("select_native_state(needs, stage='core-validation')", result)
 
     def test_child_result_rejoins_package_parent_before_selection(self):
-        block = CHILD.read_text().split("  sdk-core-validation-result:\n", 1)[1]
+        block = collapse(CHILD.read_text()).split("  sdk-core-validation-result:\n", 1)[1]
         script = textwrap.dedent(block.split("          python3 - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
         for required in (False, True):
             needs = needs_for("core-validation", required=required, state=locator("12", "0"))

@@ -141,7 +141,25 @@ jobs:
             printf 'keyring_sha256=%s\n' "$KEYRING_SHA256"
             printf 'keys_inventory_sha256=%s\n' "$KEYS_INVENTORY_SHA256"
           } >> "$GITHUB_OUTPUT"
-      - name: Check out reviewed Runtime delegate source
+      - id: checkout-1
+        continue-on-error: true
+        name: Check out reviewed Runtime delegate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ steps.approval.outputs.source_sha }}
+          path: trusted-source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-1 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-1-retry
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        name: Check out reviewed Runtime delegate source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
@@ -173,7 +191,8 @@ jobs:
           printf 'inventory_sha256=%s\n' "$(jq -er '.inventorySha256' "$RUNNER_TEMP/runtime-root-result.json")" >> "$GITHUB_OUTPUT"
           printf 'root_fingerprint=%s\n' "$(jq -er '.rootFingerprint' "$RUNNER_TEMP/runtime-root-result.json")" >> "$GITHUB_OUTPUT"
       - name: Preserve detached root delegation
-        id: upload
+        id: upload-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -183,6 +202,39 @@ jobs:
           path: ${{ runner.temp }}/runtime-root-delegation
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-retry
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        name: Preserve detached root delegation
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-runtime-root-delegation-${{ steps.approval.outputs.validationTree }}-attestation-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-root-delegation
+          compression-level: 0
+          retention-days: 90
+      - id: upload
+        if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   capture:
     name: runtime-library-original-capture
@@ -202,7 +254,9 @@ jobs:
           [[ "$CONTROL_SHA256" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
           test -n "$CONTROL_JSON"
           test "sha256:$(printf '%s\n' "$CONTROL_JSON" | sha256sum | cut -d ' ' -f 1)" = "$CONTROL_SHA256"
-      - name: Check out reviewed no-secret Runtime observer
+      - id: checkout-2
+        continue-on-error: true
+        name: Check out reviewed no-secret Runtime observer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
@@ -210,7 +264,41 @@ jobs:
           path: trusted-source
           fetch-depth: 0
           persist-credentials: false
-      - name: Check out exact validated source tree as data
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-2 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-2-retry
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        name: Check out reviewed no-secret Runtime observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ needs.delegate.outputs.source_sha }}
+          path: trusted-source
+          fetch-depth: 0
+          persist-credentials: false
+      - id: checkout-3
+        continue-on-error: true
+        name: Check out exact validated source tree as data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ needs.delegate.outputs.validation_commit }}
+          path: validation-source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-3.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-3 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-3-retry
+        if: ${{ !cancelled() && steps.checkout-3.outcome == 'failure' }}
+        name: Check out exact validated source tree as data
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
@@ -303,7 +391,8 @@ jobs:
               output.write('inventory_sha256=' + sha256_bytes(canonical_json_bytes(inventory)) + '\n')
           PY
       - name: Preserve exact captured original transport
-        id: upload
+        id: upload-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -313,6 +402,39 @@ jobs:
           path: ${{ runner.temp }}/runtime-phase10-capture
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-retry
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        name: Preserve exact captured original transport
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-runtime-library-original-${{ needs.delegate.outputs.validation_commit }}-attestation-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-phase10-capture
+          compression-level: 0
+          retention-days: 90
+      - id: upload
+        if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   authorize:
     name: runtime-library-release-authorizations
@@ -356,7 +478,25 @@ jobs:
             printf 'source_sha=%s\n' "$SOURCE_SHA"
             printf 'root_sha256=%s\n' "$ROOT_SHA256"
           } >> "$GITHUB_OUTPUT"
-      - name: Check out reviewed Runtime release verifier and signer
+      - id: checkout-4
+        continue-on-error: true
+        name: Check out reviewed Runtime release verifier and signer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ steps.approval.outputs.source_sha }}
+          path: trusted-source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-4.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-4 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-4-retry
+        if: ${{ !cancelled() && steps.checkout-4.outcome == 'failure' }}
+        name: Check out reviewed Runtime release verifier and signer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
@@ -421,7 +561,8 @@ jobs:
             "${projection[@]}" > "$RUNNER_TEMP/runtime-library-result.json"
           test "$(jq -er '.delegationInventorySha256' "$RUNNER_TEMP/runtime-library-result.json")" = "$DELEGATION_INVENTORY_SHA256"
       - name: Preserve exact external five-library authorization evidence
-        id: upload
+        id: upload-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -431,6 +572,39 @@ jobs:
           path: ${{ runner.temp }}/runtime-library-authorizations
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-retry
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        name: Preserve exact external five-library authorization evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: codex-agent-runtime-library-authorizations-${{ needs.delegate.outputs.validation_commit }}-attestation-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-library-authorizations
+          compression-level: 0
+          retention-days: 90
+      - id: upload
+        if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   capture-imported:
     name: runtime-library-imported-original-capture
@@ -458,7 +632,25 @@ jobs:
           test "sha256:$(sha256sum "$RUNNER_TEMP/imported-control.json" | cut -d ' ' -f 1)" = "$CONTROL_SHA256"
           test "$(jq -er '.trustedSourceCommit' "$RUNNER_TEMP/imported-control.json")" = "$SOURCE_SHA"
           printf 'source_sha=%s\ncontrol_sha256=%s\n' "$SOURCE_SHA" "$CONTROL_SHA256" >> "$GITHUB_OUTPUT"
-      - name: Check out independently pinned imported-original observer
+      - id: checkout-5
+        continue-on-error: true
+        name: Check out independently pinned imported-original observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ steps.approval.outputs.source_sha }}
+          path: trusted-source
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-5.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-5 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-5-retry
+        if: ${{ !cancelled() && steps.checkout-5.outcome == 'failure' }}
+        name: Check out independently pinned imported-original observer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
@@ -485,7 +677,8 @@ jobs:
           fi
       - name: Preserve unique immutable inputs once
         if: steps.intake.outputs.artifact_id == ''
-        id: upload
+        id: upload-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -495,9 +688,62 @@ jobs:
           path: ${{ runner.temp }}/imported-capture
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-retry
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        name: Preserve unique immutable inputs once
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: runtime-imported-validation-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/imported-capture
+          compression-level: 0
+          retention-days: 90
+      - id: upload
+        if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
-      - name: Preserve small imported verification timings and failure diagnostics
+      - id: upload-artifact-1
+        name: Preserve small imported verification timings and failure diagnostics
         if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: ignore
+          overwrite: false
+          name: runtime-imported-capture-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/imported-intake-result.json
+            ${{ runner.temp }}/imported-intake-error.txt
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-1-retry
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        name: Preserve small imported verification timings and failure diagnostics
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: ignore
@@ -536,7 +782,25 @@ jobs:
           printf '%s\n' "$CONTROL_JSON" > "$RUNNER_TEMP/imported-control.json"
           test "sha256:$(sha256sum "$RUNNER_TEMP/imported-control.json" | cut -d ' ' -f 1)" = "$CONTROL_SHA256"
           printf 'source_sha=%s\n' "$SOURCE_SHA" >> "$GITHUB_OUTPUT"
-      - name: Check out the exact original verifier and separate library signer
+      - id: checkout-6
+        continue-on-error: true
+        name: Check out the exact original verifier and separate library signer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: codex-agent-labs/codex-agent
+          ref: ${{ steps.approval.outputs.source_sha }}
+          path: trusted-source
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-6.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-6 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-6-retry
+        if: ${{ !cancelled() && steps.checkout-6.outcome == 'failure' }}
+        name: Check out the exact original verifier and separate library signer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: codex-agent-labs/codex-agent
@@ -585,7 +849,8 @@ jobs:
             --expected-root-public-key-sha256 "$ROOT_SHA256" \
             --release-private-key "$RUNNER_TEMP/imported-product-key" > "$RUNNER_TEMP/imported-library-result.json" 2> "$RUNNER_TEMP/imported-library-error.txt"
       - name: Preserve real exact-library authorizations and unchanged public delegation
-        id: upload
+        id: upload-first
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
@@ -595,9 +860,64 @@ jobs:
           path: ${{ runner.temp }}/imported-library-authorizations
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-retry
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        name: Preserve real exact-library authorizations and unchanged public delegation
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: true
+          name: runtime-imported-library-authorizations-${{ needs.capture-imported.outputs.source_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/imported-library-authorizations
+          compression-level: 0
+          retention-days: 90
+      - id: upload
+        if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
-      - name: Preserve small imported verification timings and failure diagnostics
+      - id: upload-artifact-2
+        name: Preserve small imported verification timings and failure diagnostics
         if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: ignore
+          overwrite: false
+          name: runtime-imported-authorization-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/imported-materialization-result.json
+            ${{ runner.temp }}/imported-materialization-error.txt
+            ${{ runner.temp }}/imported-library-result.json
+            ${{ runner.temp }}/imported-library-error.txt
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-2 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-2-retry
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        name: Preserve small imported verification timings and failure diagnostics
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: ignore

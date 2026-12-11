@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import unittest
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,8 +20,8 @@ def workflow_job(source: str, name: str) -> str:
 class ContractAttestationWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.workflow = (ROOT / ".github/workflows/contract-validation.yml").read_text(encoding="utf-8")
-        cls.parent = (ROOT / ".github/workflows/product-validation.yml").read_text(encoding="utf-8")
+        cls.workflow = collapse((ROOT / ".github/workflows/contract-validation.yml").read_text(encoding="utf-8"))
+        cls.parent = collapse((ROOT / ".github/workflows/product-validation.yml").read_text(encoding="utf-8"))
         cls.job = workflow_job(cls.workflow, "contract-attestation")
         cls.gate = workflow_job(cls.parent, "merge-gate")
 
@@ -104,7 +105,7 @@ class ContractAttestationWorkflowTest(unittest.TestCase):
         self.assertIn("type: string", declaration.group("body"))
         self.assertIn("TRUSTED_WORKFLOW_SHA: ${{ inputs.trustedWorkflowSha }}", self.job)
         self.assertIn('--trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA"', self.job)
-        caller = workflow_job((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"), "product-validation")
+        caller = workflow_job(collapse((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")), "product-validation")
         self.assertIn("uses: codex-agent-labs/codex-agent/.github/workflows/product-validation.yml@reuse-authority", caller)
         self.assertNotIn("trustedWorkflowSha:", caller)
         parent = workflow_job(self.parent, "contract-validation")

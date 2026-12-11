@@ -15,6 +15,7 @@ import io
 import os
 import socket
 import stat
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -30,6 +31,10 @@ _READ_AHEAD = 256 * 1024
 _DOWNLOAD_BLOCK_BYTES = 32 * 1024 * 1024
 _PARALLEL_DOWNLOAD_MIN_BYTES = 256 * 1024 * 1024
 
+
+# S71 job 145894847852: a macOS runner's DNS failed for longer than the old 1+2 s of range retries.
+# Same transient budget as product_reuse.api_json; rate-limit waits are bounded separately.
+_RANGE_NETWORK_DELAYS = (1, 2, 4, 8, 16, 30, 30)
 
 class _Archive(io.RawIOBase):
     def __init__(self, artifact, token, *, max_bytes=16 * 1024**3):
@@ -100,7 +105,9 @@ class _Archive(io.RawIOBase):
                     'Authorization': f'Bearer {token_for(url, self.token)}', 'X-GitHub-Api-Version': '2022-11-28'})
             return self.opener.open(urllib.request.Request(url, headers=request_headers), timeout=60)
         waited_for_reset = False
-        for attempt in range(3):
+        secondary_waits = 0
+        attempt = 0
+        while attempt <= len(_RANGE_NETWORK_DELAYS):
             try:
                 try:
                     response = open_range(self.download_url)
@@ -133,18 +140,33 @@ class _Archive(io.RawIOBase):
                         raise http.client.IncompleteRead(bytes(raw), size - len(raw))
                     return bytes(raw)
             except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead) as error:
-                from product_reuse import _primary_rate_limit_delay
+                from product_reuse import (_primary_rate_limit_delay, _secondary_rate_limit_delay,
+                                           _SECONDARY_RATE_LIMIT_WAITS)
                 from runtime_reference_transport import count
                 delay = None if waited_for_reset else _primary_rate_limit_delay(error)
+                # S50: a secondary limit (429 from the API or its signed transport host) backs off
+                # without consuming a transient attempt; its waits are bounded separately.
+                secondary = (None if delay is not None or secondary_waits >= _SECONDARY_RATE_LIMIT_WAITS
+                             else _secondary_rate_limit_delay(error, secondary_waits))
+                if secondary is not None:
+                    report_api_error(error)
+                    error.close()
+                    secondary_waits += 1
+                    count('secondaryRateLimitRetries')
+                    count('secondaryRateLimitWaitSeconds', secondary)
+                    print(f'github-api-rate-limit: waiting {secondary:.3f}s for a secondary rate limit on an archive'
+                          f' range (wait {secondary_waits}/{_SECONDARY_RATE_LIMIT_WAITS})', file=sys.stderr, flush=True)
+                    time.sleep(secondary)
+                    continue
                 transient = (isinstance(error, (TimeoutError, ConnectionError, http.client.IncompleteRead))
                     or isinstance(error, urllib.error.HTTPError) and error.code in {408, 500, 502, 503, 504}
                     or isinstance(error, urllib.error.URLError)
                     and isinstance(error.reason, (TimeoutError, ConnectionError, socket.gaierror)))
                 if isinstance(error, urllib.error.HTTPError):
-                    if delay is not None and attempt < 2:
+                    if delay is not None and attempt < len(_RANGE_NETWORK_DELAYS):
                         report_api_error(error)
                     error.close()
-                if not transient and delay is None or attempt == 2:
+                if not transient and delay is None or attempt == len(_RANGE_NETWORK_DELAYS):
                     if isinstance(error, http.client.IncompleteRead):
                         raise ValueError(f'Reference archive range was truncated: received {len(error.partial)}, '
                                          f'expected {size}; range {begin}-{end}, attempts {attempt + 1}') from error
@@ -153,7 +175,8 @@ class _Archive(io.RawIOBase):
                     waited_for_reset = True
                     count('primaryRateLimitRetries')
                     count('primaryRateLimitWaitSeconds', delay)
-                time.sleep(2 ** attempt if delay is None else delay)
+                time.sleep(_RANGE_NETWORK_DELAYS[attempt] if delay is None else delay)
+                attempt += 1
 
 
 def download_archive(artifact, token, destination, *, max_bytes):

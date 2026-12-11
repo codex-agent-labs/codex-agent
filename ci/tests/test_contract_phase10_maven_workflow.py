@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,7 +18,7 @@ CHILD = ROOT / ".github/workflows/contract-validation.yml"
 
 class ContractPhase10MavenWorkflowTest(unittest.TestCase):
     def test_unsigned_original_inputs_are_exported_from_contract_child(self):
-        child = CHILD.read_text(encoding="utf-8")
+        child = collapse(CHILD.read_text(encoding="utf-8"))
         self.assertIn("contract_attestation_inputs_artifact_id:\n"
                       "        value: ${{ jobs.contract-continuation.outputs.attestation_inputs_id }}", child)
         self.assertIn("contract_attestation_inputs_artifact_sha256:\n"
@@ -26,7 +27,7 @@ class ContractPhase10MavenWorkflowTest(unittest.TestCase):
                       "        value: ${{ jobs.contract-continuation.outputs.contract_version }}", child)
 
     def test_missing_or_substituted_protected_authority_stops_before_checkout(self):
-        workflow = WORKFLOW.read_text(encoding="utf-8")
+        workflow = collapse(WORKFLOW.read_text(encoding="utf-8"))
         step = workflow.split("      - name: Require protected Contract signer authority before checkout\n", 1)[1]
         script = textwrap.dedent(step.split("        run: |\n", 1)[1].split(
             "      - name: Check out reviewed Contract verifier and signer\n", 1,
@@ -76,7 +77,7 @@ class ContractPhase10MavenWorkflowTest(unittest.TestCase):
                         output.unlink()
 
     def test_external_sidecar_tree_is_uploaded_for_the_record_carrier(self):
-        workflow = WORKFLOW.read_text(encoding="utf-8")
+        workflow = collapse(WORKFLOW.read_text(encoding="utf-8"))
         self.assertIn("  workflow_call:\n", workflow)
         self.assertNotIn("  workflow_dispatch:\n", workflow)
         self.assertIn("    environment: product-attestation\n", workflow)
@@ -86,6 +87,12 @@ class ContractPhase10MavenWorkflowTest(unittest.TestCase):
         self.assertIn('test "$CALLER_SOURCE_SHA" = "$PROTECTED_SOURCE_SHA"', workflow)
         self.assertIn('test "$CALLER_PGP_KEY_SHA256" = "$PROTECTED_PGP_KEY_SHA256"', workflow)
         self.assertIn("ref: ${{ steps.authority.outputs.source_sha }}", workflow)
+        # The original Contract run pins contract-validation at the publisher revision,
+        # never at the reviewed source revision (they differ after every rotation).
+        self.assertIn("TRUSTED_WORKFLOW_SHA: ${{ inputs.trustedWorkflowSha }}", workflow)
+        self.assertIn('--trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA"', workflow)
+        self.assertNotIn('--trusted-workflow-sha "$TRUSTED_SOURCE_SHA"', workflow)
+        self.assertIn('[[ "$TRUSTED_WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1', workflow)
         self.assertIn("--artifact-id \"$CONTRACT_INPUTS_ID\"", workflow)
         self.assertIn("--artifact-sha256 \"$CONTRACT_INPUTS_SHA256\"", workflow)
         self.assertIn("--expected-pgp-key-sha256 \"$EXPECTED_PGP_KEY_SHA256\"", workflow)
@@ -101,7 +108,7 @@ class ContractPhase10MavenWorkflowTest(unittest.TestCase):
                        "${{ fromJSON(inputs.planOutputs).validation_tree }}-attempt-"
                        "${{ github.run_attempt }}")
         self.assertIn("name: " + producer_name, workflow)
-        record = RECORD.read_text(encoding="utf-8")
+        record = collapse(RECORD.read_text(encoding="utf-8"))
         self.assertIn("name: " + record_name, record)
         self.assertNotIn("name: " + producer_name, record)
         self.assertNotIn("name: " + record_name, workflow)

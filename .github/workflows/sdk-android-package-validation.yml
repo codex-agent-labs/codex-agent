@@ -92,7 +92,22 @@ jobs:
       package_artifact_id: ${{ steps.qualified.outcome == 'success' && steps.qualified-upload.outcome == 'success' && steps.qualified-upload.outputs.artifact-id || steps.package.outputs.package-artifact-id }}
       package_artifact_sha256: ${{ steps.qualified.outcome == 'success' && steps.qualified-upload.outcome == 'success' && steps.qualified-upload.outputs.artifact-digest != '' && format('sha256:{0}', steps.qualified-upload.outputs.artifact-digest) || steps.package.outputs.package-artifact-sha256 }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-1
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-1 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-1-retry
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -319,8 +334,9 @@ jobs:
               --sdk-validation-tooling "${{ steps.tooling.outputs.tooling-policy }}" \
               --sdk-apple-validation-policy "${{ steps.tooling.outputs.apple-policy }}" \
               "${policy[@]}"
-      - id: qualified-upload
+      - id: qualified-upload-first
         if: always() && steps.qualified.outcome != 'skipped' && steps.policy.outcome == 'success'
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-sdk-worker-sdk-android-package-android-${{ steps.policy.outputs.key_hex }}-${{ fromJSON(inputs.planOutputs).validation_tree }}-attempt-${{ github.run_attempt }}
@@ -330,6 +346,38 @@ jobs:
           include-hidden-files: true
           compression-level: 0
           retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.qualified-upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: qualified-upload-first failed; retrying in 30s'
+          sleep 30
+      - id: qualified-upload-retry
+        if: ${{ !cancelled() && steps.qualified-upload-first.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-sdk-worker-sdk-android-package-android-${{ steps.policy.outputs.key_hex }}-${{ fromJSON(inputs.planOutputs).validation_tree }}-attempt-${{ github.run_attempt }}
+          path: build/sdk-android-maven-worker
+          if-no-files-found: warn
+          overwrite: false
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 90
+      - id: qualified-upload
+        if: ${{ !cancelled() && steps.qualified-upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.qualified-upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.qualified-upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.qualified-upload-first.outcome == 'success' && steps.qualified-upload-first.outputs.artifact-id || steps.qualified-upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.qualified-upload-first.outcome == 'success' && steps.qualified-upload-first.outputs.artifact-digest || steps.qualified-upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.qualified-upload-first.outcome == 'success' && steps.qualified-upload-first.outputs.artifact-url || steps.qualified-upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: qualified-upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
 
   sdk-collect-16:
     needs: [sdk-android-package]
@@ -347,7 +395,22 @@ jobs:
       artifact_digest: ${{ steps.collect.outputs.artifact-sha256 }}
       wave_failed: ${{ steps.collect.outputs.wave-failed }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-2
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-2 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-2-retry
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -409,7 +472,22 @@ jobs:
       package_artifact_id: ${{ steps.result.outcome == 'success' && needs.sdk-android-package.result == 'success' && needs.sdk-android-package.outputs.package_artifact_id || '' }}
       package_artifact_sha256: ${{ steps.result.outcome == 'success' && needs.sdk-android-package.result == 'success' && needs.sdk-android-package.outputs.package_artifact_sha256 || '' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-3
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-3.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-3 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-3-retry
+        if: ${{ !cancelled() && steps.checkout-3.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0

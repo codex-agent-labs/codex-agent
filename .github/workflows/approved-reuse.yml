@@ -25,13 +25,45 @@ jobs:
       REUSE_AUTHORITY_READ_TOKEN: ${{ secrets.authority_read_token }}
       GITHUB_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-1
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           path: product
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-1 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-1-retry
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: product
+          fetch-depth: 0
+          persist-credentials: false
+      - id: checkout-2
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ fromJSON(toJSON(job)).workflow_repository }}
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha }}
+          path: authority
+          persist-credentials: false
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-2 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-2-retry
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ fromJSON(toJSON(job)).workflow_repository }}
           ref: ${{ fromJSON(toJSON(job)).workflow_sha }}
@@ -104,8 +136,35 @@ jobs:
           assert proof['completedFrozenPhases'] == 50 and proof['completedSdkPhases'] == 1
           assert proof['productBodiesDownloaded'] == 0
           PY_CHECK
-      - name: Independently preserve current proof and acquisition provenance
+      - id: upload-artifact-1
+        name: Independently preserve current proof and acquisition provenance
         if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: approved-reuse-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.PROOF_WORK }}/setup.json
+            ${{ env.PROOF_WORK }}/restore.json
+            ${{ env.PROOF_WORK }}/verify.json
+            ${{ env.PROOF_WORK }}/cache-restore.json
+            ${{ env.PROOF_WORK }}/proof/prepare.json
+            ${{ env.PROOF_WORK }}/proof/proof.json
+            ${{ env.PROOF_WORK }}/compiled-plumbing/.github/workflows/portable-reuse-proof.yml
+            ${{ env.PROOF_WORK }}/compiled-plumbing/.github/workflows/reuse-qualification.yml
+            ${{ env.PROOF_WORK }}/compiled-plumbing/.github/workflows/hosted-reuse-cache-proof.yml
+            ${{ env.PROOF_WORK }}/compiled-plumbing/.github/actions/restore-reuse-qualification/action.yml
+          include-hidden-files: true
+          if-no-files-found: error
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-1-retry
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        name: Independently preserve current proof and acquisition provenance
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: approved-reuse-proof-${{ github.run_id }}-${{ github.run_attempt }}

@@ -1595,6 +1595,8 @@ class ProductSelectionTest(unittest.TestCase):
             "gradle/kotlin-js-store/wasm/package-lock.json": "node-wasm",
             "runtime/gradle/kotlin-js-store/package-lock.json": "node-js",
             "runtime/gradle/kotlin-js-store/wasm/package-lock.json": "node-wasm",
+            "runtime/gradle/kotlin-js-store/wasm-tooling/package.json": "node-wasm",
+            "runtime/gradle/kotlin-js-store/wasm-tooling/package-lock.json": "node-wasm",
         }
         for path, owner in cases.items():
             with self.subTest(path=path):

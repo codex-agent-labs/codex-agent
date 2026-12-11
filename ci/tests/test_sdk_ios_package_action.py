@@ -9,6 +9,7 @@ import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,7 +21,7 @@ TREE = "b" * 40
 class SdkIosPackageActionTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.action = (ROOT / ".github/actions/sdk-ios-package-worker/action.yml").read_text()
+        cls.action = collapse((ROOT / ".github/actions/sdk-ios-package-worker/action.yml").read_text())
 
     def block(self, step):
         match = re.search(rf"(?ms)^    - id: {re.escape(step)}\n.*?(?=^    - |\Z)", self.action)

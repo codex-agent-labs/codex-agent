@@ -5,6 +5,7 @@ import re
 import unittest
 
 from ci.tests.test_contract_attestation_workflow import workflow_job
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -24,12 +25,12 @@ def job_steps(job: str) -> list[str]:
 class RuntimeSigningWorkflowIsolationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.source = (ROOT / ".github/workflows/product-validation.yml").read_text(encoding="utf-8")
+        cls.source = collapse((ROOT / ".github/workflows/product-validation.yml").read_text(encoding="utf-8"))
         cls.native_prepare = workflow_job(cls.source, "runtime-signing-prepare-native")
         cls.aggregate_prepare = workflow_job(cls.source, "runtime-signing-prepare-aggregate")
         cls.native_signer = workflow_job(cls.source, "runtime-native-attestation")
         cls.aggregate_signer = workflow_job(cls.source, "runtime-aggregate-attestation")
-        cls.action = (ROOT / ".github/actions/prepare-runtime-signing/action.yml").read_text(encoding="utf-8")
+        cls.action = collapse((ROOT / ".github/actions/prepare-runtime-signing/action.yml").read_text(encoding="utf-8"))
 
     def test_preparation_jobs_are_non_secret_pinned_and_gated_before_execution(self):
         cases = (
