@@ -235,6 +235,64 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
         self.assertIn('forced=(--production-only)', action)
 
 
+    def test_android_lane_builds_strictly_against_the_reviewed_root_pins(self):
+        # S88 (job 149666893413): Maven Central refused the android lane's unverified root build (HTTP 429) for the
+        # whole 30-minute retry window. The lane's one build now runs strictly, mirror first (gradle_retry.py), with
+        # the reviewed root pins installed only while it runs; the pins hold the aapt2 binary that the Android Gradle
+        # plugin resolves only at execution time, for every runner OS.
+        root = WORKFLOW.parents[2]
+        lane_dir = ".github/actions/run-ci-lane"
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary).resolve()
+            (work / lane_dir).mkdir(parents=True)
+            (work / "ci").mkdir()
+            (work / "gradle").mkdir()
+            for name in ("ci/run-lane.sh", f"{lane_dir}/strict-root-build.sh"):
+                (work / name).write_text((root / name).read_text())
+            (work / lane_dir / "root-configuration-verification-metadata.xml").write_text("<reviewed root pins/>\n")
+            installed = work / "gradle/verification-metadata.xml"
+            checks = work / "checks"
+            bin_dir = work / "bin"
+            bin_dir.mkdir()
+            checker = bin_dir / "python3"
+            checker.write_text('#!/bin/sh\nprintf "%s pins=%s\\n" "$*" "$(cat gradle/verification-metadata.xml '
+                               '2>/dev/null || echo none)" >> "' + str(checks) + '"\n')
+            checker.chmod(0o755)
+            args = f"--build-cache --parallel --stacktrace -PcodexAgent.candidateCommit={'c' * 40} -PcodexAgent.candidateTree={'t' * 40}"
+            strict = f"-B {lane_dir}/gradle_retry.py ./gradlew --dependency-verification=strict"
+            for build, test, metadata, tasks in (
+                    ("true", "false", "false", ":codex-agent-runtime-android:assembleRelease "
+                     ":tooling:android-runtime-evidence:assembleDebug :tooling:android-runtime-evidence:assembleDebugAndroidTest"),
+                    ("true", "true", "true", ":codex-agent-runtime-android:assembleRelease "
+                     ":tooling:android-runtime-evidence:assembleDebug :tooling:android-runtime-evidence:assembleDebugAndroidTest "
+                     ":codex-agent-runtime-android:testDebugUnitTest :codex-agent-runtime-android:lintRelease")):
+                with self.subTest(build=build, test=test, metadata=metadata):
+                    checks.unlink(missing_ok=True)
+                    environment = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+                                   "CI_LANE_BUILD": build, "CI_LANE_TEST": test, "CI_LANE_METADATA": metadata,
+                                   "CI_VALIDATION_COMMIT": "c" * 40, "CI_VALIDATION_TREE": "t" * 40}
+                    subprocess.run(["bash", "ci/run-lane.sh", "android"], cwd=work, env=environment, check=True)
+                    self.assertEqual(f"{strict} {tasks} {args} pins=<reviewed root pins/>\n", checks.read_text())
+                    self.assertFalse(installed.exists())
+            # A failed build removes the pins and fails the lane; existing build policy is refused and preserved.
+            checks.unlink()
+            checker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "' + str(checks) + '"\nexit 7\n')
+            lane = ["bash", "ci/run-lane.sh", "android"]
+            self.assertEqual(7, subprocess.run(lane, cwd=work, env=environment).returncode)
+            self.assertFalse(installed.exists())
+            checks.unlink()
+            installed.write_text("stale pins\n")
+            self.assertNotEqual(0, subprocess.run(lane, cwd=work, env=environment).returncode)
+            self.assertEqual("stale pins\n", installed.read_text())
+            self.assertFalse(checks.exists())
+        pins = (root / lane_dir / "root-configuration-verification-metadata.xml").read_text()
+        component = pins.split('<component group="com.android.tools.build" name="aapt2" version="9.2.1-15009934">', 1)[1]
+        component = component.split("</component>", 1)[0]
+        for name in ("linux.jar", "osx.jar", "windows.jar"):
+            self.assertRegex(component, rf'<artifact name="aapt2-9\.2\.1-15009934-{name.replace(".", "[.]")}">\s*'
+                                        r'<sha256 value="[0-9a-f]{64}"')
+        self.assertIn('<artifact name="aapt2-9.2.1-15009934.pom">', component)
+
     def test_contract_path_fetches_strictly_once_then_builds_offline(self):
         # S85 (job 148272987410; S58 job 144603739802): Maven Central refused the unverified Contract root build for
         # 30 min. Each Contract-path job now fetches every root dependency in one strict, mirrored `help` build with

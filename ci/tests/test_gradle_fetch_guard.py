@@ -50,7 +50,7 @@ UNVERIFIED_SHELL = {
     (".github/workflows/sdk-binding-parity.yml",
      './gradlew verifySdkBindingParity -PcodexAgent.sdkBindingEvidenceDirectory="$PWD/$binding_root/m11" '
      '-PcodexAgent.sdkCanonicalApiReport="$PWD/$api_report"'): 1,
-    (RUN_LANE, 'gradlew "${tasks[@]}" "${args[@]}"'): 3,
+    (RUN_LANE, 'gradlew "${tasks[@]}" "${args[@]}"'): 2,
     (RUN_LANE, 'gradlew :codex-agent-runtime-ios:exportCodexAgentIosNativeTestsProof "${args[@]}"'): 1,
     (RUN_LANE, "gradlew :codex-agent-runtime-ios:verifyAppleToolchain "
                ":codex-agent-runtime-ios:exportCodexAgentIosArm64RustSlice \"${args[@]}\""): 1,
@@ -69,7 +69,7 @@ UNVERIFIED_SHELL = {
     (RUN_LANE, 'gradlew verifyStagedKmpConsumerNodeJs "${args[@]}" ;;'): 1,
     (RUN_LANE, 'gradlew verifyStagedKmpConsumerNodeWasm "${args[@]}" ;;'): 1,
 }
-UNVERIFIED_SHELL_CEILING = 25
+UNVERIFIED_SHELL_CEILING = 24
 
 # Python launchers that receive the wrapper from a delegating site: (file, function) and the strict or
 # offline argument their command must carry.

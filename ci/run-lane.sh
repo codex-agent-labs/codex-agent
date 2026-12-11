@@ -54,7 +54,10 @@ case "$lane" in
     )
     [ "$test_lane" != true ] || tasks+=(:codex-agent-runtime-android:testDebugUnitTest)
     [ "$metadata" != true ] || tasks+=(:codex-agent-runtime-android:lintRelease)
-    gradlew "${tasks[@]}" "${args[@]}"
+    # S88 (job 149666893413): Maven Central refused this unverified build (HTTP 429) for the whole retry window. It
+    # now runs strictly against the reviewed root pins, mirror first (strict-root-build.sh); the pins cover every
+    # task above, including the aapt2 binary the Android Gradle plugin resolves only at execution time.
+    bash .github/actions/run-ci-lane/strict-root-build.sh "${tasks[@]}" "${args[@]}"
     ;;
   ios-native-tests)
     [ "$test_lane" != true ] || gradlew :codex-agent-runtime-ios:exportCodexAgentIosNativeTestsProof "${args[@]}"
