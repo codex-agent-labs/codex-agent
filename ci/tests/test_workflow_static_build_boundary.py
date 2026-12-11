@@ -1,7 +1,10 @@
 """Structural workflow-lint build-boundary checks; not compiler execution evidence."""
 
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import unittest
 
 
@@ -68,8 +71,9 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
 
     def test_workflow_build_logic_runs_only_the_guarded_standalone_build_logic_tests(self):
         normalized = " ".join(self.job.split())
-        self.assertEqual(1, self.job.count("./gradlew"))
-        self.assertIn("  python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g", self.job)
+        # S90: the job starts Gradle only through the shared strict root prefetch and the suite runner.
+        self.assertEqual(0, self.job.count("./gradlew"))
+        self.assertIn("        run: bash .github/actions/run-ci-lane/root-dependency-prefetch.sh --no-daemon -Pkotlin.daemon.jvmargs=-Xmx2g\n", self.job)
         helper = ".github/actions/run-ci-lane/build-logic-tests.py"
         command = (f'python3 -B {helper} --repository-root "$GITHUB_WORKSPACE" '
                    '--tooling-policy "$TEST_TOOLING_POLICY" --policy-revision "$TEST_POLICY_REVISION"')
@@ -99,13 +103,13 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
         self.assertIn("needs: [plan, contract-validation]", self.job)
         steps = guarded.split("      - ")[1:]
         for marker in ("uses: ./.github/actions/setup-kmp", "id: test-tooling",
-                       "gradle_retry.py ./gradlew help", "id: build-logic"):
+                       "root-dependency-prefetch.sh", "id: build-logic"):
             step, = [step for step in steps if marker in step]
             for guard in ("!inputs.runtimeRecoveryOnly", "!inputs.sdkRecoveryOnly", event, remote):
                 self.assertIn(guard, step.split("\n        run:", 1)[0])
         self.assertNotIn("restore-reuse-qualification@", self.job)
-        self.assertLess(guarded.index("id: test-tooling"), guarded.index("gradle_retry.py ./gradlew help"))
-        self.assertLess(guarded.index("gradle_retry.py ./gradlew help"), guarded.index("id: build-logic"))
+        self.assertLess(guarded.index("id: test-tooling"), guarded.index("root-dependency-prefetch.sh"))
+        self.assertLess(guarded.index("root-dependency-prefetch.sh"), guarded.index("id: build-logic"))
         capture, = [step for step in steps if "id: test-tooling" in step]
         for field, output in (("artifact-id", "tooling_artifact_id"),
                               ("artifact-sha256", "tooling_artifact_sha256"),
@@ -122,31 +126,52 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
         self.assertIn("if-no-files-found: error", self.job)
         self.assertIn("overwrite: false", self.job)
 
-    def test_plugin_provisioning_repeats_the_same_command_only_through_the_shared_gradle_retry(self):
-        step = self.job.split("      - name: Provision declared plugins for offline build-logic fixtures\n", 1)[1]
-        step = step.split("\n      - name: ", 1)[0]
+    def test_every_root_dependency_is_prefetched_strictly_without_a_resident_daemon(self):
+        # S71: strictly verified against step-scoped root pins, so the shared retry reads the Central mirror first.
+        # S90 (job 150194343771): nested builds of the checkout and of the copied Contract run offline, so the
+        # prefetch resolves every root configuration (root-dependency-prefetch.sh, as the Contract path does).
         # --no-daemon (D16): the root build daemon must not stay resident beside the build-logic tests.
-        # S67: the shared retry repeats refused fetches (Maven Central 429) with bounded backoff, unchanged.
-        # S71: strictly verified against step-scoped root pins, so the retry reads the Central mirror first.
-        command = ("python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g"
-                   " --no-daemon --no-configuration-cache --dependency-verification=strict --stacktrace")
-        self.assertIn(f"          {command}\n", step + "\n")
-        pins = ".github/actions/run-ci-lane/root-configuration-verification-metadata.xml"
-        self.assertIn(f"          cp {pins} gradle/verification-metadata.xml\n", step)
-        self.assertIn("          test ! -e gradle/verification-metadata.xml\n", step)
-        self.assertIn("          trap 'rm -f gradle/verification-metadata.xml' EXIT\n", step)
-        self.assertLess(step.index("trap 'rm -f"), step.index(command))
-        metadata = (ROOT / pins).read_text(encoding="utf-8")
+        step = self.job.split("      - name: Prefetch every root dependency for offline build-logic fixtures\n", 1)[1]
+        step = step.split("\n      - name: ", 1)[0]
+        run, = [line.strip() for line in step.splitlines() if line.strip().startswith("run: ")]
+        self.assertEqual("run: bash .github/actions/run-ci-lane/root-dependency-prefetch.sh --no-daemon -Pkotlin.daemon.jvmargs=-Xmx2g", run)
+        for forbidden in ("for attempt", "continue-on-error", "timeout-minutes"):
+            self.assertNotIn(forbidden, step)
+        lane = ".github/actions/run-ci-lane"
+        metadata = (ROOT / lane / "root-configuration-verification-metadata.xml").read_text(encoding="utf-8")
         self.assertIn("<verify-metadata>true</verify-metadata>", metadata)
         self.assertNotIn("<trusted-artifacts>", metadata)
-        self.assertNotIn("for attempt", step)
-        self.assertNotIn("continue-on-error", step)
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary).resolve()
+            (work / lane).mkdir(parents=True)
+            (work / "gradle").mkdir()
+            script = f"{lane}/root-dependency-prefetch.sh"
+            (work / script).write_text((ROOT / script).read_text())
+            (work / lane / "root-configuration-verification-metadata.xml").write_text("<reviewed root pins/>\n")
+            bin_dir = work / "bin"
+            bin_dir.mkdir()
+            calls = work / "calls"
+            # Records each launch and whether the reviewed root pins were installed while it ran.
+            (bin_dir / "python3").write_text('#!/bin/sh\nprintf "%s pins=%s\\n" "$*" "$(cat gradle/verification-metadata.xml '
+                                             '2>/dev/null || echo none)" >> "' + str(calls) + '"\nexit "${EXIT:-0}"\n')
+            (bin_dir / "python3").chmod(0o755)
+            environment = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}
+            subprocess.run(["bash", "-e", "-c", run.removeprefix("run: ")], cwd=work, env=environment, check=True)
+            self.assertEqual(f"-B {lane}/gradle_retry.py ./gradlew --dependency-verification=strict --no-configuration-cache "
+                             f"--no-daemon -Pkotlin.daemon.jvmargs=-Xmx2g --init-script {work}/{lane}/root-dependency-prefetch.init.gradle "
+                             "help --stacktrace pins=<reviewed root pins/>\n", calls.read_text())
+            self.assertFalse((work / "gradle/verification-metadata.xml").exists())
+            # A failed fetch fails the step and still removes the pins.
+            failed = subprocess.run(["bash", "-e", "-c", run.removeprefix("run: ")], cwd=work,
+                                    env={**environment, "EXIT": "7"})
+            self.assertEqual(7, failed.returncode)
+            self.assertFalse((work / "gradle/verification-metadata.xml").exists())
 
     def test_build_logic_dependencies_are_prefetched_outside_the_bounded_test_step(self):
         # S49: Maven Central refused (429) longer than the bounded test step's resolution retries.
         prefetch = "      - name: Prefetch build-logic test dependencies into the local Gradle cache\n"
         verify = "      - name: Verify standalone build logic and isolated offline fixtures\n"
-        self.assertLess(self.job.index("      - name: Provision declared plugins for offline build-logic fixtures\n"),
+        self.assertLess(self.job.index("      - name: Prefetch every root dependency for offline build-logic fixtures\n"),
                         self.job.index(prefetch))
         self.assertLess(self.job.index(prefetch), self.job.index(verify))
         step = self.job.split(prefetch, 1)[1].split("\n      - name: ", 1)[0]

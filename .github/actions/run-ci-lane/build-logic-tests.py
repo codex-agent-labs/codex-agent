@@ -119,6 +119,16 @@ class _MemoryMonitor:
 # shared with those nested builds, and a nested build that found the suite's private outputs recorded there deleted
 # them as the previous outputs of a moved task (local proof, 2026-12-10: every main class gone as tests started).
 _SUITES = {"gradle/build-logic": "gradle-build-logic", "runtime/build-logic": "runtime-build-logic"}
+# S90 (job 150194343771): six tests failed on Maven Central 429s. Their nested builds reached the network: online
+# ones declared Maven Central (the Contract fixture's dependency provisioning, the native wrapper dry runs), and offline
+# ones read caches only those online builds would have filled (the imported Java parity build in the suite's Gradle
+# user home, the SDK dispatch dry runs in TestKit's shared default directory). Rule for both suites: every nested
+# build runs --offline, and one that needs repository modules reads the suite's Gradle user home, which the
+# workflow's strict, mirror-first root prefetch (root-dependency-prefetch.sh) and this script's prefetch fill. Every
+# test JVM carries this mark in its environment, which the nested builds it starts inherit; during a suite run a
+# guard in both Gradle user homes they can get (the suite's, and the suite's TestKit directory) fails a marked build
+# that is online, so a new online nested build fails on every run instead of on the day Central refuses it.
+_NESTED_BUILD_MARK = "CODEX_AGENT_BUILD_LOGIC_SUITE_TEST"
 
 
 def _suite_build_directory(repository: Path, suite: str) -> Path:
@@ -132,13 +142,21 @@ def _suite_project_cache_directory(repository: Path, suite: str) -> Path:
     return build.with_name(build.name + "-project-cache")
 
 
+def _suite_test_kit_directory(repository: Path, suite: str) -> Path:
+    # The suite's own TestKit directory (org.gradle.testkit.dir): the Gradle user home of every nested build that
+    # names none, instead of TestKit's shared default under the temporary directory.
+    build = _suite_build_directory(repository, suite)
+    return build.with_name(build.name + "-test-kit")
+
+
 def _groovy_string(text: str) -> str:
     return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
-def _suite_build_init(directory: Path) -> str:
+def _suite_build_init(directory: Path, test_kit: Path) -> str:
     return f"""// Written by build-logic-tests.py: the suite's classes live where no nested build of the checkout writes.
 def suiteBuild = new File({_groovy_string(str(directory))})
+def suiteTestKit = {_groovy_string(str(test_kit))}
 if (gradle.parent == null) {{
     gradle.beforeProject {{ project ->
         if (project == project.rootProject) {{
@@ -147,6 +165,10 @@ if (gradle.parent == null) {{
             project.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {{ test ->
                 test.reports.junitXml.outputLocation.set(new File(standard, 'test-results/' + test.name))
                 test.reports.html.outputLocation.set(new File(standard, 'reports/tests/' + test.name))
+                // S90: the suite's own TestKit directory, and the mark that nested builds started from a test JVM
+                // inherit (the suite's offline guard reads it).
+                test.systemProperty('org.gradle.testkit.dir', suiteTestKit)
+                test.environment('{_NESTED_BUILD_MARK}', 'true')
             }}
         }}
     }}
@@ -162,10 +184,11 @@ def _suite_isolation(repository: Path):
         for suite, name in _SUITES.items():
             directory = _suite_build_directory(repository, suite)
             cache = _suite_project_cache_directory(repository, suite)
-            directory.mkdir(parents=True, exist_ok=True)
-            cache.mkdir(parents=True, exist_ok=True)
+            test_kit = _suite_test_kit_directory(repository, suite)
+            for owned in (directory, cache, test_kit):
+                owned.mkdir(parents=True, exist_ok=True)
             init = Path(temporary) / f"{name}-build-directory.init.gradle"
-            init.write_text(_suite_build_init(directory), encoding="utf-8")
+            init.write_text(_suite_build_init(directory, test_kit), encoding="utf-8")
             arguments[suite] = ["--init-script", str(init), "--project-cache-dir", str(cache)]
         yield arguments
 
@@ -493,6 +516,43 @@ def _offline_mirror_view():
             directory.rmdir()
 
 
+_NESTED_OFFLINE_GUARD_NAME = "codex-agent-build-logic-nested-offline.init.gradle"
+_NESTED_OFFLINE_GUARD = f"""// Written by build-logic-tests.py for one suite run: a nested build of a suite test runs --offline (S90).
+if (System.getenv('{_NESTED_BUILD_MARK}') == 'true' && !gradle.startParameter.offline) {{
+    throw new GradleException('A nested Gradle build of the build-logic suites must run --offline: an online ' +
+        'one reaches Maven Central, which refuses CI runners (S90). One that needs repository modules also ' +
+        'passes --gradle-user-home with GRADLE_USER_HOME, which the strict prefetch filled.')
+}}
+"""
+
+
+@contextlib.contextmanager
+def _nested_offline_guard(repository: Path):
+    """Fail every online nested build of a suite test, for one suite run."""
+    targets = [_gradle_user_home() / "init.d" / _NESTED_OFFLINE_GUARD_NAME]
+    targets += [_suite_test_kit_directory(repository, suite) / "init.d" / _NESTED_OFFLINE_GUARD_NAME
+                for suite in _SUITES]
+    if any(target.exists() or target.is_symlink() for target in targets):
+        raise ValueError("The nested offline guard must not exist outside a suite run")
+    created = []
+    try:
+        for target in targets:
+            if not target.parent.exists():
+                target.parent.mkdir(parents=True)
+                created.append(target.parent)
+            with target.open("x", encoding="utf-8") as handle:
+                handle.write(_NESTED_OFFLINE_GUARD)
+        yield
+    finally:
+        for target in targets:
+            # Only what this run wrote: a target that existed before raised above, before anything was written.
+            if target.is_file() and target.read_text(encoding="utf-8") == _NESTED_OFFLINE_GUARD:
+                target.unlink()
+        for directory in created:
+            if not any(directory.iterdir()):
+                directory.rmdir()
+
+
 def _transient_resolution_failure(text: str) -> bool:
     # One classifier for every CI Gradle retry (gradle_retry.py): refused (429/5xx) or lost (timeout, reset,
     # unknown host) fetches only; test failures and verification refusals never.
@@ -604,7 +664,7 @@ def run(*, repository_root: Path, tooling_policy: Path, policy_revision: str, te
             keys_directory=Path(policy["keysDirectory"]), policy_revision=policy_revision,
             use="full") as jar:
         with _build_logic_verification(repository), _offline_mirror_view(), \
-                _suite_isolation(repository) as isolation, \
+                _suite_isolation(repository) as isolation, _nested_offline_guard(repository), \
                 tempfile.TemporaryDirectory(prefix="build-logic-tests-") as temporary:
             init = Path(temporary) / "verified-tooling.init.gradle"
             init.write_text(_INIT, encoding="utf-8")

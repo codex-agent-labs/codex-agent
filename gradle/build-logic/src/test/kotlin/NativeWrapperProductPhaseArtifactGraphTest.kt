@@ -7,6 +7,8 @@ import kotlin.test.assertTrue
 import org.gradle.testkit.runner.GradleRunner
 
 class NativeWrapperProductPhaseArtifactGraphTest {
+    // Nested builds of the checkout run offline from the suite's prefetched Gradle user home (S90).
+    private val gradleUserHome = System.getenv("GRADLE_USER_HOME") ?: File(System.getProperty("user.home"), ".gradle").path
     @Test
     fun `CSharp package imports an authenticated binary and cannot compile`() {
         val binary = sdk.substringAfter("val csharpBinaryPhaseRoot =")
@@ -234,6 +236,8 @@ class NativeWrapperProductPhaseArtifactGraphTest {
                     "-PcodexAgent.candidateCommit=${"a".repeat(40)}",
                     "-PcodexAgent.candidateTree=${"b".repeat(40)}",
                     "--dry-run",
+                    "--offline",
+                    "--gradle-user-home", gradleUserHome,
                     "--console=plain",
                     "--stacktrace",
                 )
@@ -293,6 +297,8 @@ class NativeWrapperProductPhaseArtifactGraphTest {
                     "-PcodexAgent.sdkCoreBinaryStageRoot=${missing.absolutePath}",
                     "-PcodexAgent.candidateCommit=${"a".repeat(40)}",
                     "-PcodexAgent.candidateTree=${"c".repeat(40)}",
+                    "--offline",
+                    "--gradle-user-home", gradleUserHome,
                     "--console=plain",
                     "--stacktrace",
                 )

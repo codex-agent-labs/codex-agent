@@ -144,6 +144,7 @@ class RepositoryVerificationTasksTest {
         .withPluginClasspath()
 
     private fun arguments(vararg tasks: String) = tasks.toList() + listOf(
+        "--offline",
         "--configuration-cache",
         "--configuration-cache-problems=fail",
         "--console=plain",

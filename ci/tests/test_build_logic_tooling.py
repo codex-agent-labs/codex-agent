@@ -20,6 +20,10 @@ runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 
 
+def _suite_init(root, suite):
+    return runner._suite_build_init(runner._suite_build_directory(root, suite), runner._suite_test_kit_directory(root, suite))
+
+
 def _read_through_mirror(test, command):
     """9.5.8: a strict suite reads Maven Central through its mirror from the first attempt."""
     test.assertEqual("-I", command[1])
@@ -67,8 +71,7 @@ class BuildLogicToolingTest(unittest.TestCase):
             self.assertEqual(str(runner._suite_project_cache_directory(self.root, "gradle/build-logic")), cache)
             observed.update(jar=jar, init=init, events=events, build=build)
             self.assertEqual(runner._TEST_EVENTS_INIT, events.read_text())
-            self.assertEqual(runner._suite_build_init(runner._suite_build_directory(self.root, "gradle/build-logic")),
-                             build.read_text())
+            self.assertEqual(_suite_init(self.root, "gradle/build-logic"), build.read_text())
             self.assertEqual(b"synthetic original; never executed", jar.read_bytes())
             self.assertNotEqual(jar, Path(self.policy["evidence"]) / "original.jar")
             self.assertEqual(runner._INIT, init.read_text())
@@ -130,8 +133,7 @@ class BuildLogicToolingTest(unittest.TestCase):
                          [commands[1][-4], *commands[1][-2:]])
         self.assertFalse(any("verifiedTestTooling" in value for value in commands[1]))
         # The Runtime suite gets the test-event and private build directory init scripts: no tooling jar.
-        build = {suite: runner._suite_build_init(runner._suite_build_directory(self.root, suite))
-                 for suite in runner._SUITES}
+        build = {suite: _suite_init(self.root, suite) for suite in runner._SUITES}
         self.assertEqual([runner._INIT, runner._TEST_EVENTS_INIT, build["gradle/build-logic"]], inits[0])
         self.assertEqual([runner._TEST_EVENTS_INIT, build["runtime/build-logic"]], inits[1])
         self.assertNotEqual(build["gradle/build-logic"], build["runtime/build-logic"])
@@ -413,6 +415,62 @@ class BuildLogicToolingTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must not exist"), runner._offline_mirror_view():
             pass
         self.assertEqual("// stale", (directory / runner._OFFLINE_MIRROR_VIEW_NAME).read_text())
+
+    def _guards(self):
+        name = runner._NESTED_OFFLINE_GUARD_NAME
+        return [self.gradle_home / "init.d" / name] + [
+            runner._suite_test_kit_directory(self.root, suite) / "init.d" / name for suite in runner._SUITES]
+
+    def test_online_nested_builds_fail_in_every_gradle_home_they_can_get_only_during_a_suite_run(self):
+        # S90: nested builds that reached Maven Central failed only when Central refused them. During a suite run,
+        # both Gradle user homes a nested build can get (the suite's, and each suite's TestKit directory that the
+        # test JVMs get) fail a marked online build, so such a build fails on every run.
+        guards = self._guards()
+        seen = []
+
+        def execute(command, cwd):
+            seen.append([guard.read_text() if guard.is_file() else None for guard in guards])
+            return 0, ""
+
+        with patch.object(tooling, "_verify_capture", side_effect=lambda root, *args: root / "original.jar"), \
+                patch.object(tooling, "_verify_tooling_policy"), \
+                patch.object(runner, "_run_once", side_effect=execute):
+            self.assertEqual(0, runner.run(**self.options))
+        self.assertEqual([[runner._NESTED_OFFLINE_GUARD] * 3] * 2, seen)
+        self.assertFalse(any(guard.exists() for guard in guards))
+        self.assertFalse(any(guard.parent.exists() for guard in guards))
+        for suite in runner._SUITES:
+            self.assertTrue(runner._suite_test_kit_directory(self.root, suite).is_dir())
+        guard = runner._NESTED_OFFLINE_GUARD
+        self.assertIn(f"if (System.getenv('{runner._NESTED_BUILD_MARK}') == 'true' && !gradle.startParameter.offline) {{",
+                      guard)
+        self.assertIn("    throw new GradleException(", guard)
+        self.assertEqual(1, guard.count("throw"))
+        self.assertNotIn("return", guard)
+
+    def test_the_nested_offline_guard_never_replaces_a_script_and_is_removed_on_failure(self):
+        guards = self._guards()
+        foreign = guards[0].with_name("gradle-actions.init.gradle")
+        foreign.parent.mkdir(parents=True)
+        foreign.write_text("// foreign")
+        with self.assertRaises(RuntimeError), runner._nested_offline_guard(self.root):
+            self.assertTrue(all(guard.is_file() for guard in guards))
+            raise RuntimeError("suite interrupted")
+        self.assertEqual(["gradle-actions.init.gradle"], sorted(p.name for p in foreign.parent.iterdir()))
+        self.assertFalse(any(guard.parent.exists() for guard in guards[1:]))
+        for stale in guards:
+            stale.parent.mkdir(parents=True, exist_ok=True)
+            stale.write_text("// stale")
+            with self.assertRaisesRegex(ValueError, "must not exist"), runner._nested_offline_guard(self.root):
+                pass
+            self.assertEqual("// stale", stale.read_text())
+            self.assertEqual([stale], [guard for guard in guards if guard.exists()])
+            stale.unlink()
+
+    def test_prefetch_installs_no_nested_offline_guard(self):
+        with patch.object(runner, "_run_with_resolution_retry", return_value=0):
+            self.assertEqual(0, runner.prefetch(repository_root=self.root))
+        self.assertFalse(any(guard.exists() for guard in self._guards()))
 
     def test_prefetch_does_not_install_the_offline_mirror_view(self):
         with patch.object(runner, "_run_with_resolution_retry", return_value=0):
@@ -700,7 +758,8 @@ class SuiteBuildDirectoryTest(unittest.TestCase):
             gradle = runner._suite_build_directory(first, "gradle/build-logic")
             runtime = runner._suite_build_directory(first, "runtime/build-logic")
             caches = [runner._suite_project_cache_directory(first, suite) for suite in runner._SUITES]
-            self.assertEqual(4, len({gradle, runtime, *caches}))
+            caches += [runner._suite_test_kit_directory(first, suite) for suite in runner._SUITES]
+            self.assertEqual(6, len({gradle, runtime, *caches}))
             for cache in caches:
                 self.assertFalse(cache.is_relative_to(first))
                 self.assertFalse(cache.is_relative_to(gradle) or cache.is_relative_to(runtime))
@@ -713,8 +772,12 @@ class SuiteBuildDirectoryTest(unittest.TestCase):
                 self.assertTrue(directory.is_absolute())
 
     def test_the_init_moves_only_the_root_build_and_keeps_test_results_in_place(self):
-        init = runner._suite_build_init(Path("/tmp/it's a \\ dir"))
+        init = runner._suite_build_init(Path("/tmp/it's a \\ dir"), Path("/tmp/kit's \\ dir"))
         self.assertIn("new File('/tmp/it\\'s a \\\\ dir')", init)
+        # S90: test JVMs get the suite's own TestKit directory and the mark their nested builds inherit.
+        self.assertIn("def suiteTestKit = '/tmp/kit\\'s \\\\ dir'", init)
+        self.assertIn("test.systemProperty('org.gradle.testkit.dir', suiteTestKit)", init)
+        self.assertIn(f"test.environment('{runner._NESTED_BUILD_MARK}', 'true')", init)
         self.assertIn("if (gradle.parent == null)", init)
         self.assertIn("if (project == project.rootProject)", init)
         self.assertIn("project.layout.buildDirectory.set(suiteBuild)", init)
@@ -740,7 +803,7 @@ class SuiteBuildDirectoryTest(unittest.TestCase):
             with patch.object(runner, "_build_logic_verification"), \
                     patch.object(runner, "_run_with_resolution_retry", side_effect=answer):
                 self.assertEqual(0, runner.prefetch(repository_root=root))
-            self.assertEqual([(suite, runner._suite_build_init(runner._suite_build_directory(root.resolve(), suite)),
+            self.assertEqual([(suite, _suite_init(root.resolve(), suite),
                                str(runner._suite_project_cache_directory(root.resolve(), suite)))
                               for suite in ("gradle/build-logic", "runtime/build-logic")], commands)
 

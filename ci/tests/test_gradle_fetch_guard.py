@@ -19,6 +19,9 @@ Shell and workflow commands are classified one by one from their text. Python la
 registered per function, because their commands are assembled across helpers: a function that newly
 names the wrapper fails until it is registered, and each registered claim must still appear in its
 source.
+
+Nested builds that the build-logic suites' tests start through Gradle TestKit are not listed here: during
+a suite run, build-logic-tests.py fails every online one at run time (S90), so they all run offline.
 """
 
 import ast

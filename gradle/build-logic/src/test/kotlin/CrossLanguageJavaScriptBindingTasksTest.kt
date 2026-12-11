@@ -265,7 +265,7 @@ class CrossLanguageJavaScriptBindingTasksTest {
 
             val result = GradleRunner.create()
                 .withProjectDir(root)
-                .withArguments(":sdk:verifyJavaScriptTypeScriptBindingParity", "--stacktrace")
+                .withArguments(":sdk:verifyJavaScriptTypeScriptBindingParity", "--offline", "--stacktrace")
                 .buildAndFail()
 
             assertEquals(

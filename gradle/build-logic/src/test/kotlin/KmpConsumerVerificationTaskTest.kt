@@ -109,7 +109,7 @@ class KmpConsumerVerificationTaskTest {
             val failure = assertFailsWith<org.gradle.testkit.runner.UnexpectedBuildFailure> {
                 GradleRunner.create().withProjectDir(root).withArguments(
                     "compiled", "unsupported", stagedConsumerOutcomeTask,
-                    "--init-script", initScript.absolutePath, "--console=plain",
+                    "--init-script", initScript.absolutePath, "--offline", "--console=plain",
                 ).build()
             }
             assertTrue("Staged consumer tasks did not execute" in failure.buildResult.output)
@@ -135,7 +135,7 @@ class KmpConsumerVerificationTaskTest {
             repeat(2) {
                 GradleRunner.create().withProjectDir(root).withArguments(
                     "compiled", stagedConsumerOutcomeTask,
-                    "--init-script", initScript.absolutePath, "--console=plain",
+                    "--init-script", initScript.absolutePath, "--offline", "--console=plain",
                 ).build()
             }
         } finally { root.deleteRecursively() }

@@ -10,7 +10,10 @@
 # build policy in the checkout (S85 job 148249358603). The commands that follow run --offline through the
 # offline-only mirror view, so they read what this fetch cached and never reach the network.
 #
-# Usage: bash .github/actions/run-ci-lane/root-dependency-prefetch.sh [extra init script in run-ci-lane/ ...]
+# S90 (job 150194343771): the build-logic suites' nested builds of the checkout and of the copied Contract run offline
+# from this cache too, so the build-logic job prefetches here as well, with its own Gradle options (--no-daemon).
+#
+# Usage: bash .github/actions/run-ci-lane/root-dependency-prefetch.sh [extra init script in run-ci-lane/ | -gradle-option ...]
 set -euo pipefail
 
 lane=.github/actions/run-ci-lane
@@ -20,10 +23,14 @@ if [ -e "$pins" ] || [ -L "$pins" ]; then
   exit 1
 fi
 init=(--init-script "$PWD/$lane/root-dependency-prefetch.init.gradle")
-for script in "$@"; do
-  init+=(--init-script "$PWD/$lane/$script")
+options=()
+for argument in "$@"; do
+  case "$argument" in
+    -*) options+=("$argument") ;;
+    *) init+=(--init-script "$PWD/$lane/$argument") ;;
+  esac
 done
 cp "$lane/root-configuration-verification-metadata.xml" "$pins"
 trap 'rm -f "$pins"' EXIT
 python3 -B "$lane/gradle_retry.py" ./gradlew --dependency-verification=strict --no-configuration-cache \
-  "${init[@]}" help --stacktrace
+  ${options[@]+"${options[@]}"} "${init[@]}" help --stacktrace
