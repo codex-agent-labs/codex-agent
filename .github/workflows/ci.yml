@@ -71,7 +71,7 @@ jobs:
   build-logic-diagnostics:
     if: github.event_name == 'workflow_dispatch' && inputs.purpose == 'build-logic-diagnostics'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - id: checkout-1
         continue-on-error: true
@@ -107,21 +107,18 @@ jobs:
         uses: ./.github/actions/setup-kmp
         with:
           cache-read-only: "true"
+      # S90: the fixtures' nested builds run --offline from the suite's caches and offline mirror view, so the
+      # diagnostics fill those caches as the hosted suite does (strict root prefetch, then the suite prefetch) and
+      # run the fixtures through build-logic-tests.py in the suite's own context.
       - if: inputs.diagnosticFixture != 'csharp-package-determinism'
-        name: Resolve declared plugin inputs before offline fixture checks
-        run: python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g --no-configuration-cache --stacktrace
+        name: Prefetch every root dependency for offline build-logic fixtures
+        run: bash .github/actions/run-ci-lane/root-dependency-prefetch.sh --no-daemon -Pkotlin.daemon.jvmargs=-Xmx2g
+      - if: inputs.diagnosticFixture != 'csharp-package-determinism'
+        name: Prefetch build-logic test dependencies
+        run: python3 -B .github/actions/run-ci-lane/build-logic-tests.py --prefetch-dependencies --repository-root "$GITHUB_WORKSPACE"
       - if: inputs.diagnosticFixture != 'csharp-package-determinism'
         name: Capture nested offline fixture failures without product orchestration
-        run: >-
-          python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew -p gradle/build-logic test
-          --tests '*AppleBinaryPackageGraphTest'
-          --tests '*AppleCanonicalPackageGraphTest'
-          --tests '*ContractIsolationFixtureTest'
-          --tests '*SdkVerificationTaskGraphTest'
-          --tests '*IosSdkValidationGraphTest'
-          --tests '*JavaScriptSdkValidationArtifactGraphTest'
-          -Pkotlin.daemon.jvmargs=-Xmx2g
-          --configuration-cache --configuration-cache-problems=fail --no-build-cache --info --stacktrace
+        run: python3 -B .github/actions/run-ci-lane/build-logic-tests.py --diagnose-nested-fixtures --repository-root "$GITHUB_WORKSPACE"
       - id: upload-artifact-1
         name: Preserve original nested exceptions even on failure
         if: always() && inputs.diagnosticFixture != 'csharp-package-determinism'

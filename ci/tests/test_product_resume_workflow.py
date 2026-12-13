@@ -449,7 +449,11 @@ class ProductResumeWorkflowTest(unittest.TestCase):
         self.assertIn("uses: ./.github/actions/capture-sdk-tooling", build)
         self.assertNotIn("release_tooling.init.gradle", build)
         self.assertEqual(1, self.workflow.count("-Pkotlin.daemon.jvmargs=-Xmx2g"))
-        self.assertIn("./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g", build)
+        # S90: the fixtures' provisioning is the strict root prefetch, which carries the scoped heap; no bare
+        # Gradle provisioning remains in the job.
+        self.assertIn("run: bash .github/actions/run-ci-lane/root-dependency-prefetch.sh --no-daemon "
+                      "-Pkotlin.daemon.jvmargs=-Xmx2g", build)
+        self.assertNotIn("./gradlew", build)
         self.assertIn("python3 ci/tests/source_checks.py run-shard --shard",
                       workflow_job(self.workflow, "workflow-source-shards"))
         self.assertNotIn("gradlew", workflow_job(self.workflow, "workflow-source-shards"))

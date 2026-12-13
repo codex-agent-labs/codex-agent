@@ -38,12 +38,19 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
             self.assertIn(binding, job)
         for forbidden in ("secrets:", "environment:", "id-token:", "ciProductPhase", "verifyRuntime"):
             self.assertNotIn(forbidden, job)
-        self.assertIn("--info --stacktrace", job)
         self.assertIn("if: always()", job)
         self.assertIn("build/test-results/test/*.xml", job)
-        self.assertEqual(6, job.count("--tests '"))
-        self.assertIn("run: python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g", job)
-        self.assertLess(job.index("run: python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew help"), job.index("--tests '"))
+        # S90: the fixtures run in the hosted suite's context after its two prefetches, never as a bare Gradle test.
+        steps = ("run: bash .github/actions/run-ci-lane/root-dependency-prefetch.sh --no-daemon "
+                 "-Pkotlin.daemon.jvmargs=-Xmx2g",
+                 'run: python3 -B .github/actions/run-ci-lane/build-logic-tests.py --prefetch-dependencies '
+                 '--repository-root "$GITHUB_WORKSPACE"',
+                 'run: python3 -B .github/actions/run-ci-lane/build-logic-tests.py --diagnose-nested-fixtures '
+                 '--repository-root "$GITHUB_WORKSPACE"')
+        self.assertEqual([1, 1, 1], [job.count(step) for step in steps])
+        self.assertEqual(sorted(job.index(step) for step in steps), [job.index(step) for step in steps])
+        self.assertNotIn("./gradlew", job)
+        self.assertNotIn("gradle_retry.py", job)
         self.assertIn("inputs.purpose == 'build-logic-diagnostics' && 'Build logic diagnostics / complete'", caller)
 
     @classmethod

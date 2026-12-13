@@ -475,6 +475,58 @@ class BuildLogicToolingTest(unittest.TestCase):
             self.assertEqual([stale], [guard for guard in guards if guard.exists()])
             stale.unlink()
 
+    def test_diagnostics_run_the_nested_fixtures_in_the_suite_context_without_the_tooling_jar(self):
+        # S90: the diagnostics dispatch reruns the nested-build fixtures, whose builds run --offline from the suite's
+        # caches; outside the suite's context (pins, offline mirror view, isolation, nested guard) it reported that
+        # missing context instead of the fixture.
+        (self.root / "gradlew").write_text("synthetic")
+        view = self.gradle_home / "init.d" / runner._OFFLINE_MIRROR_VIEW_NAME
+        pins = self.root / runner._BUILD_LOGIC_VERIFICATION
+        seen = []
+
+        def execute(command, cwd):
+            command = _read_through_mirror(self, command)
+            isolation = [Path(command[i + 1]).read_text(encoding="utf-8") for i, argument in enumerate(command)
+                         if argument == "--init-script" and command[i + 1].endswith("-build-directory.init.gradle")]
+            seen.append((command, view.read_text() if view.is_file() else None, pins.is_file(),
+                         [guard.read_text() if guard.is_file() else None for guard in self._guards()], isolation))
+            return 3, ""
+
+        with patch.object(runner, "verified_tooling_capture") as capture, \
+                patch.object(runner, "_run_once", side_effect=execute):
+            self.assertEqual(3, runner.main(["--diagnose-nested-fixtures", "--repository-root", str(self.root)]))
+        capture.assert_not_called()
+        self.assertEqual(1, len(seen))
+        command, installed_view, installed_pins, guards, isolation = seen[0]
+        self.assertEqual([_suite_init(self.root, "gradle/build-logic")], isolation)
+        self.assertEqual(str(runner._suite_project_cache_directory(self.root, "gradle/build-logic")),
+                         command[command.index("--project-cache-dir") + 1])
+        self.assertEqual(runner._OFFLINE_MIRROR_VIEW, installed_view)
+        self.assertTrue(installed_pins)
+        self.assertEqual([runner._NESTED_OFFLINE_GUARD] * 3, guards)
+        self.assertEqual([str(self.root / "gradlew"), "-p", "gradle/build-logic", "test", runner._STRICT], command[:5])
+        for flag in ("--configuration-cache", "--configuration-cache-problems=fail", "--no-build-cache", "--info",
+                     "--stacktrace", runner._GRADLE_JVM_ARGS, runner._MAX_WORKERS):
+            self.assertIn(flag, command)
+        self.assertEqual("releaseToolingJar", command[command.index("-x") + 1])
+        self.assertEqual(list(runner._DIAGNOSTIC_FIXTURES),
+                         [command[i + 1] for i, argument in enumerate(command) if argument == "--tests"])
+        self.assertEqual(6, len(runner._DIAGNOSTIC_FIXTURES))
+        for fixture in runner._DIAGNOSTIC_FIXTURES:
+            self.assertIn("GradleRunner.create",
+                          (ROOT / "gradle/build-logic/src/test/kotlin" / f"{fixture}.kt").read_text(encoding="utf-8"))
+        self.assertFalse([argument for argument in command if argument.startswith("-DcodexAgent")])
+        self.assertNotIn("--offline", command)
+        self.assertFalse(view.exists())
+        self.assertFalse(pins.exists())
+        self.assertFalse(any(guard.exists() for guard in self._guards()))
+        for arguments in (["--diagnose-nested-fixtures", "--prefetch-dependencies"],
+                          ["--diagnose-nested-fixtures", "--tests", "ContractTaskGraphTest"],
+                          ["--diagnose-nested-fixtures", "--policy-revision", "0" * 40]):
+            with self.subTest(arguments=arguments), self.assertRaises(SystemExit), \
+                    patch("sys.stderr"):
+                runner.main([*arguments, "--repository-root", str(self.root)])
+
     def test_prefetch_installs_no_nested_offline_guard(self):
         with patch.object(runner, "_run_with_resolution_retry", return_value=0):
             self.assertEqual(0, runner.prefetch(repository_root=self.root))

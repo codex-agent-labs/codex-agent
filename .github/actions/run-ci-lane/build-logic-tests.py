@@ -685,14 +685,46 @@ def run(*, repository_root: Path, tooling_policy: Path, policy_revision: str, te
     return next((code for code in exits if code != 0), 0)
 
 
+# The build-logic diagnostics dispatch (ci.yml build-logic-diagnostics) reruns the suite's nested-build fixtures
+# with --info and no product orchestration. S90: their nested builds run --offline from the suite's caches and its
+# offline mirror view, so a diagnostic that ran them outside this script reported the missing context instead of the
+# fixture. It runs them here, in the suite's own context (pins, offline view, isolation, nested offline guard), after
+# the same two prefetches as the suite; these fixtures need no tooling jar.
+_DIAGNOSTIC_FIXTURES = ("AppleBinaryPackageGraphTest", "AppleCanonicalPackageGraphTest", "ContractIsolationFixtureTest",
+                        "SdkVerificationTaskGraphTest", "IosSdkValidationGraphTest",
+                        "JavaScriptSdkValidationArtifactGraphTest")
+
+
+def diagnose_nested_fixtures(*, repository_root: Path) -> int:
+    repository = Path(repository_root).resolve(strict=True)
+    with _build_logic_verification(repository), _offline_mirror_view(), \
+            _suite_isolation(repository) as isolation, _nested_offline_guard(repository), \
+            tempfile.TemporaryDirectory(prefix="build-logic-diagnostics-") as temporary:
+        events = Path(temporary) / "test-events.init.gradle"
+        events.write_text(_TEST_EVENTS_INIT, encoding="utf-8")
+        command = [str(repository / "gradlew"), "-p", "gradle/build-logic", "test", _STRICT,
+                   "-Pkotlin.daemon.jvmargs=-Xmx2g", _GRADLE_JVM_ARGS, _MAX_WORKERS, "--configuration-cache",
+                   "--configuration-cache-problems=fail", "--no-build-cache", "-x", "releaseToolingJar",
+                   "--init-script", str(events), *isolation["gradle/build-logic"], "--info", "--stacktrace"]
+        for name in _DIAGNOSTIC_FIXTURES:
+            command.extend(("--tests", name))
+        return _run_with_resolution_retry(command, repository)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository-root", type=Path, required=True)
     parser.add_argument("--prefetch-dependencies", action="store_true")
+    parser.add_argument("--diagnose-nested-fixtures", action="store_true")
     parser.add_argument("--tooling-policy", type=Path)
     parser.add_argument("--policy-revision")
     parser.add_argument("--tests", action="append", default=[])
     args = parser.parse_args(argv)
+    if args.diagnose_nested_fixtures:
+        if args.prefetch_dependencies or args.tooling_policy is not None or args.policy_revision is not None \
+                or args.tests:
+            parser.error("--diagnose-nested-fixtures takes only --repository-root")
+        return diagnose_nested_fixtures(repository_root=args.repository_root)
     if args.prefetch_dependencies:
         if args.tooling_policy is not None or args.policy_revision is not None or args.tests:
             parser.error("--prefetch-dependencies takes only --repository-root")

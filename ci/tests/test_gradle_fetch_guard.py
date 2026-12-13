@@ -45,8 +45,6 @@ UNVERIFIED_SHELL = {
      './gradlew --stacktrace -PcodexAgent.candidateCommit="$VALIDATION_COMMIT" "-P$property=$evidence"'): 1,
     (".github/workflows/android-runtime-evidence.yml",
      "./gradlew :tooling:android-runtime-evidence:recordFirebaseAndroidRuntimeEvidence"): 1,
-    (".github/workflows/ci.yml", "./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g --no-configuration-cache"): 1,
-    (".github/workflows/ci.yml", "./gradlew -p gradle/build-logic test"): 1,
     (".github/workflows/sdk-binding-parity.yml",
      "./gradlew :codex-agent-sdk:verifyPythonBindingParity :codex-agent-sdk:verifyCSharpBindingParity "
      ":codex-agent-sdk:verifyRustBindingParity"): 1,
@@ -72,7 +70,7 @@ UNVERIFIED_SHELL = {
     (RUN_LANE, 'gradlew verifyStagedKmpConsumerNodeJs "${args[@]}" ;;'): 1,
     (RUN_LANE, 'gradlew verifyStagedKmpConsumerNodeWasm "${args[@]}" ;;'): 1,
 }
-UNVERIFIED_SHELL_CEILING = 24
+UNVERIFIED_SHELL_CEILING = 22
 
 # Python launchers that receive the wrapper from a delegating site: (file, function) and the strict or
 # offline argument their command must carry.
@@ -94,6 +92,8 @@ PYTHON = {
         ("offline", 'command = [str(wrapper), _TASK, "--offline"'),
     (".github/actions/run-ci-lane/build-logic-tests.py", "_runtime_command"):
         ("strict", '"runtime/build-logic", "test", _STRICT,'),
+    (".github/actions/run-ci-lane/build-logic-tests.py", "diagnose_nested_fixtures"):
+        ("strict", '"gradle/build-logic", "test", _STRICT,'),
     (".github/actions/run-ci-lane/build-logic-tests.py", "prefetch"):
         ("strict", "common = [_STRICT,"),
     (".github/actions/run-ci-lane/build-logic-tests.py", "run"):
