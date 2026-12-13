@@ -119,6 +119,7 @@ class ProductPublicationVersionFunctionalTest {
         .withPluginClasspath()
         .withArguments(
             tasks + listOf(
+                "--offline",
                 "--configuration-cache",
                 "--configuration-cache-problems=fail",
                 "--stacktrace",

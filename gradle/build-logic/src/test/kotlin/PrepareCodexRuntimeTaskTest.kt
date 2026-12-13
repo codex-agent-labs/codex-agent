@@ -105,7 +105,7 @@ class PrepareCodexRuntimeTaskTest {
     private fun run(project: File) = runner(project).build()
     private fun runAndFail(project: File) = runner(project).buildAndFail()
     private fun runner(project: File) = GradleRunner.create().withProjectDir(project).withPluginClasspath()
-        .withArguments("prepareCodexRuntime", "--configuration-cache", "--stacktrace")
+        .withArguments("prepareCodexRuntime", "--offline", "--configuration-cache", "--stacktrace")
 
     private fun writeTarGz(target: File, entries: Map<String, ByteArray>) {
         GZIPOutputStream(target.outputStream()).use { output ->

@@ -186,7 +186,7 @@ class ImportedAndroidReleaseAarTest {
     private fun runner(project: File, vararg arguments: String) = GradleRunner.create()
         .withProjectDir(project)
         .withPluginClasspath()
-        .withArguments(*arguments, "--console=plain", "--stacktrace")
+        .withArguments(*arguments, "--offline", "--console=plain", "--stacktrace")
 
     private fun assertNoAndroidRebuild(result: org.gradle.testkit.runner.BuildResult) {
         listOf(":prepareCodexRuntime", ":compileReleaseJavaWithJavac", ":bundleReleaseAar").forEach { task ->
