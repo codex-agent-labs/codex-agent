@@ -445,6 +445,54 @@ class HeadroomTest(unittest.TestCase):
                 transport.reclaim_hosted_toolchains("/", bad["required_bytes"], stage=bad["stage"],
                                                           environ=hosted)
 
+    def test_s92_sdk_completion_reclaims_android_and_dotnet_only_after_unused_and_without_retained_consumers(self):
+        # S92 decision: in a full requalification no retained consumer is elected, so sdk-completion uses neither
+        # Android nor .NET; with one elected, both stay (gradlew with ANDROID_HOME runs while the package is held).
+        hosted = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "Linux", "RUNNER_ENVIRONMENT": "github-hosted",
+                  "GITHUB_JOB": "sdk-completion"}
+        none = {"RETAINED_ANDROID": "false", "RETAINED_NODE_JS": "false", "RETAINED_CONSUMERS": "false"}
+        self.assertEqual(tuple(none), transport._RETAINED_CONSUMER_FLAGS)
+        unused = list(transport._UNUSED_HOSTED_LINUX_TOOLCHAINS)
+        android_dotnet = list(transport._IOS_COLLECTOR_TOOLCHAINS)
+
+        def drive(environ, frees):
+            free = list(frees)
+            with redirect_stderr(io.StringIO()) as err, \
+                    mock.patch.object(transport.shutil, "disk_usage", side_effect=lambda path: mock.Mock(free=free[0])), \
+                    mock.patch.object(transport.subprocess, "run",
+                                      side_effect=lambda command, check: free.pop(0)) as remove:
+                result = transport.reclaim_hosted_toolchains("/", 100, stage="s", environ=environ)
+            report = json.loads(err.getvalue().split("hosted-toolchain-reclaim ", 1)[1])
+            return result, [call.args[0][5:] for call in remove.call_args_list], report["removed"]
+
+        # Still short after the unused toolchains: Android and .NET go next, measured again after each stage.
+        self.assertEqual((1000, [unused, android_dotnet], unused + android_dotnet),
+                         drive({**hosted, **none}, [10, 50, 1000]))
+        # The unused toolchains are enough: Android and .NET stay.
+        self.assertEqual((1000, [unused], unused), drive({**hosted, **none}, [10, 1000]))
+        # Any elected, missing or unexpected flag keeps them, however short the runner is.
+        for flag in none:
+            for value in ("true", "", "False", None):
+                environ = {**hosted, **none, flag: value}
+                if value is None:
+                    del environ[flag]
+                with self.subTest(flag=flag, value=value):
+                    self.assertEqual((50, [unused], unused), drive(environ, [10, 50]))
+        # Another job with the same flags never gets the sdk-completion stage.
+        for job in ("sdk-collect-14", "runtime-aggregate", "sdk-catalog-x", "sdk-completion-full-reuse"):
+            with self.subTest(job=job):
+                self.assertEqual((50, [unused], unused), drive({**hosted, **none, "GITHUB_JOB": job}, [10, 50]))
+        # S93: sdk-catalog never runs a consumer, so it frees them in the same second stage, whatever the flags say.
+        catalog = {**hosted, "GITHUB_JOB": "sdk-catalog"}
+        for flags in ({}, none, {"RETAINED_ANDROID": "true", "RETAINED_CONSUMERS": "true"}):
+            with self.subTest(catalog_flags=flags):
+                self.assertEqual((1000, [unused, android_dotnet], unused + android_dotnet),
+                                 drive({**catalog, **flags}, [10, 50, 1000]))
+                self.assertEqual((1000, [unused], unused), drive({**catalog, **flags}, [10, 1000]))
+        # Off a hosted Linux runner nothing is ever removed.
+        self.assertIsNone(transport.reclaim_hosted_toolchains(
+            "/", 100, stage="s", environ={**catalog, "RUNNER_ENVIRONMENT": "self-hosted"}))
+
     def _fake_macos_applications(self, root):
         """The macos-26 20261207.0551 Xcode layout: real apps plus symlinked aliases and the default link."""
         applications = Path(root) / "Applications"

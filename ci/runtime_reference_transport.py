@@ -377,6 +377,15 @@ _MACOS_APPLICATIONS = Path("/Applications")
 _UNUSED_HOSTED_MACOS_IOS_TOOLCHAINS = ("/Users/runner/.dotnet",)
 _IOS_COLLECTORS = {"sdk-collect-5": "ios-package", "sdk-collect-9": "ios-validation",
                    "sdk-collect-10": "ios-metadata"}
+# sdk-completion and sdk-catalog replay a fresh reference-only V and so hold a recaptured iOS package too (Linux
+# budget S + 66 GiB = 90.8e9 B against an estimated ~75e9 B with Android and .NET kept, D53). Their state replay,
+# like the iOS collectors', uses neither: Android tooling is reached only through the Android workers, a caller's
+# Android metadata policy (never passed to these jobs) and the retained consumers. sdk-catalog never runs a consumer.
+# sdk-completion keeps both whenever the plan elected a retained consumer: those run gradlew with ANDROID_HOME, and
+# the installed consumers, in the same process while the package is held. With none elected, which is every full
+# requalification (retained_android needs native_resume_full_reuse), nothing in the job uses them. Any value other
+# than an exact "false" keeps them. Both jobs free them only after the unused toolchains, and only if still short.
+_RETAINED_CONSUMER_FLAGS = ("RETAINED_ANDROID", "RETAINED_NODE_JS", "RETAINED_CONSUMERS")
 
 
 def native_clone_capable(*directories):
@@ -477,7 +486,8 @@ def reclaim_hosted_toolchains(root, required_bytes, *, stage, environ):
     A capacity control only, never admission. Nothing is removed unless measured free space is below the
     caller's exact budget, and never outside a GitHub-hosted Linux or macOS runner.
     - Linux: unused toolchains everywhere; the Android SDK and .NET only on the iOS-only collectors,
-      identified by both job and SDK family.
+      identified by both job and SDK family; in sdk-catalog, and in sdk-completion when the plan elected no
+      retained consumer, as a second stage after the unused ones.
     - macOS, only in the hosted iOS jobs, in stages that stop once the budget fits: .NET, then every
       Xcode except the pinned DEVELOPER_DIR one and the image default (none when the pin is unclear).
     """
@@ -493,6 +503,9 @@ def reclaim_hosted_toolchains(root, required_bytes, *, stage, environ):
         stages = (_UNUSED_HOSTED_LINUX_TOOLCHAINS + (
             _IOS_COLLECTOR_TOOLCHAINS if job in _IOS_COLLECTORS and environ.get("SDK_FAMILY") == _IOS_COLLECTORS[job]
             else ()),)
+        if job == "sdk-catalog" or job == "sdk-completion" and all(
+                environ.get(flag) == "false" for flag in _RETAINED_CONSUMER_FLAGS):
+            stages += (_IOS_COLLECTOR_TOOLCHAINS,)
     elif runner_os == "macOS" and job in _MACOS_IOS_JOBS:
         stages = (_UNUSED_HOSTED_MACOS_IOS_TOOLCHAINS, None)  # None: the unused Xcodes, listed only if needed
     else:

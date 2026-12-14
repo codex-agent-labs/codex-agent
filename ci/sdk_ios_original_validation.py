@@ -79,7 +79,8 @@ def package_recapture_preflight(roots, *, stage, package_archive_bytes=None, hel
 
     On a hosted Linux runner that is short, hosted toolchains this job never uses
     are removed first (S82: ubuntu-24.04 collectors start with ~56 GB free); the
-    Android SDK and .NET only on the iOS-only collectors, never in sdk-completion.
+    Android SDK and .NET on the iOS-only collectors, in sdk-catalog, and in
+    sdk-completion only when the plan elected no retained consumer (S92/S93).
     Capacity is printed before and after, never inferred.
     """
     from runtime_reference_transport import (

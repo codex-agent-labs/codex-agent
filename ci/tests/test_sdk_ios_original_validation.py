@@ -630,8 +630,11 @@ class ReferenceOnlyPackageValidationTest(unittest.TestCase):
         required = workflow.package_recapture_required_free_bytes(19_941_206_953, clones=False, held=True)
         hosted = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "Linux", "RUNNER_ENVIRONMENT": "github-hosted"}
         unused, ios_only = list(_UNUSED_HOSTED_LINUX_TOOLCHAINS), list(_IOS_COLLECTOR_TOOLCHAINS)
-        # sdk-completion still builds retained Android and installed consumers: never its Android SDK or .NET.
+        # sdk-completion with a retained consumer elected (or no flags) builds Android and installed consumers:
+        # never its Android SDK or .NET. With none elected (S92) they go after the unused toolchains.
         completion = {**hosted, "GITHUB_JOB": "sdk-completion"}
+        no_retained = {**completion, "RETAINED_ANDROID": "false", "RETAINED_NODE_JS": "false",
+                       "RETAINED_CONSUMERS": "false"}
         collector = {**hosted, "GITHUB_JOB": "sdk-collect-9", "SDK_FAMILY": "ios-validation"}
         cases = (
             # (environ, free before, free after reclaim, removed paths or None, passes)
@@ -639,6 +642,9 @@ class ReferenceOnlyPackageValidationTest(unittest.TestCase):
             (hosted, 56_297_459_712, required - 1, unused, False),
             (hosted, required, required, None, True),
             (completion, 56_297_459_712, required + 1, unused, True),
+            ({**completion, "RETAINED_ANDROID": "true", "RETAINED_NODE_JS": "false", "RETAINED_CONSUMERS": "false"},
+             56_297_459_712, required + 1, unused, True),
+            (no_retained, 56_297_459_712, required + 1, unused, True),
             (collector, 56_297_459_712, required + 1, unused + ios_only, True),
             ({**collector, "SDK_FAMILY": "ios-package"}, 56_297_459_712, required + 1, unused, True),
             ({**collector, "GITHUB_JOB": "sdk-collect-5"}, 56_297_459_712, required + 1, unused, True),
@@ -674,6 +680,30 @@ class ReferenceOnlyPackageValidationTest(unittest.TestCase):
                                       "runnerOs": "Linux", "beforeFreeBytes": before, "afterFreeBytes": after if removed else before,
                                       "requiredFreeBytes": required, "reclaimed": removed is not None,
                                       "removed": removed or []}, reports[0])
+
+    def test_s92_completion_recapture_reclaims_android_and_dotnet_when_no_retained_consumer_runs(self):
+        from types import SimpleNamespace
+        import io
+        from contextlib import redirect_stderr
+        from ci.runtime_reference_transport import _IOS_COLLECTOR_TOOLCHAINS, _UNUSED_HOSTED_LINUX_TOOLCHAINS
+        required = workflow.package_recapture_required_free_bytes(19_941_206_953, clones=False, held=True)
+        environ = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "Linux", "RUNNER_ENVIRONMENT": "github-hosted",
+                   "GITHUB_JOB": "sdk-completion", "RETAINED_ANDROID": "false", "RETAINED_NODE_JS": "false",
+                   "RETAINED_CONSUMERS": "false"}
+        # The D53 estimate: ~59.7e9 B before reclaim, +15.06e9 B unused, +18.58e9 B Android and .NET.
+        free = [59_700_000_000, 59_700_000_000 + 15_060_000_000, 59_700_000_000 + 15_060_000_000 + 18_580_000_000]
+        self.assertLess(free[1], required)
+        self.assertGreater(free[2], required)
+        calls = []
+        def run(command, check):
+            calls.append(command[5:])
+            free.pop(0)
+        with patch("runtime_reference_transport.native_clone_capable", return_value=False), \
+                patch("shutil.disk_usage", side_effect=lambda path: SimpleNamespace(free=free[0])), \
+                patch("subprocess.run", side_effect=run), redirect_stderr(io.StringIO()):
+            workflow.package_recapture_preflight([self.root], stage="apple-package-reference-recapture",
+                                                 held=True, environ=environ)
+        self.assertEqual([list(_UNUSED_HOSTED_LINUX_TOOLCHAINS), list(_IOS_COLLECTOR_TOOLCHAINS)], calls)
 
     def test_collector_holds_one_wave_wide_authority_around_sequential_apple_rows(self):
         import ast
