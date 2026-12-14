@@ -83,7 +83,7 @@ def package_recapture_preflight(roots, *, stage, package_archive_bytes=None, hel
     Capacity is printed before and after, never inferred.
     """
     from runtime_reference_transport import (
-        MEASURED_IOS_PACKAGE_ARCHIVE_BYTES, native_clone_capable, reclaim_hosted_linux_toolchains,
+        MEASURED_IOS_PACKAGE_ARCHIVE_BYTES, native_clone_capable, reclaim_hosted_toolchains,
         require_volume_headroom,
     )
     paths = [Path(root) for root in roots]
@@ -93,7 +93,7 @@ def package_recapture_preflight(roots, *, stage, package_archive_bytes=None, hel
     required = package_recapture_required_free_bytes(
         MEASURED_IOS_PACKAGE_ARCHIVE_BYTES if package_archive_bytes is None else package_archive_bytes,
         clones=clones, held=held)
-    reclaim_hosted_linux_toolchains(paths[0], required, stage=stage, environ=environ)
+    reclaim_hosted_toolchains(paths[0], required, stage=stage, environ=environ)
     suffix = "-held" if held else "" if clones else "-byte-copy"
     return require_volume_headroom(paths[0], required, stage=stage + suffix)
 

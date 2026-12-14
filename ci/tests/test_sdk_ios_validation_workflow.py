@@ -646,6 +646,21 @@ class SdkIosValidationWorkflowTest(unittest.TestCase):
         finally:
             self.arguments["environ"].pop(SIGNING_SECRET, None)
 
+    def test_hosted_worker_preflight_receives_the_job_environment_before_state_admission(self):
+        # S91: the macOS iOS jobs reclaim unused hosted toolchains only from the job's own environment.
+        import runtime_reference_transport as transport
+        environ = {**self.arguments["environ"], "GITHUB_ACTIONS": "true", "RUNNER_OS": "macOS",
+                   "RUNNER_ENVIRONMENT": "github-hosted", "GITHUB_JOB": "sdk-ios-validation"}
+        discovery = self.root / "discovery"
+        discovery.mkdir()
+        with patch.object(transport, "sdk_ios_worker_preflight", side_effect=ValueError("capacity stop")) as preflight, \
+                patch.object(workflow.product_reuse, "_verified_product_state") as gate, \
+                self.assertRaisesRegex(ValueError, "capacity stop"):
+            workflow.execute(self.plan, discovery, None, self.destination, **{**self.arguments, "environ": environ})
+        self.assertEqual("ios-arm64", preflight.call_args.args[0])
+        self.assertIs(environ, preflight.call_args.kwargs["environ"])
+        gate.assert_not_called()
+
     def test_rejects_wrong_target_key_and_package_version_before_worker(self):
         for changes in ({"target": "ios"}, {"expected_build_key": "wrong"}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):

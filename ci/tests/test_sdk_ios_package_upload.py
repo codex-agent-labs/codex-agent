@@ -305,7 +305,7 @@ class SdkIosPackageUploadTest(unittest.TestCase):
             reclaims = []
             with self.subTest(clones=clones), \
                     patch.object(transport, "require_volume_headroom", side_effect=headroom), \
-                    patch.object(transport, "reclaim_hosted_linux_toolchains",
+                    patch.object(transport, "reclaim_hosted_toolchains",
                                  side_effect=lambda root, required, *, stage, environ: reclaims.append(
                                      (stage, required, environ))), \
                     patch.object(transport, "native_clone_capable", return_value=clones):

@@ -382,7 +382,7 @@ class HeadroomTest(unittest.TestCase):
 
     def test_every_held_admission_check_reclaims_its_own_exact_budget_first(self):
         root, environ, order = tempfile.gettempdir(), {"GITHUB_JOB": "sdk-collect-5"}, []
-        with mock.patch.object(transport, "reclaim_hosted_linux_toolchains",
+        with mock.patch.object(transport, "reclaim_hosted_toolchains",
                                side_effect=lambda path, required, *, stage, environ: order.append(
                                    ("reclaim", stage, required, environ))), \
                 mock.patch.object(transport, "require_volume_headroom",
@@ -421,26 +421,126 @@ class HeadroomTest(unittest.TestCase):
                     mock.patch.object(transport.shutil, "disk_usage",
                                       side_effect=lambda path: mock.Mock(free=free[0])), \
                     mock.patch.object(transport.subprocess, "run", side_effect=run) as remove:
-                self.assertEqual(1000, transport.reclaim_hosted_linux_toolchains("/", 100, stage="s",
+                self.assertEqual(1000, transport.reclaim_hosted_toolchains("/", 100, stage="s",
                                                                                  environ=environ))
                 self.assertEqual([mock.call(["sudo", "-n", "rm", "-rf", "--", *removed], check=True)],
                                  remove.call_args_list)
                 report = json.loads(err.getvalue().split("hosted-toolchain-reclaim ", 1)[1])
-                self.assertEqual({"stage": "s", "job": environ.get("GITHUB_JOB"), "beforeFreeBytes": 10,
-                                  "afterFreeBytes": 1000, "requiredFreeBytes": 100, "reclaimed": True,
-                                  "removed": removed}, report)
-        # Enough space, another runner, or no environment: nothing is removed.
+                self.assertEqual({"stage": "s", "job": environ.get("GITHUB_JOB"), "runnerOs": "Linux",
+                                  "beforeFreeBytes": 10, "afterFreeBytes": 1000, "requiredFreeBytes": 100,
+                                  "reclaimed": True, "removed": removed}, report)
+        # Enough space, another runner, a macOS job that is not an iOS job, or no environment: nothing is removed.
         for environ, free_bytes in ((hosted, 100), ({**hosted, "RUNNER_OS": "macOS"}, 10),
+                                    ({**hosted, "RUNNER_OS": "macOS", "GITHUB_JOB": "runtime-aggregate"}, 10),
+                                    ({**hosted, "RUNNER_OS": "Windows", "GITHUB_JOB": "sdk-collect-5",
+                                      "SDK_FAMILY": "ios-package"}, 10),
                                     ({**hosted, "RUNNER_ENVIRONMENT": "self-hosted"}, 10), (None, 10)):
             with self.subTest(environ=environ), redirect_stderr(io.StringIO()), \
                     mock.patch.object(transport.shutil, "disk_usage", return_value=mock.Mock(free=free_bytes)), \
                     mock.patch.object(transport.subprocess, "run") as remove:
-                transport.reclaim_hosted_linux_toolchains("/", 100, stage="s", environ=environ)
+                transport.reclaim_hosted_toolchains("/", 100, stage="s", environ=environ)
                 remove.assert_not_called()
         for bad in ({"required_bytes": -1, "stage": "s"}, {"required_bytes": 1, "stage": ""}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                transport.reclaim_hosted_linux_toolchains("/", bad["required_bytes"], stage=bad["stage"],
+                transport.reclaim_hosted_toolchains("/", bad["required_bytes"], stage=bad["stage"],
                                                           environ=hosted)
+
+    def _fake_macos_applications(self, root):
+        """The macos-26 20261207.0551 Xcode layout: real apps plus symlinked aliases and the default link."""
+        applications = Path(root) / "Applications"
+        applications.mkdir()
+        for version in ("26.6", "26.5", "26.4.1", "26.0.1"):
+            (applications / f"Xcode_{version}.app" / "Contents" / "Developer").mkdir(parents=True)
+        for alias, target in (("Xcode_26.6.0.app", "Xcode_26.6.app"), ("Xcode.app", "Xcode_26.6.app"),
+                              ("Xcode_26.5.0.app", "Xcode_26.5.app"), ("Xcode_26.4.app", "Xcode_26.4.1.app"),
+                              ("Xcode_26.0.app", "Xcode_26.0.1.app")):
+            (applications / alias).symlink_to(applications / target)
+        return applications
+
+    def test_hosted_macos_reclaim_is_staged_and_keeps_android_and_the_pinned_and_default_xcode(self):
+        hosted = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "macOS", "RUNNER_ENVIRONMENT": "github-hosted"}
+        self.assertEqual({"sdk-ios-package", "sdk-ios-validation", "sdk-ios-metadata"}, set(transport._MACOS_IOS_JOBS))
+        self.assertEqual(("/Users/runner/.dotnet",), transport._UNUSED_HOSTED_MACOS_IOS_TOOLCHAINS)
+        with tempfile.TemporaryDirectory() as root:
+            applications = self._fake_macos_applications(root)
+            pinned = str(applications / "Xcode_26.6.app" / "Contents" / "Developer")
+            unused_xcodes = [str(applications / name) for name in (
+                "Xcode_26.0.1.app", "Xcode_26.4.1.app", "Xcode_26.5.app", "Xcode_26.0.app", "Xcode_26.4.app",
+                "Xcode_26.5.0.app")]
+            dotnet = ["/Users/runner/.dotnet"]
+            # (environ, free after each removal, expected rm calls, expected free at the end)
+            cases = []
+            for job in ("sdk-ios-package", "sdk-ios-validation", "sdk-ios-metadata"):
+                environ = {**hosted, "GITHUB_JOB": job, "DEVELOPER_DIR": pinned}
+                cases.append((environ, [100], [dotnet], 100))                        # .NET is enough: Xcodes stay
+                cases.append((environ, [50, 1000], [dotnet, unused_xcodes], 1000))  # still short: unused Xcodes go
+            # An unclear pin keeps every Xcode: absent, an alias, outside /Applications, or not a Developer dir.
+            for developer in (None, str(applications / "Xcode_26.6.0.app" / "Contents" / "Developer"),
+                              "/opt/Xcode_26.6.app/Contents/Developer", str(applications / "Xcode_26.6.app"),
+                              str(applications / "Xcode_26.7.app" / "Contents" / "Developer")):
+                environ = {**hosted, "GITHUB_JOB": "sdk-ios-validation"}
+                if developer is not None:
+                    environ["DEVELOPER_DIR"] = developer
+                cases.append((environ, [50], [dotnet], 50))
+            for environ, frees, calls, final in cases:
+                free, sequence = [10], iter(frees)
+
+                def run(command, check):
+                    self.assertTrue(check)
+                    free[0] = next(sequence)
+                with self.subTest(environ=environ, frees=frees), redirect_stderr(io.StringIO()) as err, \
+                        mock.patch.object(transport, "_MACOS_APPLICATIONS", applications), \
+                        mock.patch.object(transport.shutil, "disk_usage",
+                                          side_effect=lambda path: mock.Mock(free=free[0])), \
+                        mock.patch.object(transport.subprocess, "run", side_effect=run) as remove:
+                    self.assertEqual(final, transport.reclaim_hosted_toolchains("/", 100, stage="s", environ=environ))
+                    self.assertEqual([mock.call(["sudo", "-n", "rm", "-rf", "--", *paths], check=True) for paths in calls],
+                                     remove.call_args_list)
+                    removed = [path for paths in calls for path in paths]
+                    report = json.loads(err.getvalue().split("hosted-toolchain-reclaim ", 1)[1])
+                    self.assertEqual({"stage": "s", "job": environ["GITHUB_JOB"], "runnerOs": "macOS",
+                                      "beforeFreeBytes": 10, "afterFreeBytes": final, "requiredFreeBytes": 100,
+                                      "reclaimed": True, "removed": removed}, report)
+                for kept in ("Xcode_26.6.app", "Xcode.app", "Xcode_26.6.0.app"):
+                    self.assertNotIn(str(applications / kept), removed)
+                self.assertFalse(any("Android" in path for path in removed))
+            # When the image default is another Xcode than the pin, both stay.
+            (applications / "Xcode.app").unlink()
+            (applications / "Xcode.app").symlink_to(applications / "Xcode_26.5.app")
+            with mock.patch.object(transport, "_MACOS_APPLICATIONS", applications):
+                self.assertEqual(tuple(str(applications / name) for name in (
+                    "Xcode_26.0.1.app", "Xcode_26.4.1.app", "Xcode_26.0.app", "Xcode_26.4.app")),
+                    transport._unused_hosted_xcodes({"DEVELOPER_DIR": pinned}))
+            # Enough space: nothing is removed and the Xcode list is not even computed.
+            with redirect_stderr(io.StringIO()) as err, \
+                    mock.patch.object(transport, "_unused_hosted_xcodes") as xcodes, \
+                    mock.patch.object(transport.shutil, "disk_usage", return_value=mock.Mock(free=100)), \
+                    mock.patch.object(transport.subprocess, "run") as remove:
+                self.assertEqual(100, transport.reclaim_hosted_toolchains("/", 100, stage="s", environ={
+                    **hosted, "GITHUB_JOB": "sdk-ios-validation", "DEVELOPER_DIR": pinned}))
+                remove.assert_not_called()
+                xcodes.assert_not_called()
+                report = json.loads(err.getvalue().split("hosted-toolchain-reclaim ", 1)[1])
+                self.assertEqual((False, []), (report["reclaimed"], report["removed"]))
+
+    def test_ios_worker_preflight_reclaims_its_own_exact_budget_first(self):
+        roots, environ, order = [tempfile.gettempdir(), tempfile.gettempdir()], {"GITHUB_JOB": "sdk-ios-validation"}, []
+        with mock.patch.object(transport, "reclaim_hosted_toolchains",
+                               side_effect=lambda path, required, *, stage, environ: order.append(
+                                   ("reclaim", stage, required, environ))), \
+                mock.patch.object(transport, "require_volume_headroom",
+                                  side_effect=lambda path, required, *, stage: order.append(("require", stage, required))):
+            for clones in (True, False):
+                with mock.patch.object(transport, "native_clone_capable", return_value=clones):
+                    transport.sdk_ios_worker_preflight("ios-simulator-arm64", roots, environ=environ)
+        budgets = [("sdk-ios-validation-ios-simulator-arm64", transport.sdk_ios_worker_required_free_bytes(
+                        "ios-simulator-arm64", package_archive_bytes=transport.MEASURED_IOS_PACKAGE_ARCHIVE_BYTES,
+                        clones=True)),
+                   ("sdk-ios-validation-ios-simulator-arm64-byte-copy", transport.sdk_ios_worker_required_free_bytes(
+                        "ios-simulator-arm64", package_archive_bytes=transport.MEASURED_IOS_PACKAGE_ARCHIVE_BYTES,
+                        clones=False))]
+        self.assertEqual([step for stage, required in budgets
+                          for step in (("reclaim", stage, required, environ), ("require", stage, required))], order)
 
     def test_clone_probe_reports_unsupported_hosts(self):
         with mock.patch.object(restore, "_native_clone_operation", return_value=None):

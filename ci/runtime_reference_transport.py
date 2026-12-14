@@ -367,6 +367,14 @@ _UNUSED_HOSTED_LINUX_TOOLCHAINS = (
     "/opt/hostedtoolcache/go", "/opt/hostedtoolcache/PyPy", "/opt/hostedtoolcache/Ruby",
 )
 _IOS_COLLECTOR_TOOLCHAINS = ("/usr/local/lib/android", "/usr/share/dotnet")
+# Hosted macOS jobs that admit and run the held iOS package (S91, run 49141656939: both sdk-ios-validation
+# workers on macos-26 20261207.0551 had 78.05e9 B free after setup against an 83.91e9 B budget). Probe run
+# 49245182804 (macos-26, 102.6e9 B free at start) measured what they never use: .NET 7.62e9 B (7 s), then six
+# Xcodes besides the pinned 26.6, about 4.7e9 B and 50 s each. The Android SDK (14.7e9 B) stays: these jobs run
+# the root Gradle build, whose codex-agent-core and codex-agent-sdk projects configure Android targets.
+_MACOS_IOS_JOBS = frozenset({"sdk-ios-package", "sdk-ios-validation", "sdk-ios-metadata"})
+_MACOS_APPLICATIONS = Path("/Applications")
+_UNUSED_HOSTED_MACOS_IOS_TOOLCHAINS = ("/Users/runner/.dotnet",)
 _IOS_COLLECTORS = {"sdk-collect-5": "ios-package", "sdk-collect-9": "ios-validation",
                    "sdk-collect-10": "ios-metadata"}
 
@@ -441,33 +449,68 @@ def require_volume_headroom(root, required_bytes, *, stage):
     return free
 
 
-def reclaim_hosted_linux_toolchains(root, required_bytes, *, stage, environ):
-    """On a short hosted Linux runner, remove hosted toolchains this job never uses; report before/after.
+def _unused_hosted_xcodes(environ):
+    """Every image Xcode except the one DEVELOPER_DIR pins and the image default; none if the pin is unclear.
+
+    Symlinked aliases (Xcode_26.6.0.app -> Xcode_26.6.app) are removed only with the app they name.
+    """
+    developer = environ.get("DEVELOPER_DIR") or ""
+    pinned = Path(developer).parent.parent
+    if (not developer or Path(developer).parts[-2:] != ("Contents", "Developer") or pinned.parent != _MACOS_APPLICATIONS
+            or not pinned.name.startswith("Xcode_") or not pinned.is_dir() or pinned.is_symlink()):
+        return ()
+    keep = {pinned.resolve(strict=True)}
+    default = _MACOS_APPLICATIONS / "Xcode.app"
+    if default.exists():
+        keep.add(default.resolve(strict=True))
+    candidates = sorted(_MACOS_APPLICATIONS.glob("Xcode_*.app"))
+    removed = [path for path in candidates
+               if path.is_dir() and not path.is_symlink() and path.resolve(strict=True) not in keep]
+    targets = {path.resolve(strict=True) for path in removed}
+    aliases = [path for path in candidates if path.is_symlink() and path.exists() and path.resolve() in targets]
+    return tuple(str(path) for path in removed + aliases)
+
+
+def reclaim_hosted_toolchains(root, required_bytes, *, stage, environ):
+    """On a short GitHub-hosted runner, remove hosted toolchains this job never uses; report before/after.
 
     A capacity control only, never admission. Nothing is removed unless measured free space is below the
-    caller's exact budget, and never outside a GitHub-hosted Linux runner. The Android SDK and .NET go only
-    on the iOS-only collectors, identified by both job and SDK family.
+    caller's exact budget, and never outside a GitHub-hosted Linux or macOS runner.
+    - Linux: unused toolchains everywhere; the Android SDK and .NET only on the iOS-only collectors,
+      identified by both job and SDK family.
+    - macOS, only in the hosted iOS jobs, in stages that stop once the budget fits: .NET, then every
+      Xcode except the pinned DEVELOPER_DIR one and the image default (none when the pin is unclear).
     """
     require_integer(required_bytes, "Required free bytes", 0)
     if not isinstance(stage, str) or not stage:
         raise ValueError("Hosted toolchain reclaim requires a stage name")
     environ = {} if environ is None else environ
-    if any(environ.get(key) != value for key, value in (
-            ("GITHUB_ACTIONS", "true"), ("RUNNER_OS", "Linux"), ("RUNNER_ENVIRONMENT", "github-hosted"))):
+    if environ.get("GITHUB_ACTIONS") != "true" or environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         return None
     job = environ.get("GITHUB_JOB")
-    paths = _UNUSED_HOSTED_LINUX_TOOLCHAINS + (
-        _IOS_COLLECTOR_TOOLCHAINS if job in _IOS_COLLECTORS and environ.get("SDK_FAMILY") == _IOS_COLLECTORS[job]
-        else ())
-    before = shutil.disk_usage(root).free
-    reclaimed = before < required_bytes
-    if reclaimed:
-        subprocess.run(["sudo", "-n", "rm", "-rf", "--", *paths], check=True)
-    after = shutil.disk_usage(root).free
-    print("hosted-toolchain-reclaim " + json.dumps({"stage": stage, "job": job, "beforeFreeBytes": before,
-        "afterFreeBytes": after, "requiredFreeBytes": required_bytes, "reclaimed": reclaimed,
-        "removed": list(paths) if reclaimed else []}, sort_keys=True), file=sys.stderr, flush=True)
-    return after
+    runner_os = environ.get("RUNNER_OS")
+    if runner_os == "Linux":
+        stages = (_UNUSED_HOSTED_LINUX_TOOLCHAINS + (
+            _IOS_COLLECTOR_TOOLCHAINS if job in _IOS_COLLECTORS and environ.get("SDK_FAMILY") == _IOS_COLLECTORS[job]
+            else ()),)
+    elif runner_os == "macOS" and job in _MACOS_IOS_JOBS:
+        stages = (_UNUSED_HOSTED_MACOS_IOS_TOOLCHAINS, None)  # None: the unused Xcodes, listed only if needed
+    else:
+        return None
+    before = free = shutil.disk_usage(root).free
+    removed = []
+    for paths in stages:
+        if free >= required_bytes:
+            break
+        paths = _unused_hosted_xcodes(environ) if paths is None else paths
+        if paths:
+            subprocess.run(["sudo", "-n", "rm", "-rf", "--", *paths], check=True)
+            removed.extend(paths)
+            free = shutil.disk_usage(root).free
+    print("hosted-toolchain-reclaim " + json.dumps({"stage": stage, "job": job, "runnerOs": runner_os,
+        "beforeFreeBytes": before, "afterFreeBytes": free, "requiredFreeBytes": required_bytes,
+        "reclaimed": before < required_bytes, "removed": removed}, sort_keys=True), file=sys.stderr, flush=True)
+    return free
 
 
 # Authenticated size of the elected iOS package upload P (d1de146e, run
@@ -477,7 +520,7 @@ MEASURED_IOS_PACKAGE_ARCHIVE_BYTES = 19_941_206_953
 
 
 def sdk_ios_worker_preflight(target, roots, *, package_archive_bytes=MEASURED_IOS_PACKAGE_ARCHIVE_BYTES,
-                             binary_archive_bytes=0):
+                             binary_archive_bytes=0, environ=None):
     """Refuse an iOS V worker up front when its measured peak cannot fit.
 
     ``roots`` are the workspace/temp/destination directories the worker writes;
@@ -491,8 +534,9 @@ def sdk_ios_worker_preflight(target, roots, *, package_archive_bytes=MEASURED_IO
     clones = same_volume and native_clone_capable(*paths)
     required = sdk_ios_worker_required_free_bytes(target, package_archive_bytes=package_archive_bytes,
         binary_archive_bytes=binary_archive_bytes, clones=clones)
-    return require_volume_headroom(paths[0], required, stage=f"sdk-ios-validation-{target}"
-                                   + ("" if clones else "-byte-copy"))
+    stage = f"sdk-ios-validation-{target}" + ("" if clones else "-byte-copy")
+    reclaim_hosted_toolchains(paths[0], required, stage=stage, environ=environ)
+    return require_volume_headroom(paths[0], required, stage=stage)
 
 
 def apple_capture_preflight(prepared_parent, destination_parent, archive_bytes, *, phase, compact=False,
@@ -520,7 +564,7 @@ def apple_capture_preflight(prepared_parent, destination_parent, archive_bytes, 
     if held:
         # verified_zip_contents snapshots the whole archive before parsing it (S71: 2x archive peak).
         required, stage = 2 * archive_bytes + _HEADROOM_RESERVE, f"apple-{phase}-held-capture"
-        reclaim_hosted_linux_toolchains(Path(prepared_parent), required, stage=stage, environ=environ)
+        reclaim_hosted_toolchains(Path(prepared_parent), required, stage=stage, environ=environ)
         return require_volume_headroom(Path(prepared_parent), required, stage=stage)
     if compact:
         # verified_zip_contents snapshots the whole archive before parsing it (S71: 2x archive peak).
@@ -537,7 +581,7 @@ def apple_extraction_preflight(prepared_parent, extracted_bytes, *, phase, envir
     """After authenticating a held capture's archive: room for its exact extracted members."""
     require_integer(extracted_bytes, "Apple original extracted bytes", 0)
     required, stage = extracted_bytes + _HEADROOM_RESERVE, f"apple-{phase}-held-extraction"
-    reclaim_hosted_linux_toolchains(Path(prepared_parent), required, stage=stage, environ=environ)
+    reclaim_hosted_toolchains(Path(prepared_parent), required, stage=stage, environ=environ)
     return require_volume_headroom(Path(prepared_parent), required, stage=stage)
 
 
@@ -558,7 +602,7 @@ def apple_held_verification_preflight(root, *, phase, environ=None):
     clones = native_clone_capable(root)
     required = apple_held_verification_bytes(clones=clones) + _HEADROOM_RESERVE
     stage = f"apple-{phase}-held-verification" + ("" if clones else "-byte-copy")
-    reclaim_hosted_linux_toolchains(root, required, stage=stage, environ=environ)
+    reclaim_hosted_toolchains(root, required, stage=stage, environ=environ)
     return require_volume_headroom(root, required, stage=stage)
 
 

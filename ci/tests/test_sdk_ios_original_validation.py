@@ -671,7 +671,7 @@ class ReferenceOnlyPackageValidationTest(unittest.TestCase):
                 self.assertEqual(1 if eligible else 0, len(reports))
                 if eligible:
                     self.assertEqual({"stage": "apple-package-reference-recapture", "job": environ.get("GITHUB_JOB"),
-                                      "beforeFreeBytes": before, "afterFreeBytes": after if removed else before,
+                                      "runnerOs": "Linux", "beforeFreeBytes": before, "afterFreeBytes": after if removed else before,
                                       "requiredFreeBytes": required, "reclaimed": removed is not None,
                                       "removed": removed or []}, reports[0])
 

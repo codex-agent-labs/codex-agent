@@ -114,7 +114,7 @@ def execute(plan, discovery, state, destination, *, target, expected_build_key,
         # (package capture, Apple verifier scratch, Xcode/simulator) cannot fit.
         from runtime_reference_transport import sdk_ios_worker_preflight
         sdk_ios_worker_preflight(target, [Path(tempfile.gettempdir()).resolve(),
-            destination.parent if destination.parent.is_dir() else root])
+            destination.parent if destination.parent.is_dir() else root], environ=environ)
     developer = str(_original_directory(environ.get("DEVELOPER_DIR"), "Selected Apple Developer directory"))
     plan_bytes = read_regular_file_bytes(Path(plan), max_bytes=16 * 1024 * 1024, reject_symlink_parents=True)
     tooling = {"evidence": str(Path(tooling_evidence).absolute()),
