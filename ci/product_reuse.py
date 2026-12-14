@@ -112,7 +112,8 @@ _RUNTIME_PHASE_RESOLUTION_DELAYS_SECONDS = (60, 180, 360)
 _RUNTIME_PHASE_RESOLUTION_ATTEMPTS = len(_RUNTIME_PHASE_RESOLUTION_DELAYS_SECONDS) + 1
 _TRANSIENT_RESOLUTION_MARKERS = (
     "could not resolve plugin artifact", "Could not resolve all files for configuration",
-    "Could not resolve all dependencies for configuration", "Could not GET ", "Could not HEAD ",
+    "Could not resolve all dependencies for configuration", "Could not resolve all artifacts for configuration",
+    "Could not GET ", "Could not HEAD ",
     "Read timed out", "Connection reset", "Connect timed out",
     # Lost name resolution; the same wordings as gradle_retry.NAME_RESOLUTION_FAILURES (parity-tested).
     "UnknownHostException", "nodename nor servname provided", "Temporary failure in name resolution",
@@ -140,7 +141,11 @@ def _transient_resolution_failure(log_path, offset):
     # A verification refusal is deterministic evidence, never a transient fetch.
     if "Dependency verification failed" in text or "verification-metadata" in text:
         return False
-    return any(marker in text for marker in _TRANSIENT_RESOLUTION_MARKERS)
+    # S94 (job 151720846062): Central's edge answered 404 for kotlin-stdlib 2.4.0, which Central and its mirror
+    # served minutes later, under "Could not resolve all artifacts for configuration 'classpath'", a wording no
+    # marker named, so neither the probe nor the S92 mirror fallback ran. A module Gradle reports missing is known
+    # by the locations it searched, whatever wording encloses it (as gradle_retry.missing_at does).
+    return bool(_searched_locations(text)) or any(marker in text for marker in _TRANSIENT_RESOLUTION_MARKERS)
 
 
 _PLUGIN_ARTIFACT = re.compile(r"could not resolve plugin artifact '([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+):([A-Za-z0-9_.+-]+)'")

@@ -329,6 +329,55 @@ A problem occurred configuring root project 'codex-agent-runtime'.
             path.write_text(self.S92_MISSING)
             self.assertTrue(reuse._transient_resolution_failure(path, 0))
 
+    # S94 (job 151720846062): the exact wording Gradle 9.7.1 used for the build-logic buildscript classpath.
+    S94_MISSING = """FAILURE: Build failed with an exception.
+
+* What went wrong:
+A problem occurred configuring project ':build-logic'.
+> Could not resolve all artifacts for configuration 'classpath'.
+   > Could not find org.jetbrains.kotlin:kotlin-stdlib:2.4.0.
+     Searched in the following locations:
+       - https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.4.0/kotlin-stdlib-2.4.0.pom
+       - https://plugins.gradle.org/m2/org/jetbrains/kotlin/kotlin-stdlib/2.4.0/kotlin-stdlib-2.4.0.pom
+     Required by:
+         buildscript of project ':build-logic'
+"""
+
+    def test_s94_a_missing_module_is_retried_through_the_mirror_whatever_wording_encloses_it(self):
+        class Response:
+            status = 200
+            def geturl(self): return "https://repo.maven.apache.org/x.pom"
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+
+        class Opener:
+            def __init__(self, code): self.code = code
+            def open(self, request, timeout): return Response()
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "gradle.log"
+            for wording in ("Could not resolve all artifacts for configuration 'classpath'.",
+                            "Could not resolve all task dependencies for configuration ':x'.",
+                            "Some wording a future Gradle may use."):
+                with self.subTest(wording=wording):
+                    path.write_text(self.S94_MISSING.replace(
+                        "Could not resolve all artifacts for configuration 'classpath'.", wording))
+                    self.assertTrue(reuse._transient_resolution_failure(path, 0))
+                    with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                        self.assertTrue(reuse._probe_resolution_failure(path, 0, opener=Opener(200)))
+                    self.assertIn("runtime-phase: Gradle reported a module missing at Maven Central",
+                                  stderr.getvalue().splitlines())
+            # The guards still win: no retry once a product task ran, tests failed, or verification refused.
+            for extra in ("> Task :runtime:compileKotlin FAILED\n", "3 tests completed, 1 failed\n",
+                          "Dependency verification failed for configuration ':classpath'\n"):
+                with self.subTest(extra=extra):
+                    path.write_text(extra + self.S94_MISSING)
+                    self.assertFalse(reuse._transient_resolution_failure(path, 0))
+
+    def test_every_wrapper_wording_gradle_uses_for_an_unresolved_configuration_is_a_marker(self):
+        for kind in ("files", "dependencies", "artifacts"):
+            self.assertIn(f"Could not resolve all {kind} for configuration", reuse._TRANSIENT_RESOLUTION_MARKERS)
+
     def test_the_mirror_init_redirects_only_maven_central_and_only_for_a_strictly_verified_fetch(self):
         command = ["gradlew", "--dependency-verification=strict", "--no-daemon", "-p", "runtime", "ciProductPhase"]
         with tempfile.TemporaryDirectory() as temporary:
