@@ -17,22 +17,19 @@ jobs:
         run: |
           set -uo pipefail
           echo "DISK-BEGIN"
-          df -B1 --output=target,fstype,size,avail / /mnt "$RUNNER_TEMP" /tmp 2>&1
-          lsblk -b -o NAME,SIZE,FSTYPE,MOUNTPOINT 2>&1
-          swapon --show --bytes 2>&1 || true
-          ls -la /mnt 2>&1
-          command -v pvcreate mkfs.xfs mkfs.btrfs losetup 2>&1 || true
-          nproc; free -b
-          same=$(( $(stat -c %d /) == $(stat -c %d /mnt) )) || true
-          echo "root-and-mnt-same-device $same"
-          # Mechanics only, with small images: never fill a volume the runner itself writes to.
-          t=$(date +%s)
-          sudo fallocate -l 4G /mnt/pv.img && sudo fallocate -l 4G /pv-root.img
-          m=$(sudo losetup --find --show /mnt/pv.img); r=$(sudo losetup --find --show /pv-root.img)
-          sudo pvcreate -q "$m" "$r" && sudo vgcreate -q work "$m" "$r" && sudo lvcreate -q -l 100%FREE -n lv work
-          sudo mkfs.xfs -q -m reflink=1 /dev/work/lv && sudo mkdir -p /work && sudo mount /dev/work/lv /work && sudo chown "$USER" /work
-          echo "joined volume ready in $(( $(date +%s) - t ))s"
-          df -B1 --output=target,fstype,size,avail /work
-          head -c 1073741824 /dev/urandom > /work/a && cp --reflink=always /work/a /work/b && echo "reflink clone ok"
-          df -B1 --output=target,avail /work
+          df -B1 --output=target,avail /
+          for p in /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc /usr/share/swift \
+                   /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google /opt/az \
+                   /opt/hostedtoolcache/* /usr/lib/jvm/* /usr/local/lib/node_modules /usr/share/miniconda \
+                   /usr/local/julia* /usr/lib/google-cloud-sdk /usr/local/aws-cli /usr/local/aws-sam-cli \
+                   /usr/local/share/vcpkg /opt/pipx /usr/lib/firefox /usr/local/bin /home/linuxbrew /usr/share/az_* \
+                   /usr/local/share/boost /usr/lib/mono /opt/mssql-tools /usr/share/kotlinc /usr/local/n \
+                   /usr/lib/llvm-* /usr/lib/gcc /usr/share/gradle* /usr/share/apache-maven* /opt/R /usr/lib/R \
+                   /var/lib/docker /snap /usr/local/share/edge_driver /usr/local/share/gecko_driver \
+                   /usr/local/share/chromedriver-linux64 /usr/share/sbt /usr/local/lib/python3* /usr/lib/python3 \
+                   /home/runner/.rustup /home/runner/.cargo /usr/share/rust /etc/skel/.rustup /etc/skel/.cargo; do
+            [ -e "$p" ] || continue
+            printf 'size\t%s\t%s\n' "$p" "$(sudo du -sxb "$p" 2>/dev/null | awk '{print $1}')"
+          done
+          docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' 2>/dev/null | sed 's/^/docker\t/'
           echo "DISK-END"
