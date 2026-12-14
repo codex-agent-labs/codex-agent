@@ -1,0 +1,53 @@
+# Generated for the S91 iOS validation capacity fix. Runs only on a push to probe/macos-disk-capacity:
+# no permissions, no secrets, no actions. Measures what occupies the hosted macOS data volume, then times
+# removing toolchains the iOS validation job never uses (the runner is ephemeral).
+name: macos-disk-capacity-probe
+on:
+  push:
+    branches: [probe/macos-disk-capacity]
+permissions: {}
+jobs:
+  probe:
+    name: probe ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [macos-26]
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 45
+    steps:
+      - name: Measure and trial-reclaim
+        shell: bash
+        run: |
+          set -uo pipefail
+          free() { df -k "$TMPDIR" | awk 'NR==2{print $4*1024}'; }
+          echo "DISK-BEGIN"
+          printf 'free\tstart\t%s\n' "$(free)"
+          printf 'xcode-select\t-\t%s\n' "$(xcode-select -p)"
+          printf 'xcode-link\t-\t%s\n' "$(readlink /Applications/Xcode.app || echo -)"
+          ls -1 /Applications | sed 's/^/app\t-\t/'
+          for p in /Applications/*.app "$HOME/Library/Android" "$HOME/.dotnet" "$HOME/hostedtoolcache"/* \
+                   /Library/Developer/CoreSimulator/Images /Library/Developer/CoreSimulator/Volumes \
+                   /Library/Developer/CoreSimulator/Cryptex "$HOME/Library/Developer/CoreSimulator" \
+                   "$HOME/Library/Developer/Xcode" /Library/Developer/CommandLineTools /opt/homebrew /usr/local \
+                   "$HOME/.rustup" "$HOME/.cargo" "$HOME/.ghcup" /Library/Frameworks/Mono.framework \
+                   "$HOME/Library/Caches" "$HOME/.gradle" "$HOME/.m2" "$HOME/.npm" /opt/pipx /Users/runner/.local \
+                   /System/Volumes/Data/private/var/db/dyld /Library/Developer/PrivateFrameworks; do
+            [ -e "$p" ] || continue
+            printf 'size\t%s\t%s\n' "$p" "$(sudo -n du -skx "$p" 2>/dev/null | awk '{print $1*1024}')"
+          done
+          xcrun simctl runtime list -j > runtimes.json 2>/dev/null && python3 - <<'PY'
+          import json
+          for ident, r in json.load(open("runtimes.json")).items():
+              print("runtime\t%s %s %s\t%s %s %s" % (r.get("platformIdentifier", "").split(".")[-1], r.get("version"),
+                    r.get("build"), r.get("sizeBytes"), r.get("state"), r.get("deletable")))
+          PY
+          xcrun simctl list runtimes | sed 's/^/simctl\t-\t/'
+          # Trial reclaim: Android SDK, .NET, then every Xcode except the one the iOS jobs pin (Xcode_26.6).
+          for p in "$HOME/Library/Android" "$HOME/.dotnet" $(ls -d /Applications/Xcode_*.app | grep -v '/Xcode_26.6.app$'); do
+            [ -e "$p" ] || continue
+            b=$(free); t=$(date +%s); sudo -n rm -rf -- "$p"; e=$(( $(date +%s) - t )); sync; sleep 2
+            printf 'reclaim\t%s\t%s bytes in %ss\n' "$p" "$(( $(free) - b ))" "$e"
+          done
+          printf 'free\tend\t%s\n' "$(free)"
+          echo "DISK-END"
