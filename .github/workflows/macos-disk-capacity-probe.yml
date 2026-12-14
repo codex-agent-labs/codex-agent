@@ -1,6 +1,6 @@
 # Generated for the S91 iOS validation capacity fix. Runs only on a push to probe/macos-disk-capacity:
-# no permissions, no secrets, no actions. Measures what occupies the hosted macOS data volume, then times
-# removing toolchains the iOS validation job never uses (the runner is ephemeral).
+# no permissions, no secrets, no actions. Runs the S92 candidate's real reclaim code (reclaim_under_test.py,
+# extracted verbatim) on a hosted runner, forcing both stages, then proves the pinned Xcode still works.
 name: macos-disk-capacity-probe
 on:
   push:
@@ -8,7 +8,7 @@ on:
 permissions: {}
 jobs:
   probe:
-    name: probe ${{ matrix.label }}
+    name: reclaim proof ${{ matrix.label }}
     strategy:
       fail-fast: false
       matrix:
@@ -16,38 +16,46 @@ jobs:
     runs-on: ${{ matrix.label }}
     timeout-minutes: 45
     steps:
-      - name: Measure and trial-reclaim
+      - name: Fetch the extracted reclaim code without a token
         shell: bash
         run: |
-          set -uo pipefail
-          free() { df -k "$TMPDIR" | awk 'NR==2{print $4*1024}'; }
-          echo "DISK-BEGIN"
-          printf 'free\tstart\t%s\n' "$(free)"
-          printf 'xcode-select\t-\t%s\n' "$(xcode-select -p)"
-          printf 'xcode-link\t-\t%s\n' "$(readlink /Applications/Xcode.app || echo -)"
-          ls -1 /Applications | sed 's/^/app\t-\t/'
-          for p in /Applications/*.app "$HOME/Library/Android" "$HOME/.dotnet" "$HOME/hostedtoolcache"/* \
-                   /Library/Developer/CoreSimulator/Images /Library/Developer/CoreSimulator/Volumes \
-                   /Library/Developer/CoreSimulator/Cryptex "$HOME/Library/Developer/CoreSimulator" \
-                   "$HOME/Library/Developer/Xcode" /Library/Developer/CommandLineTools /opt/homebrew /usr/local \
-                   "$HOME/.rustup" "$HOME/.cargo" "$HOME/.ghcup" /Library/Frameworks/Mono.framework \
-                   "$HOME/Library/Caches" "$HOME/.gradle" "$HOME/.m2" "$HOME/.npm" /opt/pipx /Users/runner/.local \
-                   /System/Volumes/Data/private/var/db/dyld /Library/Developer/PrivateFrameworks; do
-            [ -e "$p" ] || continue
-            printf 'size\t%s\t%s\n' "$p" "$(sudo -n du -skx "$p" 2>/dev/null | awk '{print $1*1024}')"
-          done
-          xcrun simctl runtime list -j > runtimes.json 2>/dev/null && python3 - <<'PY'
-          import json
-          for ident, r in json.load(open("runtimes.json")).items():
-              print("runtime\t%s %s %s\t%s %s %s" % (r.get("platformIdentifier", "").split(".")[-1], r.get("version"),
-                    r.get("build"), r.get("sizeBytes"), r.get("state"), r.get("deletable")))
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/proof"
+          git -c http.extraHeader= clone -q --depth 1 --branch probe/macos-disk-capacity --no-tags \
+            "https://github.com/${GITHUB_REPOSITORY}.git" "$RUNNER_TEMP/proof/src" 2>/dev/null || echo "CLONE-UNAVAILABLE"
+      - name: Run the candidate reclaim with both stages forced, then use the pinned Xcode
+        shell: bash
+        env:
+          PINNED: /Applications/Xcode_26.6.app/Contents/Developer
+        run: |
+          set -euo pipefail
+          echo "PROOF-BEGIN"
+          python3 - <<'PY'
+          import os, shutil, sys
+          sys.path.insert(0, os.path.join(os.environ["RUNNER_TEMP"], "proof", "src"))
+          from reclaim_under_test import reclaim_hosted_toolchains, _unused_hosted_xcodes
+          env = {**os.environ, "GITHUB_JOB": "sdk-ios-validation", "DEVELOPER_DIR": os.environ["PINNED"]}
+          print("xcodes-to-remove", list(_unused_hosted_xcodes(env)), flush=True)
+          free = shutil.disk_usage(os.environ["RUNNER_TEMP"]).free
+          # Required: above what .NET alone frees, so the Xcode stage must run too.
+          after = reclaim_hosted_toolchains(os.environ["RUNNER_TEMP"], free + 20 * 1024**3, stage="proof", environ=env)
+          print("gain", after - free, flush=True)
+          # A second call with a fitting budget must remove nothing.
+          reclaim_hosted_toolchains(os.environ["RUNNER_TEMP"], 1, stage="proof-fits", environ=env)
           PY
-          xcrun simctl list runtimes | sed 's/^/simctl\t-\t/'
-          # Trial reclaim: Android SDK, .NET, then every Xcode except the one the iOS jobs pin (Xcode_26.6).
-          for p in "$HOME/Library/Android" "$HOME/.dotnet" $(ls -d /Applications/Xcode_*.app | grep -v '/Xcode_26.6.app$'); do
-            [ -e "$p" ] || continue
-            b=$(free); t=$(date +%s); sudo -n rm -rf -- "$p"; e=$(( $(date +%s) - t )); sync; sleep 2
-            printf 'reclaim\t%s\t%s bytes in %ss\n' "$p" "$(( $(free) - b ))" "$e"
-          done
-          printf 'free\tend\t%s\n' "$(free)"
-          echo "DISK-END"
+          ls -1d /Applications/Xcode*.app
+          test -d "$HOME/Library/Android/sdk" && echo "android-sdk kept"
+          test ! -e "$HOME/.dotnet" && echo "dotnet removed"
+          export DEVELOPER_DIR="$PINNED"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphonesimulator --show-sdk-path
+          xcrun swiftc --version | head -1
+          runtime=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x["platform"]=="iOS" and x["isAvailable"]]; print(sorted(r, key=lambda x: [int(p) for p in x["version"].split(".")])[-1]["identifier"])')
+          echo "runtime $runtime"
+          udid=$(xcrun simctl create proof-iphone "iPhone 17" "$runtime")
+          xcrun simctl boot "$udid" && xcrun simctl bootstatus "$udid" -b && echo "simulator booted"
+          printf 'import Foundation\nprint("swift ok")\n' > "$RUNNER_TEMP/hello.swift"
+          xcrun --sdk iphonesimulator swiftc -target arm64-apple-ios17.0-simulator "$RUNNER_TEMP/hello.swift" -o "$RUNNER_TEMP/hello" && echo "ios-simulator compile ok"
+          xcrun simctl shutdown "$udid"; xcrun simctl delete "$udid"
+          echo "PROOF-END"
