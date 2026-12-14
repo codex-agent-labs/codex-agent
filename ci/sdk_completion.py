@@ -1055,8 +1055,13 @@ def main(argv=None):
                     _require_capability_output_separate(args.github_output,
                         [args.plan, *paths, args.partial_catalog_destination])
                 options.setdefault("sdk_validation_tooling", None)
-                state = products._verified_product_state(args.plan, *paths, root, os.environ, **options)
-                result = stage_partial_catalog(state, args.partial_catalog_destination)
+                # A fresh reference-only iOS validation V names its package upload P (2ccb6325): its
+                # replay recaptures P only under this caller-pinned authority, as in capture and sdk-catalog.
+                from sdk_ios_original_validation import package_reference_recapture
+                with package_reference_recapture(trusted_workflow_sha=args.sdk_original_workflow_sha,
+                        environ=os.environ, token=os.environ.get("GITHUB_TOKEN", "")):
+                    state = products._verified_product_state(args.plan, *paths, root, os.environ, **options)
+                    result = stage_partial_catalog(state, args.partial_catalog_destination)
                 require_no_signing_secret(os.environ)
         # Policy lifetime checks must succeed before advertising any result.
         if args.github_output is None:

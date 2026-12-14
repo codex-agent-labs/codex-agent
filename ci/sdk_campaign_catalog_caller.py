@@ -93,7 +93,15 @@ def main(argv=None) -> int:
         if args.github_output is not None:
             _require_capability_output_separate(args.github_output,
                 [args.plan, *paths, args.destination])
-        with metadata_admission_options(args) as admissions, completed_frozen_options(args) as completed:
+        # This replays all 62 phases. Since 2ccb6325 a fresh iOS validation V names the package
+        # upload P instead of carrying it, so its replay recaptures P under the same caller-pinned
+        # authority sdk-completion and the iOS collectors hold (full original-capture gates, at
+        # most one held P). Without it every campaign with a fresh V fails here, at the last job.
+        # Carriers that hold P or resolve natively never use it; nothing is downloaded for them.
+        from sdk_ios_original_validation import package_reference_recapture
+        with metadata_admission_options(args) as admissions, completed_frozen_options(args) as completed, \
+                package_reference_recapture(trusted_workflow_sha=args.sdk_original_workflow_sha,
+                    environ=os.environ, token=os.environ.get("GITHUB_TOKEN", "")):
             tooling = None if args.sdk_validation_tooling is None else products._canonical_control(
                 args.sdk_validation_tooling, "Caller SDK tooling policy")
             apple = None if args.sdk_apple_validation_policy is None else products._canonical_control(

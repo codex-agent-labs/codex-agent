@@ -147,6 +147,27 @@ _PLUGIN_ARTIFACT = re.compile(r"could not resolve plugin artifact '([A-Za-z0-9_.
 _FAILED_FETCH = re.compile(r"Could not (?:GET|HEAD) '(https://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+)'")
 _PLUGIN_REPOSITORIES = ("https://repo.maven.apache.org/maven2/", "https://plugins.gradle.org/m2/")
 _RESOLUTION_PROBE_LIMIT = 4
+# S92 (job 151575931193): Maven Central's edge answered 404 to one runner for ~10 min for
+# kotlin-stdlib-jdk8-1.8.21.pom, which every other runner fetched at the same time. Gradle reports a missing module
+# as "Could not find" with the locations it searched, never as a refused fetch, so the probe skipped it and all four
+# attempts asked Central again. Under strict verification every module the build resolves is pinned by sha256, so a
+# module Central reported missing is read from its mirror for the remaining attempts; one the mirror lacks too
+# still fails.
+_SEARCHED_LOCATIONS = "Searched in the following locations:"
+_SEARCHED_LOCATION = re.compile(r"\s*-\s+(https://\S+)")
+
+
+def _searched_locations(text):
+    """The repository URLs Gradle searched for every module it reported missing ("Could not find")."""
+    urls, lines = [], text.splitlines()
+    for index, line in enumerate(lines):
+        if line.strip() == _SEARCHED_LOCATIONS:
+            for following in lines[index + 1:]:
+                match = _SEARCHED_LOCATION.fullmatch(following)
+                if match is None:
+                    break
+                urls.append(match.group(1))
+    return urls
 
 
 def _resolution_probe_urls(text):
@@ -157,6 +178,7 @@ def _resolution_probe_urls(text):
         path = f"{group.replace('.', '/')}/{name}/{version}/{name}-{version}.pom"
         urls.extend(base + path for base in _PLUGIN_REPOSITORIES)
     urls.extend(_FAILED_FETCH.findall(text))
+    urls.extend(_searched_locations(text))
     return list(dict.fromkeys(urls))[:_RESOLUTION_PROBE_LIMIT]
 
 
@@ -205,9 +227,9 @@ def _with_maven_central_mirror(command, directory):
 def _probe_resolution_failure(log_path, offset, *, opener=None):
     """Print what this runner gets from the repositories a failed resolution asked for.
 
-    Returns True when Maven Central itself refused (429 or 5xx). Diagnostic otherwise: every
-    failure is reported and swallowed, and each line starts with "runtime-phase:" so none can
-    start a workflow command.
+    Returns True when Maven Central itself refused (429 or 5xx), or when Gradle reported a module
+    missing after searching Maven Central (S92). Diagnostic otherwise: every failure is reported and
+    swallowed, and each line starts with "runtime-phase:" so none can start a workflow command.
     """
     import urllib.request
     central_refused = False
@@ -215,6 +237,9 @@ def _probe_resolution_failure(log_path, offset, *, opener=None):
         with open(log_path, "rb") as handle:
             handle.seek(offset)
             text = handle.read(4 * 1024 * 1024).decode("utf-8", "replace")
+        if any(url.startswith(_MAVEN_CENTRAL) for url in _searched_locations(text)):
+            central_refused = True
+            print("runtime-phase: Gradle reported a module missing at Maven Central", file=sys.stderr, flush=True)
         opener = opener or urllib.request.build_opener()
         for url in _resolution_probe_urls(text):
             request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "codex-agent-ci-probe"})
@@ -7062,7 +7087,8 @@ def execute_runtime_phase(
                             and not any(part.endswith("maven-central-mirror.init.gradle") for part in command)):
                         command = _with_maven_central_mirror(command, package_scope.enter_context(
                             tempfile.TemporaryDirectory(prefix="codex-maven-central-mirror-")))
-                        print(f"runtime-phase: Maven Central refused this runner; the remaining attempts read"
+                        print(f"runtime-phase: Maven Central refused this runner or reported a module missing;"
+                              f" the remaining attempts read"
                               f" {_MAVEN_CENTRAL_MIRROR} under strict dependency verification",
                               file=sys.stderr, flush=True)
                     delay = _RUNTIME_PHASE_RESOLUTION_DELAYS_SECONDS[attempt - 1]
