@@ -41,6 +41,32 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
         self.assertIsNotNone(match, "Missing saved workflow job: " + name)
         return match[0]
 
+    def test_s93_every_job_that_replays_apple_validation_is_classified_for_package_recapture(self):
+        # S93: since 2ccb6325 a fresh iOS validation V names its package upload P, and replaying it needs the
+        # caller-pinned package_reference_recapture authority. sdk-catalog and sdk-partial-catalog lacked it and
+        # would have failed only at the end of a ~20 h campaign. A job that prepares the Apple validation policy
+        # replays V, so each one must be reviewed here: it holds the authority in its entry module, or it is
+        # exempt for a stated reason. A new such job fails this test until classified.
+        holders = {
+            "sdk-collect-9": "ci/product_reuse.py", "sdk-collect-10": "ci/product_reuse.py",
+            "sdk-ios-metadata": "ci/sdk_ios_metadata_workflow.py", "sdk-completion": "ci/sdk_completion.py",
+            "sdk-partial-catalog": "ci/sdk_completion.py", "sdk-catalog": "ci/sdk_campaign_catalog_caller.py",
+        }
+        exempt = {
+            "sdk-ios-validation": "produces V; holds its own original package capture",
+            "product-resume": "D55: resumes prior same-PR state at campaign start; needs its own design",
+        }
+        preparing = {name for name in re.findall(r"(?m)^  ([a-z][a-z0-9-]*):\n", self.source)
+                     if "uses: ./.github/actions/prepare-sdk-apple-policy" in self.job(name)}
+        self.assertEqual(set(holders) | set(exempt), preparing)
+        self.assertFalse(set(holders) & set(exempt))
+        for job, module in holders.items():
+            with self.subTest(job=job):
+                self.assertIn("package_reference_recapture(trusted_workflow_sha=", (ROOT / module).read_text())
+        for job in ("sdk-completion", "sdk-partial-catalog", "sdk-catalog"):
+            with self.subTest(token=job):
+                self.assertIn("GITHUB_TOKEN: ${{ github.token }}", self.job(job))
+
     def test_javascript_workers_allow_authenticated_recovery_before_execution(self):
         # Genuine capture exceeded 60 minutes before reaching the key gate.
         # Both callers need time for recovery, input verification and upload.

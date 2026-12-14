@@ -479,16 +479,18 @@ class HeadroomTest(unittest.TestCase):
                 with self.subTest(flag=flag, value=value):
                     self.assertEqual((50, [unused], unused), drive(environ, [10, 50]))
         # Another job with the same flags never gets the sdk-completion stage.
-        for job in ("sdk-collect-14", "runtime-aggregate", "sdk-catalog-x", "sdk-completion-full-reuse"):
+        for job in ("sdk-collect-14", "runtime-aggregate", "sdk-catalog-x", "sdk-completion-full-reuse", "product-resume"):
             with self.subTest(job=job):
                 self.assertEqual((50, [unused], unused), drive({**hosted, **none, "GITHUB_JOB": job}, [10, 50]))
-        # S93: sdk-catalog never runs a consumer, so it frees them in the same second stage, whatever the flags say.
-        catalog = {**hosted, "GITHUB_JOB": "sdk-catalog"}
-        for flags in ({}, none, {"RETAINED_ANDROID": "true", "RETAINED_CONSUMERS": "true"}):
-            with self.subTest(catalog_flags=flags):
-                self.assertEqual((1000, [unused, android_dotnet], unused + android_dotnet),
-                                 drive({**catalog, **flags}, [10, 50, 1000]))
-                self.assertEqual((1000, [unused], unused), drive({**catalog, **flags}, [10, 1000]))
+        # S93: the catalogs never run a consumer, so they free them in the same second stage, whatever the flags say.
+        self.assertEqual(frozenset({"sdk-catalog", "sdk-partial-catalog"}), transport._CONSUMERLESS_REPLAY_JOBS)
+        for job in sorted(transport._CONSUMERLESS_REPLAY_JOBS):
+            catalog = {**hosted, "GITHUB_JOB": job}
+            for flags in ({}, none, {"RETAINED_ANDROID": "true", "RETAINED_CONSUMERS": "true"}):
+                with self.subTest(job=job, catalog_flags=flags):
+                    self.assertEqual((1000, [unused, android_dotnet], unused + android_dotnet),
+                                     drive({**catalog, **flags}, [10, 50, 1000]))
+                    self.assertEqual((1000, [unused], unused), drive({**catalog, **flags}, [10, 1000]))
         # Off a hosted Linux runner nothing is ever removed.
         self.assertIsNone(transport.reclaim_hosted_toolchains(
             "/", 100, stage="s", environ={**catalog, "RUNNER_ENVIRONMENT": "self-hosted"}))

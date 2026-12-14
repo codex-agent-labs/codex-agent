@@ -900,14 +900,29 @@ class SdkCompletionTest(unittest.TestCase):
                     "--repository-root", str(root), "--sdk-original-workflow-sha", "a" * 40,
                     "--partial-catalog-destination", str(destination), "--github-output", str(output)]
             capability, verified = object(), object()
+            # S93: a fresh reference-only V is replayed only under the caller-pinned P recapture authority.
+            import sdk_ios_original_validation as validation
+            held = []
+            def authority():
+                value = validation._PACKAGE_RECAPTURE.get()
+                return None if value is None else (value["trustedWorkflowSha"], value["token"])
+            def replayed(*unused, **options):
+                held.append(("replay", authority()))
+                return verified
+            def staged(*unused):
+                held.append(("stage", authority()))
+                return {"phaseCount": 0, "objectBytes": 0}
             with patch.object(completion, "completed_frozen_options", return_value=nullcontext(
                     {"completed_frozen": capability})), \
-                    patch.object(completion.products, "_verified_product_state", return_value=verified) as replay, \
-                    patch.object(completion, "stage_partial_catalog", return_value={"phaseCount": 0, "objectBytes": 0}) as stage:
+                    patch.dict(os.environ, {"GITHUB_TOKEN": "caller-token"}), \
+                    patch.object(completion.products, "_verified_product_state", side_effect=replayed) as replay, \
+                    patch.object(completion, "stage_partial_catalog", side_effect=staged) as stage:
                 self.assertEqual(0, completion.main(argv))
                 replay.assert_called_once_with(plan, discovery, state, root, os.environ,
                     sdk_validation_tooling=None, sdk_original_workflow_sha="a" * 40, completed_frozen=capability)
                 stage.assert_called_once_with(verified, destination)
+            self.assertEqual([("replay", ("a" * 40, "caller-token")), ("stage", ("a" * 40, "caller-token"))], held)
+            self.assertIsNone(validation._PACKAGE_RECAPTURE.get())
             self.assertEqual("phaseCount=0\nobjectBytes=0\n", output.read_text())
             output.unlink()
             with patch.object(completion.products, "_verified_product_state", side_effect=ValueError("unqualified missing object")), \
