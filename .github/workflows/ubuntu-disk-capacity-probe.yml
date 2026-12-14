@@ -1,0 +1,42 @@
+# Generated for the S92 capacity check. Runs only on a push to probe/ubuntu-disk-capacity:
+# no permissions, no secrets, no actions. Measures the hosted ubuntu-24.04 volumes and whether
+# / and /mnt can be joined into one reflink-capable volume (LVM + XFS), timing each step.
+name: ubuntu-disk-capacity-probe
+on:
+  push:
+    branches: [probe/ubuntu-disk-capacity]
+permissions: {}
+jobs:
+  probe:
+    name: probe ubuntu-24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Measure volumes and try a joined reflink volume
+        shell: bash
+        run: |
+          set -uo pipefail
+          echo "DISK-BEGIN"
+          df -B1 --output=target,fstype,size,avail / /mnt "$RUNNER_TEMP" /tmp 2>&1
+          lsblk -b -o NAME,SIZE,FSTYPE,MOUNTPOINT 2>&1
+          swapon --show --bytes 2>&1 || true
+          ls -la /mnt 2>&1
+          command -v pvcreate mkfs.xfs mkfs.btrfs losetup 2>&1 || true
+          nproc; free -b
+          t=$(date +%s)
+          root_free=$(df -B1 --output=avail / | tail -1); mnt_free=$(df -B1 --output=avail /mnt | tail -1)
+          root_img=$(( root_free - 8 * 1024**3 )); mnt_img=$(( mnt_free - 2 * 1024**3 ))
+          echo "root_free $root_free mnt_free $mnt_free root_img $root_img mnt_img $mnt_img"
+          sudo fallocate -l "$mnt_img" /mnt/pv.img && sudo fallocate -l "$root_img" /pv-root.img
+          m=$(sudo losetup --find --show /mnt/pv.img); r=$(sudo losetup --find --show /pv-root.img)
+          sudo pvcreate -q "$m" "$r" && sudo vgcreate -q work "$m" "$r" && sudo lvcreate -q -l 100%FREE -n lv work
+          sudo mkfs.xfs -q -m reflink=1 /dev/work/lv && sudo mkdir -p /work && sudo mount /dev/work/lv /work && sudo chown "$USER" /work
+          echo "joined volume ready in $(( $(date +%s) - t ))s"
+          df -B1 --output=target,fstype,size,avail /work
+          head -c 1073741824 /dev/urandom > /work/a; cp --reflink=always /work/a /work/b && echo "reflink clone ok"
+          python3 - <<'PY'
+          import os, fcntl, struct
+          print("FICLONE available:", hasattr(fcntl, "FICLONE"))
+          PY
+          df -B1 --output=target,avail /work
+          echo "DISK-END"
