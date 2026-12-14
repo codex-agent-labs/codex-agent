@@ -848,7 +848,10 @@ class AcquisitionTests(unittest.TestCase):
     def test_fetch_retries_recognized_transport_once_without_exposing_stderr(self):
         command = ("fetch", "--no-tags", consumer.REPOSITORY_URL + ".git", "b" * 40)
         for raw in (b"fatal: requested URL returned error: 502", b"fatal: requested URL returned error: 429",
-                    b"Recv failure: Connection was reset", b"Connection reset by peer", b"Operation timed out"):
+                    b"Recv failure: Connection was reset", b"Connection reset by peer", b"Operation timed out",
+                    b"Failed to connect to github.com port 443: Couldn't connect to server",
+                    b"error: RPC failed; curl 56 GnuTLS recv error\nfatal: early EOF",
+                    b"fatal: the remote end hung up unexpectedly", b"Operation too slow"):
             secret = raw + b"\nAuthorization: secret-value\n::error::untrusted"
             failure = subprocess.CalledProcessError(128, ["git"], stderr=secret)
             with self.subTest(raw=raw), patch.object(consumer.subprocess, "run", side_effect=[
@@ -858,8 +861,9 @@ class AcquisitionTests(unittest.TestCase):
             self.assertEqual(2, run.call_count)
             self.assertEqual(run.call_args_list[0], run.call_args_list[1])
             self.assertEqual(list(command), run.call_args.args[0][-4:])
-            sleep.assert_called_once_with(2)
+            sleep.assert_called_once_with(5)
             diagnostic = json.loads(log.getvalue())
+            self.assertNotEqual("unknown", diagnostic["gitFetchFailure"])
             self.assertTrue(diagnostic["retry"])
             self.assertEqual("sha256:" + consumer.hashlib.sha256(secret).hexdigest(), diagnostic["stderrSha256"])
             self.assertNotIn("secret-value", log.getvalue())
@@ -873,18 +877,18 @@ class AcquisitionTests(unittest.TestCase):
                     self.assertRaises(type(failure)) as result:
                 consumer.git(Path("unused"), "fetch", "--no-tags", consumer.REPOSITORY_URL + ".git", "b" * 40)
             self.assertIs(failure, result.exception)
-            self.assertEqual(2, run.call_count)
-            sleep.assert_called_once_with(2)
-            self.assertEqual([True, False], [json.loads(line)["retry"] for line in log.getvalue().splitlines()])
+            self.assertEqual(4, run.call_count)
+            self.assertEqual([5, 30, 90], [call.args[0] for call in sleep.call_args_list])
+            self.assertEqual([True, True, True, False], [json.loads(line)["retry"] for line in log.getvalue().splitlines()])
+            self.assertEqual([1, 2, 3, 4], [json.loads(line)["attempt"] for line in log.getvalue().splitlines()])
 
-    def test_fetch_permanent_and_unknown_failures_do_not_retry(self):
-        for raw, kind in ((b"Authentication failed\nConnection reset by peer", "authentication"),
+    def test_fetch_permanent_failures_do_not_retry(self):
+        for raw, kind in ((b"Authentication failed\nConnection reset by peer secret-value", "authentication"),
                           (b"SSL certificate problem\nrequested URL returned error: 503", "certificate"),
                           (b"fatal: not our ref bbbbbbbbb\nOperation timed out", "object-unavailable"),
                           (b"requested URL returned error: 403", "http-permanent"),
                           (b"requested URL returned error: 404", "http-permanent"),
-                          (b"requested URL returned error: 503\nrequested URL returned error: 401", "http-permanent"),
-                          (b"unclassified server response secret-value", "unknown")):
+                          (b"requested URL returned error: 503\nrequested URL returned error: 401", "http-permanent")):
             failure = subprocess.CalledProcessError(128, ["git"], stderr=raw)
             with self.subTest(raw=raw), patch.object(consumer.subprocess, "run", side_effect=failure) as run, \
                     patch.object(consumer.time, "sleep") as sleep, contextlib.redirect_stderr(io.StringIO()) as log, \
@@ -895,6 +899,38 @@ class AcquisitionTests(unittest.TestCase):
             self.assertEqual(kind, json.loads(log.getvalue())["gitFetchFailure"])
             self.assertFalse(json.loads(log.getvalue())["retry"])
             self.assertNotIn("secret-value", log.getvalue())
+
+    def test_s93_fetch_outlasts_a_minutes_long_outage_and_names_only_fixed_signals(self):
+        # S93 (run 49285326456): a 120 s timeout, then exit 128 with an unrecognized message, then nothing more.
+        command = ("fetch", "--no-tags", consumer.REPOSITORY_URL + ".git", "e" * 40)
+        secret = b"fatal: unclassified answer Authorization: secret-value ::error::untrusted\nfatal: early EOF"
+        outcomes = [subprocess.TimeoutExpired(["git"], 120),
+                    subprocess.CalledProcessError(128, ["git"], stderr=b"fatal: unclassified answer secret-value"),
+                    subprocess.CalledProcessError(128, ["git"], stderr=secret),
+                    subprocess.CompletedProcess([], 0, stdout=b"fetched")]
+        with patch.object(consumer.subprocess, "run", side_effect=outcomes) as run, \
+                patch.object(consumer.time, "sleep") as sleep, contextlib.redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(b"fetched", consumer.git(Path("unused"), *command))
+        self.assertEqual(4, run.call_count)
+        self.assertEqual([5, 30, 90], [call.args[0] for call in sleep.call_args_list])
+        rows = [json.loads(line) for line in log.getvalue().splitlines()]
+        self.assertEqual(["transport-timeout", "unknown", "transport-interrupted"], [row["gitFetchFailure"] for row in rows])
+        self.assertEqual([[], [], ["early eof"]], [row["signals"] for row in rows])
+        self.assertEqual([True, True, True], [row["retry"] for row in rows])
+        self.assertNotIn("secret-value", log.getvalue())
+        self.assertNotIn("::error::", log.getvalue())
+        self.assertNotIn("unclassified", log.getvalue())
+        # An unknown answer that never clears still fails after the bounded backoff.
+        unknown = subprocess.CalledProcessError(128, ["git"], stderr=b"unclassified")
+        with patch.object(consumer.subprocess, "run", side_effect=unknown) as run, \
+                patch.object(consumer.time, "sleep") as sleep, contextlib.redirect_stderr(io.StringIO()) as log, \
+                self.assertRaises(subprocess.CalledProcessError):
+            consumer.git(Path("unused"), *command)
+        self.assertEqual(4, run.call_count)
+        self.assertEqual([True, True, True, False], [json.loads(line)["retry"] for line in log.getvalue().splitlines()])
+        # The signal list is fixed in code; nothing from stderr can enter it.
+        self.assertTrue(all(type(signal) is bytes and signal == signal.lower() for signal in consumer.FETCH_SIGNALS))
+        self.assertEqual((5, 30, 90), consumer.FETCH_BACKOFF_SECONDS)
 
     def test_local_git_failure_never_retries_or_emits_transport_diagnostics(self):
         for failure in (subprocess.CalledProcessError(128, ["git"], stderr=b"Connection reset by peer"),
@@ -919,7 +955,7 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(4, run.call_count)
         self.assertEqual(run.call_args_list[1], run.call_args_list[2])
         self.assertEqual("b" * 40 + "^{tree}", run.call_args.args[0][-1])
-        sleep.assert_called_once_with(2)
+        sleep.assert_called_once_with(5)
 
     def test_snapshot_rejects_unapproved_code_and_preserves_product_head(self):
         source = Path(__file__).resolve().parents[1]

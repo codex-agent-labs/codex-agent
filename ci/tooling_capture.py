@@ -11,7 +11,7 @@ if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from product_reuse import (
-    _CATALOG_ZIP_LIMITS, _download_contract_ci_upload, _observe_ci_producer_jobs,
+    _CATALOG_ZIP_LIMITS, _download_contract_ci_upload, _fetch_pinned_commit, _observe_ci_producer_jobs,
     _release_trust, _require_artifact_job_window, safe_extract, verified_zip_contents,
 )
 from products.inventory import (
@@ -34,9 +34,10 @@ def _ensure_original_source(repository, producer):
         try:
             run_git(repository, "cat-file", "-e", f"{commit}^{{commit}}")
         except subprocess.CalledProcessError:
-            run_git(repository, "fetch", "--no-tags", "--no-write-fetch-head",
+            # One fixed public commit, then its exact identity below: transport failures retry (S93).
+            _fetch_pinned_commit(lambda: run_git(repository, "fetch", "--no-tags", "--no-write-fetch-head",
                 "--no-recurse-submodules", "--no-auto-maintenance",
-                "https://github.com/codex-agent-labs/codex-agent.git", commit)
+                "https://github.com/codex-agent-labs/codex-agent.git", commit))
         if (run_git(repository, "rev-parse", f"{commit}^{{commit}}").strip() != commit
                 or run_git(repository, "rev-parse", f"{commit}^{{tree}}").strip() != producer["tree"]
                 or run_git(repository, "rev-parse", "HEAD").strip() != head):

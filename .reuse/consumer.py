@@ -44,8 +44,25 @@ def regular(path, maximum=16 * 1024 * 1024):
     return raw
 
 
+# A historical fetch names one fixed remote and SHA, and history() then requires the exact authenticated tree, so a
+# retry can never accept anything a first attempt could not. S93 (run 49285326456, macOS arm64 Runtime binary): the
+# runner lost github.com for minutes; one 2 s retry was spent and the second error was not a recognized message, so
+# a ~20 h campaign died in setup. Permanent answers stay fatal at once; every other fetch failure is retried with
+# backoff, and only fixed signal phrases (never stderr) are reported, so an unknown cause can be named next time.
+FETCH_BACKOFF_SECONDS = (5, 30, 90)
+PERMANENT_FETCH_FAILURES = frozenset({"authentication", "certificate", "object-unavailable", "http-permanent"})
+FETCH_SIGNALS = (
+    b"operation timed out", b"connection timed out", b"operation too slow", b"connection reset by peer",
+    b"connection was reset", b"failed to connect", b"couldn't connect to server", b"could not resolve host",
+    b"connection refused", b"network is unreachable", b"early eof", b"rpc failed",
+    b"the remote end hung up unexpectedly", b"unexpected disconnect", b"transfer closed", b"empty reply from server",
+    b"http/2 stream", b"gnutls", b"ssl_read", b"ssl_error_syscall", b"index-pack failed", b"internal server error",
+)
+
+
 def git(root, *args, data=None):
-    for attempt in range(2):
+    attempts = 1 + len(FETCH_BACKOFF_SECONDS) if args[:1] == ("fetch",) else 1
+    for attempt in range(attempts):
         try:
             return subprocess.run(["git", "--no-replace-objects", "-C", str(root), *args],
                                   input=data, check=True, capture_output=True, timeout=120).stdout
@@ -71,20 +88,30 @@ def git(root, *args, data=None):
                     transient = all(int(code) == 429 or 500 <= int(code) <= 599 for code in status)
                     kind = "http-transient" if transient else "http-permanent"
                 elif isinstance(error, subprocess.TimeoutExpired) or any(message in text for message in (
-                        b"operation timed out", b"connection timed out")):
+                        b"operation timed out", b"connection timed out", b"operation too slow")):
                     kind = "transport-timeout"
                 elif any(message in text for message in (
                         b"connection reset by peer", b"recv failure: connection was reset",
                         b"send failure: connection was reset")):
                     kind = "transport-reset"
-            retry = attempt == 0 and kind in {"http-transient", "transport-timeout", "transport-reset"}
-            # Never echo Git's untrusted stderr, URLs, headers or credentials.
+                elif any(message in text for message in (
+                        b"failed to connect", b"couldn't connect to server", b"could not resolve host",
+                        b"connection refused", b"network is unreachable")):
+                    kind = "transport-connect"
+                elif any(message in text for message in (
+                        b"early eof", b"rpc failed", b"the remote end hung up unexpectedly", b"unexpected disconnect",
+                        b"transfer closed", b"empty reply from server", b"http/2 stream", b"gnutls", b"ssl_read",
+                        b"ssl_error_syscall", b"index-pack failed")):
+                    kind = "transport-interrupted"
+            retry = attempt + 1 < attempts and kind not in PERMANENT_FETCH_FAILURES
+            # Never echo Git's untrusted stderr, URLs, headers or credentials: only fixed phrases it contains.
             print(json.dumps({"gitFetchFailure": kind, "attempt": attempt + 1,
                 "exitCode": getattr(error, "returncode", None), "retry": retry,
+                "signals": [signal.decode() for signal in FETCH_SIGNALS if signal in text],
                 "stderrSha256": "sha256:" + hashlib.sha256(raw).hexdigest()}, sort_keys=True), file=sys.stderr)
             if not retry:
                 raise
-            time.sleep(2)
+            time.sleep(FETCH_BACKOFF_SECONDS[attempt])
 
 
 def blobs(root, objects):
