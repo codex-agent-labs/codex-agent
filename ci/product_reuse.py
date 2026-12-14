@@ -723,6 +723,77 @@ def _git_value(root: Path, *arguments: str) -> str:
         raise ValueError("The checked-out Git identity is unavailable") from error
 
 
+# S93 (run 49285326456): a hosted runner lost github.com for minutes, and a pinned-commit fetch died after one
+# 2 s retry, killing a ~20 h campaign in setup. Every caller fetches one fixed public commit by SHA and then
+# requires its exact tree, so a retry can never accept anything a first attempt could not. Permanent answers stay
+# fatal at once; any other failure backs off 5, 30, then 90 s. Only fixed phrases are reported, never Git's
+# stderr. The protected consumer's history fetch (.reuse/consumer.py) follows the same policy.
+_PINNED_FETCH_BACKOFF_SECONDS = (5, 30, 90)
+_PINNED_FETCH_PERMANENT = frozenset({"authentication", "certificate", "object-unavailable", "http-permanent"})
+_PINNED_FETCH_SIGNALS = (
+    b"operation timed out", b"connection timed out", b"operation too slow", b"connection reset by peer",
+    b"connection was reset", b"failed to connect", b"couldn't connect to server", b"could not resolve host",
+    b"connection refused", b"network is unreachable", b"early eof", b"rpc failed",
+    b"the remote end hung up unexpectedly", b"unexpected disconnect", b"transfer closed", b"empty reply from server",
+    b"http/2 stream", b"gnutls", b"ssl_read", b"ssl_error_syscall", b"index-pack failed", b"internal server error",
+)
+
+
+def _pinned_fetch_failure(error: BaseException) -> tuple[str, bytes]:
+    raw = getattr(error, "stderr", None) or b""
+    text = (raw.encode("utf-8", "replace") if isinstance(raw, str) else bytes(raw)).lower()
+    for kind, markers in (
+        ("authentication", (b"authentication failed", b"could not read username", b"permission denied",
+                            b"repository not found")),
+        ("certificate", (b"certificate", b"ssl peer")),
+        ("object-unavailable", (b"not our ref", b"couldn't find remote ref", b"unadvertised object",
+                                b"bad object", b"not a valid object")),
+    ):
+        if any(marker in text for marker in markers):
+            return kind, text
+    status = re.findall(rb"requested url returned error: ([0-9]{3})(?:\D|$)", text)
+    if status:
+        transient = all(int(code) == 429 or 500 <= int(code) <= 599 for code in status)
+        return ("http-transient" if transient else "http-permanent"), text
+    for kind, markers in (
+        ("transport-timeout", (b"operation timed out", b"connection timed out", b"operation too slow")),
+        ("transport-reset", (b"connection reset by peer", b"connection was reset")),
+        ("transport-connect", (b"failed to connect", b"couldn't connect to server", b"could not resolve host",
+                               b"connection refused", b"network is unreachable")),
+        ("transport-interrupted", (b"early eof", b"rpc failed", b"the remote end hung up unexpectedly",
+                                   b"unexpected disconnect", b"transfer closed", b"empty reply from server",
+                                   b"http/2 stream", b"gnutls", b"ssl_read", b"ssl_error_syscall",
+                                   b"index-pack failed")),
+    ):
+        if isinstance(error, subprocess.TimeoutExpired) and kind == "transport-timeout" or any(
+                marker in text for marker in markers):
+            return kind, text
+    return "unknown", text
+
+
+def _fetch_pinned_commit(operation):
+    """Run one exact fetch of a pinned public commit, retrying transport failures; the caller verifies the tree."""
+    import hashlib
+    import json
+    attempts = 1 + len(_PINNED_FETCH_BACKOFF_SECONDS)
+    for attempt in range(attempts):
+        try:
+            return operation()
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            kind, text = _pinned_fetch_failure(error)
+            retry = attempt + 1 < attempts and kind not in _PINNED_FETCH_PERMANENT
+            raw = getattr(error, "stderr", None) or b""
+            print("pinned-commit-fetch " + json.dumps({
+                "attempt": attempt + 1, "exitCode": getattr(error, "returncode", None), "failure": kind,
+                "retry": retry, "signals": [signal.decode() for signal in _PINNED_FETCH_SIGNALS if signal in text],
+                "stderrSha256": "sha256:" + hashlib.sha256(
+                    raw.encode("utf-8", "replace") if isinstance(raw, str) else bytes(raw)).hexdigest(),
+            }, sort_keys=True), file=sys.stderr, flush=True)
+            if not retry:
+                raise
+            time.sleep(_PINNED_FETCH_BACKOFF_SECONDS[attempt])
+
+
 def _prepare_destination(destination: Path, repository_root: Path) -> Path:
     lexical_root = Path(os.path.abspath(repository_root))
     requested = Path(os.path.abspath(destination))
