@@ -39,6 +39,20 @@ Plugin [id: 'org.gradle.kotlin.kotlin-dsl', version: '6.7.3'] was not found in a
 """
 REFUSED_MIRROR = REFUSED_CENTRAL.replace("repo.maven.apache.org", "maven-central.storage-download.googleapis.com")
 REFUSED_PORTAL = REFUSED_CENTRAL.replace("repo.maven.apache.org/maven2", "plugins.gradle.org/m2").replace("429", "503")
+# S92 (job 151575931193), verbatim shape: Central's edge answered 404 to one runner for ~10 min.
+MISSING_CENTRAL = """FAILURE: Build failed with an exception.
+
+* What went wrong:
+A problem occurred configuring root project 'codex-agent-runtime'.
+> Could not resolve all dependencies for configuration 'classpath'.
+   > Could not find org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.21.
+     Searched in the following locations:
+       - https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/1.8.21/kotlin-stdlib-jdk8-1.8.21.pom
+       - https://plugins.gradle.org/m2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/1.8.21/kotlin-stdlib-jdk8-1.8.21.pom
+     Required by:
+         buildscript of root project 'codex-agent-runtime' > org.jetbrains.kotlin:kotlin-stdlib:2.4.0
+"""
+MISSING_MIRROR = MISSING_CENTRAL.replace("repo.maven.apache.org", "maven-central.storage-download.googleapis.com")
 
 
 class Clock:
@@ -123,6 +137,41 @@ class GradleRetryTest(unittest.TestCase):
         self.assertEqual(0, code)
         # mirror refused -> Central; Central refused -> mirror; only the portal refused -> stay on the mirror.
         self.assertEqual([mirrored, list(command), mirrored, mirrored], calls)
+
+    def test_s92_a_module_one_host_reports_missing_is_read_from_the_other_host(self):
+        command = ("./gradlew", "--dependency-verification=strict", "task")
+        mirrored = ["./gradlew", "-I", "mirror.init.gradle", "--dependency-verification=strict", "task"]
+        self.assertEqual((0, [mirrored, list(command)], [60]), self.drive([(1, MISSING_MIRROR), (0, "ok")], command))
+        code, calls, _ = self.drive([(1, REFUSED_MIRROR), (1, MISSING_CENTRAL), (0, "ok")], command)
+        self.assertEqual((0, [mirrored, list(command), mirrored]), (code, calls))
+
+    def test_a_module_both_hosts_report_missing_fails_after_one_attempt_on_each(self):
+        command = ("./gradlew", "--dependency-verification=strict", "task")
+        code, calls, slept = self.drive([(1, MISSING_MIRROR), (1, MISSING_CENTRAL), (0, "never")], command)
+        self.assertEqual((1, 2, [60]), (code, len(calls), slept))
+
+    def test_a_missing_module_is_never_repeated_for_an_unverified_command(self):
+        self.assertEqual((1, [["./gradlew", "task"]], []), self.drive([(1, MISSING_CENTRAL), (0, "never")]))
+        self.assertFalse(gradle_retry.transient_failure(MISSING_CENTRAL))
+
+    def test_a_missing_module_is_attributed_only_to_the_host_searched(self):
+        self.assertTrue(gradle_retry.missing_at(MISSING_CENTRAL, gradle_retry.CENTRAL_HOST))
+        self.assertFalse(gradle_retry.missing_at(MISSING_CENTRAL, gradle_retry.MIRROR_HOST))
+        self.assertTrue(gradle_retry.missing_at(MISSING_MIRROR, gradle_retry.MIRROR_HOST))
+        portal_only = "\n".join(line for line in MISSING_CENTRAL.splitlines() if "repo.maven.apache.org" not in line)
+        for text in (portal_only, MISSING_CENTRAL.replace("FAILURE: Build failed", "BUILD SUCCESSFUL"),
+                     MISSING_CENTRAL + "Dependency verification failed for configuration ':x'\n",
+                     MISSING_CENTRAL + "There were failing tests\n", REFUSED_CENTRAL):
+            with self.subTest(text=text[-50:]):
+                self.assertFalse(gradle_retry.missing_at(text, gradle_retry.CENTRAL_HOST))
+
+    def test_the_runtime_phase_reads_the_same_searched_locations(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "ci"))
+        import product_reuse
+        self.assertEqual(gradle_retry._searched_locations(MISSING_CENTRAL),
+                         product_reuse._searched_locations(MISSING_CENTRAL))
+        self.assertEqual(2, len(product_reuse._searched_locations(MISSING_CENTRAL)))
 
     def test_a_host_refusal_is_attributed_only_to_that_host(self):
         self.assertTrue(gradle_retry.mirror_refused(REFUSED_MIRROR))

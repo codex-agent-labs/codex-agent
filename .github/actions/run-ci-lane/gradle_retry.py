@@ -16,7 +16,9 @@ mirror from its first attempt (9.5.8: GitHub runners share Central's per-IP thro
 refusing repository instead of trying the next one, so failover happens between attempts: when the host
 the attempt read from refuses, the next attempt reads the other one (mirror -> Central -> mirror ...).
 Verification pins every artifact and metadata file by sha256 either way, so only the source of the bytes
-changes. Unverified commands never switch repositories and run exactly as given. A healthy build runs once.
+changes. A host that reports a pinned module missing ("Could not find", S92: Central's edge answered 404 to one
+runner for ~10 min) is treated the same way, once per host: a module both hosts report missing is a real failure.
+Unverified commands never switch repositories and run exactly as given. A healthy build runs once.
 
 Usage: python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew <arguments...>
 """
@@ -64,6 +66,29 @@ _DISTRIBUTION_NETWORK_FAILURE = re.compile(
     r"Exception in thread \"main\" java\.net\.(?:UnknownHostException|ConnectException|SocketTimeoutException|"
     r"SocketException|NoRouteToHostException)\b"
     r"|Server returned HTTP response code: (?:429|5[0-9][0-9]) for URL: https://services\.gradle\.org/")
+
+
+def _searched_locations(text: str) -> list[str]:
+    """The repository URLs Gradle searched for every module it reported missing ("Could not find")."""
+    urls, lines = [], text.splitlines()
+    for index, line in enumerate(lines):
+        if line.strip() == "Searched in the following locations:":
+            for following in lines[index + 1:]:
+                match = re.fullmatch(r"\s*-\s+(https://\S+)", following)
+                if match is None:
+                    break
+                urls.append(match.group(1))
+    return urls
+
+
+def missing_at(text: str, host: str) -> bool:
+    """True when a failed resolution reported a module missing after searching this host's Maven repository."""
+    if "FAILURE: Build failed" not in text or "Could not find " not in text:
+        return False
+    if ("Dependency verification failed" in text or "verification-metadata" in text
+            or re.search(r"There were failing tests|tests completed, [0-9]+ failed", text)):
+        return False
+    return any(url.startswith(f"https://{host}/maven2/") for url in _searched_locations(text))
 
 
 def transient_resolution_failure(text: str) -> bool:
@@ -136,22 +161,28 @@ def run(command: list[str], *, runner=run_once, sleep=time.sleep, clock=time.mon
         raise ValueError("gradle_retry runs exactly one Gradle wrapper command")
     started = clock()
     strict = STRICT in command
+    missing_hosts = set()
     with tempfile.TemporaryDirectory(prefix="gradle-retry-") as directory:
         mirrored_command = mirror(list(command), directory) if strict else None
         mirrored = strict
         for attempt, delay in enumerate((*delays, None), start=1):
             code, text = runner(mirrored_command if mirrored else list(command))
-            if (code == 0 or delay is None or not transient_failure(text)
-                    or clock() - started + delay > deadline):
+            host = MIRROR_HOST if mirrored else CENTRAL_HOST
+            missing = strict and code != 0 and missing_at(text, host)
+            if missing:
+                missing_hosts.add(host)
+            if (code == 0 or delay is None or not (transient_failure(text) or missing)
+                    or len(missing_hosts) == 2 or clock() - started + delay > deadline):
                 return code
-            if strict and (mirror_refused(text) if mirrored else maven_central_refused(text)):
+            if strict and (missing or (mirror_refused(text) if mirrored else maven_central_refused(text))):
                 mirrored = not mirrored
-                print("gradle-retry: " + ("the Maven Central mirror refused this runner; the next attempt reads "
+                reason = "reported a pinned module missing" if missing else "refused this runner"
+                print("gradle-retry: " + (f"the Maven Central mirror {reason}; the next attempt reads "
                                           "Maven Central" if not mirrored else
-                                          "Maven Central refused this runner; the next attempt reads its mirror")
+                                          f"Maven Central {reason}; the next attempt reads its mirror")
                       + " under strict dependency verification", flush=True)
-            print(f"gradle-retry: attempt {attempt} failed on a refused network fetch; retrying in {delay}s",
-                  flush=True)
+            print(f"gradle-retry: attempt {attempt} failed on a refused or missing network fetch; retrying in"
+                  f" {delay}s", flush=True)
             sleep(delay)
     raise AssertionError("unreachable")
 

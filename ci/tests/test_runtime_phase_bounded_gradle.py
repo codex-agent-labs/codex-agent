@@ -275,6 +275,60 @@ class RuntimePhaseBoundedGradleTest(unittest.TestCase):
                         {central: 200, portal: 200}):
             self.assertFalse(self._probe(answers), answers)
 
+    S92_MISSING = """FAILURE: Build failed with an exception.
+
+* What went wrong:
+A problem occurred configuring root project 'codex-agent-runtime'.
+> Could not resolve all dependencies for configuration 'classpath'.
+   > Could not find org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.21.
+     Searched in the following locations:
+       - https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/1.8.21/kotlin-stdlib-jdk8-1.8.21.pom
+       - https://plugins.gradle.org/m2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/1.8.21/kotlin-stdlib-jdk8-1.8.21.pom
+     Required by:
+         buildscript of root project 'codex-agent-runtime' > org.jetbrains.kotlin:kotlin-stdlib:2.4.0
+"""
+
+    def test_s92_a_module_missing_at_maven_central_engages_the_mirror_whatever_the_probe_sees(self):
+        # S92 (job 151575931193): Central's edge answered 404 to one runner for ~10 min; four attempts all asked it.
+        urls = reuse._resolution_probe_urls(self.S92_MISSING)
+        self.assertEqual(["https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/1.8.21/"
+                          "kotlin-stdlib-jdk8-1.8.21.pom", "https://plugins.gradle.org/m2/org/jetbrains/kotlin/"
+                          "kotlin-stdlib-jdk8/1.8.21/kotlin-stdlib-jdk8-1.8.21.pom"], urls)
+        import urllib.error
+
+        class Response:
+            status = 200
+            def geturl(self): return "https://repo.maven.apache.org/x.pom"
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+
+        class Opener:
+            def __init__(self, code): self.code = code
+            def open(self, request, timeout):
+                if self.code == 200:
+                    return Response()
+                raise urllib.error.HTTPError(request.full_url, self.code, "x", None, None)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "gradle.log"
+            for text, expected in ((self.S92_MISSING, True),
+                                   (self.S92_MISSING.replace("repo.maven.apache.org", "example.org"), False)):
+                path.write_text(text)
+                for code in (200, 404):
+                    with self.subTest(text=text[200:260], code=code):
+                        stderr = io.StringIO()
+                        with contextlib.redirect_stderr(stderr):
+                            self.assertIs(expected, reuse._probe_resolution_failure(path, 0, opener=Opener(code)))
+                        lines = stderr.getvalue().splitlines()
+                        self.assertTrue(all(line.startswith("runtime-phase: ") for line in lines), lines)
+                        self.assertEqual(expected, "runtime-phase: Gradle reported a module missing at Maven Central"
+                                         in lines)
+                        self.assertEqual(2, sum(" -> " in line for line in lines))
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "gradle.log"
+            path.write_text(self.S92_MISSING)
+            self.assertTrue(reuse._transient_resolution_failure(path, 0))
+
     def test_the_mirror_init_redirects_only_maven_central_and_only_for_a_strictly_verified_fetch(self):
         command = ["gradlew", "--dependency-verification=strict", "--no-daemon", "-p", "runtime", "ciProductPhase"]
         with tempfile.TemporaryDirectory() as temporary:
