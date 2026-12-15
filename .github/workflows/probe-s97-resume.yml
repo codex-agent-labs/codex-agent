@@ -1,0 +1,129 @@
+# Rehearsal before the S97 rotation. Runs only on a push to probe/s97-resume, with a read-only token and no
+# secrets. It replays product-resume against PR 40 run 49450360981's original artifacts with the candidate
+# ci/product_reuse.py under a different trusted publisher, as the next campaign will, and publishes nothing.
+name: probe-s97-resume
+on:
+  push:
+    branches: [probe/s97-resume]
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: probe-s97-resume
+  cancel-in-progress: true
+env:
+  CODEX_AGENT_THROUGHPUT_TRACE: '1'
+  CODEX_AGENT_SDK_RUNTIME_VALIDATION_AUTHORIZATION: ${{ vars.CODEX_AGENT_SDK_RUNTIME_VALIDATION_AUTHORIZATION }}
+  ORIGINAL_RUN_ID: '49450360981'
+  ORIGINAL_PUBLISHER: 7d380a87d16f84c738110b61d720e1ee929ee14e
+  NEXT_PUBLISHER: 2697714a0ff7b3c2016872f80164209e08873d65
+  VALIDATION_COMMIT: 80e6ddd8c4167e11cdd5314e56c6473c5a6618cb
+jobs:
+  product-resume:
+    name: rehearse product-resume
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ env.VALIDATION_COMMIT }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: build/probe-overlay
+      - name: Overlay the candidate control files on S95's validation tree
+        run: |
+          df -B1 --output=target,avail /
+          cp -v build/probe-overlay/overlay/ci/*.py ci/
+          git diff --stat
+          test "$(git rev-parse HEAD)" = "$VALIDATION_COMMIT"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: '16837783505'
+          path: build/product-resume-plan
+          merge-multiple: true
+          run-id: ${{ env.ORIGINAL_RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Select installed caller Java for SDK tooling
+        run: |
+          test -f "$JAVA_HOME_17_X64/bin/java"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+      - id: tooling
+        uses: ./.github/actions/capture-sdk-tooling
+        with:
+          artifact-id: '16774640644'
+          artifact-sha256: sha256:fb44708340601ab0af6625db1565dc23dda735ffc98853904b5436ef4a932cd7
+          transport-producer: '{"commit":"80e6ddd8c4167e11cdd5314e56c6473c5a6618cb","event":"pull_request","pullRequest":40,"repository":"codex-agent-labs/codex-agent","runAttempt":1,"runId":49319446448,"tree":"4bc3166912db5722eedf8a4e0f04565a2ab57777","workflowPath":".github/workflows/ci.yml"}'
+          trusted-workflow-sha: ${{ env.ORIGINAL_PUBLISHER }}
+          trusted-workflow-path: .github/workflows/contract-validation.yml
+          trusted-job-name: product-validation / contract-validation / tooling-attestation
+          policy-revision: ${{ env.VALIDATION_COMMIT }}
+      - name: Capture exact original plan, completed state and signed external evidence
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          env GITHUB_RUN_ID="$ORIGINAL_RUN_ID" GITHUB_RUN_ATTEMPT=1 GITHUB_EVENT_NAME=pull_request \
+            python3 ci/product_reuse.py capture-product-resume-inputs \
+            --plan build/product-resume-plan/impact-plan.json \
+            --plan-artifact-id 16836024870 \
+            --plan-artifact-sha256 sha256:007d2130822dc0c1d755f2cce8848bab7b758983218fe8fa657daf20592e964f \
+            --trusted-workflow-sha "$ORIGINAL_PUBLISHER" \
+            --destination build/product-resume-inputs \
+            --state-artifact-id 16838002371 \
+            --state-artifact-sha256 sha256:a2da7f0fbcef3bd13b6d89a5d64db3eec26e09e6b3511134101f08cd63a6b6d1 \
+            --release-artifact-id 16837449501 \
+            --release-artifact-sha256 sha256:2efd6d2c7924843e5b5dd8b720af67f704eaccfd1f2cc935ce392e57975e99d4 \
+            --trusted-contract-workflow-path .github/workflows/contract-validation.yml \
+            --trusted-contract-continuation-job "product-validation / contract-validation / contract-continuation"
+      - id: apple-policy
+        uses: ./.github/actions/prepare-sdk-apple-policy
+        with:
+          plan-path: ${{ github.workspace }}/build/product-resume-plan/impact-plan.json
+          tooling-policy: ${{ steps.tooling.outputs.tooling-policy }}
+      - name: Resume from S95's originals under the next publisher
+        id: resume
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CODEX_AGENT_COLD_APPLE_WORKSPACE: 'true'
+          SDK_VALIDATION_TOOLING: ${{ steps.tooling.outputs.tooling-policy }}
+          SDK_APPLE_VALIDATION_POLICY: ${{ steps.apple-policy.outputs.apple-policy }}
+        uses: ./.github/actions/hydrated-evidence-cache
+        with:
+          mode: execute
+          script: |
+            df -B1 --output=target,avail /
+            # Attempt 2 of the same run sees attempt 1 and the four earlier runs as failed PR attempts.
+            env GITHUB_RUN_ID="$ORIGINAL_RUN_ID" GITHUB_RUN_ATTEMPT=2 GITHUB_EVENT_NAME=pull_request \
+              python3 ci/product_reuse.py resume-products \
+              --runtime-matrix \
+              --plan build/product-resume-inputs/plan/impact-plan.json \
+              --discovery-root build/product-resume-inputs/plan/product-reuse \
+              --state-root build/product-resume-inputs/state \
+              --contract-handoff build/product-resume-inputs/release/contract-input \
+              --destination build/product-resume-state \
+              --handoff build/product-resume-transport \
+              --sdk-original-workflow-sha "$NEXT_PUBLISHER" \
+              --sdk-validation-tooling "$SDK_VALIDATION_TOOLING" \
+              --sdk-apple-validation-policy "$SDK_APPLE_VALIDATION_POLICY" \
+              --github-output "$GITHUB_OUTPUT"
+      - name: Report what was recovered
+        if: ${{ !cancelled() }}
+        env:
+          RUNTIME_MATRIX: ${{ steps.resume.outputs.runtime_matrix }}
+          RUNTIME_WORKERS_REQUIRED: ${{ steps.resume.outputs.runtime_workers_required }}
+          FULL_REUSE: ${{ steps.resume.outputs.full_reuse }}
+        run: |
+          df -B1 --output=target,avail /
+          printf 'REHEARSAL full_reuse=%s runtime_workers_required=%s runtime_matrix=%s\n' "$FULL_REUSE" "$RUNTIME_WORKERS_REQUIRED" "$RUNTIME_MATRIX"
+          du -sb build/product-resume-transport build/product-resume-state "$RUNNER_TEMP/hydrated-evidence" 2>/dev/null || true
+          python3 - <<'PY'
+          import json, pathlib
+          for path in sorted(pathlib.Path('build/product-resume-state').glob('*.json')):
+              print('REHEARSAL-FILE', path.name, path.stat().st_size)
+          result = json.loads(pathlib.Path('build/product-resume-state/reuse-wave-result.json').read_text())
+          for row in result['phases']:
+              print('REHEARSAL-PHASE', row['product'], row['component'], row['phase'], row['target'], row['state'],
+                    (row.get('buildKey') or '')[:19], row.get('reason') or '')
+          PY
