@@ -208,18 +208,22 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         self.assertNotIn('runtimeNativeHandoffRecovery:', caller)
         locator, = re.findall(r"^      runtimeAggregateHandoffRecovery: '(.*)'$", caller, re.MULTILINE)
         locator = json.loads(locator)
-        self.assertEqual(12433452038, locator['artifactId'])
-        self.assertEqual('sha256:a51cad9fe390a6579b6ce40f1245f5020730db5b44c44ff2a2453472982ab225',
+        self.assertEqual(16853500809, locator['artifactId'])
+        self.assertEqual('sha256:ce7e6ff30dadd2f984f1721c4e31a6ce177825217a224a4b7baf259dfa683011',
                          locator['artifactSha256'])
-        self.assertEqual('d2243aac89368df2776b6617fd5a623bd6754cb2', locator['trustedWorkflowSha'])
+        self.assertEqual('7d380a87d16f84c738110b61d720e1ee929ee14e', locator['trustedWorkflowSha'])
         self.assertEqual('ca7dd6d02193df66c1bcba9867255321e74a1fe6', recovery.SDK_FROZEN_REVISION)
-        self.assertEqual('c8400811dca2e4f8c23f7c459b1abe6ad78d5348', locator['originalProducer']['commit'])
+        self.assertEqual('80e6ddd8c4167e11cdd5314e56c6473c5a6618cb', locator['originalProducer']['commit'])
         self.git(root, 'merge-base', '--is-ancestor', recovery.SDK_FROZEN_REVISION, 'HEAD')
+        # The signed Runtime was built by the tested merge of this ancestor, with the same tree.
+        signed_head = '748466a65d5aa538a634f7c57242a8f1210d0c6a'
+        self.git(root, 'merge-base', '--is-ancestor', signed_head, 'HEAD')
         self.assertEqual(locator['originalProducer']['tree'],
-                         self.git(root, 'rev-parse', recovery.SDK_FROZEN_REVISION + '^{tree}').strip())
+                         self.git(root, 'rev-parse', signed_head + '^{tree}').strip())
         instances = tuple(p for p in recovery.PHASE_INSTANCE_IDS if p.product != 'sdk')
         frozen = recovery._phase_git_inventories(root, recovery.SDK_FROZEN_REVISION, instances)
         current = recovery._phase_git_inventories(root, self.git(root, 'rev-parse', 'HEAD').strip(), instances)
+        self.assertEqual(recovery._phase_git_inventories(root, signed_head, instances), current)
         # Exact: every reviewed path differs and nothing else does (D39).
         self.assertEqual(REVIEWED_RUNTIME_CHANGES, _changed_paths(frozen, current))
         self.assertEqual(_without_reviewed(frozen), _without_reviewed(current))
