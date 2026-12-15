@@ -492,6 +492,8 @@ def reclaim_hosted_toolchains(root, required_bytes, *, stage, environ):
       the plan elected no retained consumer, as a second stage after the unused ones.
     - macOS, only in the hosted iOS jobs, in stages that stop once the budget fits: .NET, then every
       Xcode except the pinned DEVELOPER_DIR one and the image default (none when the pin is unclear).
+    - Last, on either, if still short: this job's untrusted hydrated-evidence blobs on the same volume
+      (hydrated_evidence.evict), since a later miss costs a re-read of the authenticated original.
     """
     require_integer(required_bytes, "Required free bytes", 0)
     if not isinstance(stage, str) or not stage:
@@ -521,6 +523,15 @@ def reclaim_hosted_toolchains(root, required_bytes, *, stage, environ):
         if paths:
             subprocess.run(["sudo", "-n", "rm", "-rf", "--", *paths], check=True)
             removed.extend(paths)
+            free = shutil.disk_usage(root).free
+    if free < required_bytes:
+        # S95 sdk-collect-5 (run 49450360981, job 152618803499): every toolchain stage had run and the held iOS
+        # verification still found 66.71e9 B free of 70.87e9 B. A fresh Runtime made the stored members and
+        # package body about 35e9 B of this job-local storage, which no verdict depends on.
+        import hydrated_evidence
+        evicted = hydrated_evidence.evict(root, environ)
+        if evicted is not None:
+            removed.append(str(evicted))
             free = shutil.disk_usage(root).free
     print("hosted-toolchain-reclaim " + json.dumps({"stage": stage, "job": job, "runnerOs": runner_os,
         "beforeFreeBytes": before, "afterFreeBytes": free, "requiredFreeBytes": required_bytes,
