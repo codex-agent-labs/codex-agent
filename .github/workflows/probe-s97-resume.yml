@@ -17,7 +17,7 @@ env:
   ORIGINAL_RUN_ID: '49450360981'
   ORIGINAL_PUBLISHER: 7d380a87d16f84c738110b61d720e1ee929ee14e
   NEXT_PUBLISHER: 6adc90ea7d6920f09cc411132f4cbe2b12aa2ddf
-  QUOTA_FLOOR: '500'
+  QUOTA_FLOOR: '1500'
   VALIDATION_COMMIT: 80e6ddd8c4167e11cdd5314e56c6473c5a6618cb
 jobs:
   product-resume:
@@ -38,7 +38,7 @@ jobs:
         run: |
           df -B1 --output=target,avail /
           cp -R build/probe-overlay/overlay/tree/. ./
-          cp build/probe-overlay/overlay/completed-reuse-policy.json build/probe-overlay/overlay/retained-sdk-inputs-source.json "$RUNNER_TEMP/"
+          cp build/probe-overlay/overlay/completed-reuse-policy.json build/probe-overlay/overlay/retained-sdk-inputs-source.json build/probe-overlay/overlay/rehearse.py "$RUNNER_TEMP/"
           echo "CODEX_AGENT_COMPLETED_REUSE_POLICY=$RUNNER_TEMP/completed-reuse-policy.json" >> "$GITHUB_ENV"
           echo "CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE=$RUNNER_TEMP/retained-sdk-inputs-source.json" >> "$GITHUB_ENV"
           git add -N ci .github
@@ -50,8 +50,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api rate_limit --jq '.resources.core' | tee "$RUNNER_TEMP/quota-start.json"
-          # Never compete with a live campaign: start only with four times the floor left.
-          test "$(jq .remaining "$RUNNER_TEMP/quota-start.json")" -ge $((QUOTA_FLOOR * 4))
+          # Never compete with a live campaign: start only with twice the floor left.
+          test "$(jq .remaining "$RUNNER_TEMP/quota-start.json")" -ge $((QUOTA_FLOOR * 2))
       - name: Download the original plan control, retrying while the shared workflow token quota is spent
         env:
           GH_TOKEN: ${{ github.token }}
@@ -126,7 +126,7 @@ jobs:
               done ) > "$RUNNER_TEMP/quota.log" 2>&1 &
             # Attempt 2 of the same run sees attempt 1 and the four earlier runs as failed PR attempts.
             env GITHUB_RUN_ID="$ORIGINAL_RUN_ID" GITHUB_RUN_ATTEMPT=2 GITHUB_EVENT_NAME=pull_request \
-              python3 ci/product_reuse.py resume-products \
+              python3 "$RUNNER_TEMP/rehearse.py" ci/product_reuse.py resume-products \
               --runtime-matrix \
               --plan build/product-resume-inputs/plan/impact-plan.json \
               --discovery-root build/product-resume-inputs/plan/product-reuse \
