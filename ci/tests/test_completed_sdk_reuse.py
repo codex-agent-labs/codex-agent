@@ -1614,12 +1614,12 @@ class CompletedSdkControlsTest(unittest.TestCase):
         import reuse_qualification as native
         from types import SimpleNamespace
         commit, tree = 'a' * 40, 'b' * 40
-        with patch.object(native.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+        with patch.object(native.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout=b'')), \
                 patch('product_reuse.api_json') as observe, patch('sdk_handoff._ensure_pinned_git_commit') as fetch:
             native._ensure_native_issuer_commit(Path.cwd(), commit, 'synthetic')
             observe.assert_not_called()
             fetch.assert_not_called()
-        with patch.object(native.subprocess, 'run', return_value=SimpleNamespace(returncode=128)), \
+        with patch.object(native.subprocess, 'run', return_value=SimpleNamespace(returncode=128, stdout=b'')), \
                 patch('product_reuse.api_json', return_value={'sha': commit, 'tree': {'sha': tree}}) as observe, \
                 patch('sdk_handoff._ensure_pinned_git_commit') as fetch:
             native._ensure_native_issuer_commit(Path.cwd(), commit, 'synthetic')

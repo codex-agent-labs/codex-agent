@@ -1,6 +1,6 @@
 """Requalification trust-boundary checks; synthetic origins are not CI acceptance."""
 import copy
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack, redirect_stdout
 import io
 from pathlib import Path
 import subprocess
@@ -21,10 +21,10 @@ from ci.tests import test_completed_frozen_reuse as fixtures
 class RequalifiedFrozenReuseTest(unittest.TestCase):
     def setUp(self):
         self.fixture = fixtures.CompletedFrozenReuseTest()
+        self.addCleanup(self.fixture.doCleanups)
         self.fixture.setUp()
 
     def test_new_sdk_issuer_uses_pinned_historical_parent_without_replacing_current_runtime(self):
-        from contextlib import ExitStack
         from products import inventory
         current = copy.deepcopy(self.fixture.spec)
         historical = copy.deepcopy(current)
@@ -205,6 +205,10 @@ class RequalifiedFrozenReuseTest(unittest.TestCase):
             self.assertEqual(old.relative_to(root).as_posix(), qualification._frozen_spec_path(root, before))
             self.assertEqual(successor, qualification._sdk_completed_spec_path(root, after))
             self.assertEqual(qualification._SDK_COMPLETED_SPEC, qualification._sdk_completed_spec_path(root, before))
+            qualification._ensure_native_issuer_commit(root, after, "fixture")
+            git("replace", after, before)
+            with self.assertRaisesRegex(ValueError, "Git replacements"):
+                qualification._ensure_native_issuer_commit(root, after, "fixture")
 
     def test_sdk_planner_source_requires_exact_successful_job_and_transport_size(self):
         sdk, _, _, _ = self.fixture.sdk_fixture()
@@ -300,11 +304,17 @@ class RequalifiedFrozenReuseTest(unittest.TestCase):
                 with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
                     yield archive, SimpleNamespace(transferred=len(archive_bytes))
             repackage()
-            with patch.object(products, "_observe_ci_producer_jobs", return_value=[{"run": {}}]), \
+            job = {"name": "product-validation / runtime-aggregate-attestation", "run_attempt": 1}
+            with patch.object(products, "_observe_ci_producer_jobs", return_value=[{"run": {}, "jobs": [job]}]), \
                     patch.object(products, "_contract_ci_upload_metadata", return_value={}), \
                     patch.object(products, "_require_artifact_job_window"), \
                     patch("runtime_reference_archive.open_reference_archive", side_effect=opened):
                 self.assertEqual(len(archive_bytes), issuer._requalified_signed_checkpoint(spec, root / "valid", root, "fixture"))
+                trust = products.ReleaseTrust(keys.parent / "product-signing-keys.json", keys)
+                self.assertEqual(len(archive_bytes), issuer._requalified_signed_checkpoint(
+                    spec, root / "pinned", root / "untrusted-checkout", "fixture", trust=trust))
+                with patch.dict(job, run_attempt=2), self.assertRaisesRegex(ValueError, "another attempt"):
+                    issuer._requalified_signed_checkpoint(spec, root / "other", root, "fixture", trust=trust)
                 payload.write_bytes(b'{"changed":true}\n')
                 repackage()
                 with self.assertRaisesRegex(ValueError, "receipt/payload"):
@@ -369,10 +379,22 @@ class RequalifiedFrozenReuseTest(unittest.TestCase):
         changed["receipt"]["producer"]["runId"] += 1
         with self.assertRaisesRegex(ValueError, "approved iOS receipt"):
             qualification._completed_sdk_controls(spec, controls, self.fixture.spec, changed)
+        with self.assertRaisesRegex(ValueError, "fixed receipt"):
+            qualification._completed_sdk_controls(spec, controls, self.fixture.spec,
+                {**sdk["original"], "receiptSha256": fixtures.POLICY})
+        with self.assertRaisesRegex(ValueError, "fixed receipt"):
+            check(schemaVersion=True)
+        predecessor = controls["runtime-state/reuse-wave-result.json"]["phases"][0]
+        with patch.dict(predecessor, objectSha256=fixtures.POLICY), self.assertRaisesRegex(ValueError, "predecessor"):
+            check()
+        controls["runtime-state/reuse-wave-request.json"]["phaseAuthorities"][-1]["flagsDigest"] = fixtures.POLICY
+        with self.assertRaisesRegex(ValueError, "authority"):
+            check()
 
     def test_collected_sdk_root_observes_its_collector_and_orders_a_same_attempt_original(self):
         sdk, spec, _, _ = self.collected_sdk_fixture()
-        job = {"name": "product-validation / sdk-collect-3", "id": spec["jobId"]}
+        job = {"name": "product-validation / sdk-collect-3", "id": spec["jobId"],
+               "run_attempt": spec["producer"]["runAttempt"]}
         artifact = {"size_in_bytes": spec["artifactBytes"]}
         with patch.object(products, "_observe_ci_producer_jobs", return_value=[{"run": {}, "jobs": [job]}]) as observe, \
                 patch.object(products, "_contract_ci_upload_metadata", return_value=artifact) as metadata, \
@@ -392,11 +414,19 @@ class RequalifiedFrozenReuseTest(unittest.TestCase):
         position = qualification._completed_sdk_original_consumer(spec, original)
         self.assertEqual({**spec["producer"], "runAttempt": spec["producer"]["runAttempt"] + 1}, position)
         qualification._require_collected_sdk_order(spec, original, *locators(early, late))
-        with self.assertRaisesRegex(ValueError, "finished after the collector"):
-            qualification._require_collected_sdk_order(spec, original, *locators(late, early))
+        for finish, start in ((late, early), (early, early), (None, late), (early, None),
+                              (early[:-1], late), (early, "malformed")):
+            with self.subTest(finish=finish, start=start), self.assertRaises(ValueError):
+                qualification._require_collected_sdk_order(spec, original, *locators(finish, start))
         # Only a collector may admit its own attempt's worker.
-        self.assertEqual(spec["producer"], qualification._completed_sdk_original_consumer(
-            {**spec, "sourceRole": "plan"}, original))
+        for role in ("plan", "resume", "sdk-collect-2", "sdk-collect-30", None):
+            other = {**spec, "sourceRole": role}
+            if role is None:
+                del other["sourceRole"]
+            with self.subTest(role=role), self.assertRaisesRegex(ValueError, "earlier producer"):
+                qualification._observe_completed_sdk_original(original,
+                    {"event": "pull_request", "repository": issuer.REPOSITORY},
+                    qualification._completed_sdk_original_consumer(other, original), "fixture")
 
     def test_collected_request_keeps_only_fixed_phases_and_its_own_staging_roots(self):
         request = copy.deepcopy(self.fixture.spec["request"])
@@ -424,6 +454,7 @@ class RequalifiedFrozenReuseTest(unittest.TestCase):
                           "expectedTrustDomain": "release"}, value["contractEvidence"])
         self.assertEqual("runtime-aggregate", value["requested"][0]["component"])
         for change in (lambda v: v["availableObjects"][0].update(objectPath="build/elsewhere/0.zip"),
+                       lambda v: v["availableObjects"][0].update(objectPath="build/runtime-next/handoff/../0.zip"),
                        lambda v: v["catalogs"].update(stable=[{}]),
                        lambda v: v.update(sdkValidationEvidence=[])):
             wrong = copy.deepcopy(base)
@@ -442,6 +473,9 @@ class RequalifiedFrozenReuseTest(unittest.TestCase):
             "role": lambda v: v["requalification"]["stateSource"].update(sourceRole="plan"),
             "owner": lambda v: v["request"].update(pullRequest=31),
             "baseline": lambda v: v.update(inventoryBaseline="a" * 40),
+            "revision": lambda v: v["request"].update(repositoryRevision="a" * 40),
+            "repository": lambda v: v["request"].update(repository="another/repository"),
+            "signed owner": lambda v: v["requalification"]["signedSource"]["producer"].update(pullRequest=31),
             "missing": drop, "repeated": repeat,
             "receipt": lambda v: v["requalification"]["currentOriginals"][0]["receipt"]["producer"].update(runId=1),
             "scope": lambda v: v["expectedResult"]["phases"].pop(),
@@ -487,6 +521,394 @@ class RequalifiedFrozenReuseTest(unittest.TestCase):
                 qualification._fetch_qualification_archive(Path(temporary) / "q", artifact_id=1,
                     artifact_sha256="sha256:" + "a" * 64, run_id=7, run_attempt=1, signer_commit=commit,
                     source_commit=commit, token="fixture", owner_pull_request=number)
+
+
+class CollectedRootTest(unittest.TestCase):
+    """Small objects, real ZIP/shard/receipt checks and GitHub admission over local records."""
+    signer, consumer = "b" * 40, "c" * 40
+
+    @staticmethod
+    def zipped(files):
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as output:
+            for path, raw in files.items():
+                output.writestr(path, raw)
+        return stream.getvalue()
+
+    def upload(self, name, raw, job, *, run=7, start="10:00", end="10:10"):
+        number = len(self.bodies) + 1
+        self.bodies[number] = raw
+        self.jobs[number] = dict(id=number, name=job, run_id=run, run_attempt=1, head_sha="f" * 40,
+            status="completed", conclusion="success", started_at=f"2026-12-15T{start}:00Z",
+            completed_at=f"2026-12-15T{end}:00Z")
+        self.artifacts[number] = dict(id=number, name=name, digest=sha256_bytes(raw), size_in_bytes=len(raw),
+            expired=False, created_at=f"2026-12-15T{start}:30Z", workflow_run=dict(id=run, head_sha="f" * 40),
+            archive_download_url=f"https://api.github.com/repos/{issuer.REPOSITORY}/actions/artifacts/{number}/zip")
+        return dict(artifactId=number, artifactSha256=sha256_bytes(raw))
+
+    def api(self, url, token):
+        repo = dict(full_name=issuer.REPOSITORY, fork=False)
+        head = dict(sha="f" * 40, ref="fixture", repo=repo)
+        base = dict(sha="1" * 40, ref="main", repo=repo)
+        if "/actions/artifacts/" in url:
+            return self.artifacts[int(url.split("/")[-1])]
+        if "/git/commits/" in url:
+            return dict(sha=url.split("/")[-1], tree={"sha": self.producer["tree"]}, parents=[base, head])
+        if "/actions/runs/" in url:
+            run = int(url.split("/runs/")[1].split("/")[0])
+            path, workflow, sha = (("ci", ".github/workflows/product-validation.yml", self.workflow) if run == 7
+                else ("portable-reuse-proof", issuer.ISSUER_WORKFLOW, self.signer))
+            return dict(id=run, run_attempt=1, event="pull_request", path=f".github/workflows/{path}.yml",
+                status="completed", conclusion="failure", head_sha=head["sha"], head_branch=head["ref"],
+                repository=repo, head_repository=repo, pull_requests=[dict(number=self.owner, base=base, head=head)],
+                referenced_workflows=[dict(path=f"{issuer.REPOSITORY}/{workflow}@{sha}", sha=sha)])
+        if url.endswith("/pulls/40"):
+            return dict(number=40, head=head, base=base, state="open", merged=False)
+        if "/compare/" in url:
+            ancestor = {"sha": url.split("/compare/")[1][:40]}
+            return dict(base_commit=ancestor, merge_base_commit=ancestor, behind_by=0, status="identical")
+        self.fail(url)
+
+    def setUp(self):
+        from products import inventory, restore, reuse, verified_evidence
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        fixture = RequalifiedFrozenReuseTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        self.frozen = frozen = fixture.fixture.spec
+        self.owner, self.workflow = 40, "7d380a87d16f84c738110b61d720e1ee929ee14e"
+        self.producer = producer = dict(repository=issuer.REPOSITORY, event="pull_request", pullRequest=40,
+            workflowPath=".github/workflows/ci.yml", runId=7, runAttempt=1, commit="d" * 40, tree="e" * 40)
+        self.jobs, self.artifacts, self.bodies = {}, {}, {}
+        request = frozen["request"]
+        request.update(pullRequest=40, runtimeValidationEvidence=[], nativeRuntimeProjectionSource="selected-aggregate",
+            artifactRoot=".", repositoryRoot=".")
+        frozen["inventoryBaseline"] = producer["commit"]
+        sdk, self.spec, controls, _ = fixture.collected_sdk_fixture()
+        self.original = sdk["original"]
+        self.original["receipt"]["outputs"] = fixtures.phase_receipt()["outputs"]
+        self.spec.update(producer=producer, workflowSha=self.workflow)
+        state, contract, originals = {}, {}, []
+        stage = self.root / "stage"
+        (stage / "payload").mkdir(parents=True)
+        (stage / "payload/value.bin").write_bytes(b"a")
+        suffix = producer["tree"] + "-attempt-1"
+        result = frozen["expectedResult"]
+        rows = result["phases"] + [controls["runtime-state/reuse-wave-result.json"]["phases"][-1]]
+        for row in rows:
+            instance = products._identity(row)
+            receipt = (self.original["receipt"] if instance.product == "sdk" else fixture.fixture.receipts[instance])
+            receipt["producer"] = producer
+            raw = canonical_json_bytes(receipt)
+            manifest = {"schemaVersion": 1, **{k: receipt[k] for k in (*fixtures.FIELDS, "productVersion", "outputs")}}
+            write_canonical_json(stage / "output-manifest.json", manifest)
+            body = self.root / "body.zip"
+            restore._write_object(stage, raw, body)
+            row.update(receiptSha256=sha256_bytes(raw), objectSha256=sha256_bytes(body.read_bytes()))
+            path = restore.object_relative_path(row["buildKey"], row["receiptSha256"])
+            desc = {k: row[k] for k in (*fixtures.FIELDS, *issuer._OBJECT_FIELDS)}
+            member = "runtime-state/reused-carrier/" + path
+            if instance.product != "sdk":
+                state[member] = body.read_bytes()
+                next(r for r in request["availableObjects"] if products._identity(r) == instance).update(
+                    **desc, objectPath=issuer._COLLECTED_STATE_HANDOFF + member)
+            if instance.product == "contract":
+                prefix = f"inputs/predecessors/contract-contract-{instance.phase}-common/"
+                contract.update({prefix + "phase-receipt.json": raw, prefix + "stage/payload/value.bin": b"a",
+                                 prefix + "stage/output-manifest.json": canonical_json_bytes(manifest)})
+                continue
+            shard = {"shard/phase-receipt.json": raw, "shard/" + path: body.read_bytes(),
+                     "shard/phase-object.json": canonical_json_bytes(dict(desc, schemaVersion=1, objectPath=path))}
+            worker = "product-validation / " + "-".join(getattr(instance, k) for k in fixtures.FIELDS)
+            pin = self.upload(products._worker_artifact_prefix(instance.product, instance) +
+                row["buildKey"][7:] + "-" + suffix, self.zipped({**contract, **shard}), worker)
+            if instance.product == "runtime":
+                originals.append(dict(pin, receipt=receipt, workflowSha=self.workflow))
+            else:
+                self.original.update(**pin, receiptSha256=row["receiptSha256"], objectSha256=row["objectSha256"],
+                                     workflowSha=self.workflow)
+                self.spec["completedPhase"] = desc
+                self.member, self.sdk_body = member, body.read_bytes()
+        source = dict(workflowSha=self.workflow, producer=producer)
+        trust = products.ReleaseTrust(self.root / "keyring", self.root / "keys")
+        trust.keyring.write_bytes(b"fixture")
+        trust.keys.mkdir()
+        (trust.keys / "key.pub").write_bytes(b"key")
+        evidence = request["contractEvidence"]
+        for field in evidence.keys() - {"expectedTrustDomain"}:
+            evidence[field] = issuer._COLLECTED_STATE_HANDOFF + "product-resume-state/" + field
+        state.update({"product-resume-state/keyring": b"fixture", "product-resume-state/keysDirectory/key.pub": b"key",
+            "runtime-state/producer.json": canonical_json_bytes(producer),
+            "runtime-state/reuse-wave-request.json": canonical_json_bytes(request),
+            "runtime-state/reuse-wave-result.json": canonical_json_bytes(result),
+            "product-resume-inputs/plan/impact-plan.json": b"{}"})
+        self.state = state
+        raw = self.zipped(state)
+        pin = self.upload("codex-agent-runtime-wave-5-state-" + suffix, raw, "product-validation / runtime-collect-5")
+        self.state_source = dict(source, **pin, jobId=pin["artifactId"], artifactBytes=len(raw), sourceRole="runtime-collect-5")
+        frozen["requalification"] = dict(stateSource=self.state_source, signedSource=source, currentOriginals=originals)
+        frozen["request"] = issuer._collected_frozen_request(request, set(fixture.fixture.receipts), "build/collected-state")
+        sdk_request = controls["runtime-state/reuse-wave-request.json"]
+        sdk_request.update(repositoryRevision=producer["commit"], availableObjects=[*request["availableObjects"],
+            dict(desc, objectPath=issuer._COLLECTED_STATE_HANDOFF + self.member)])
+        controls["runtime-state/reuse-wave-result.json"]["phases"] = copy.deepcopy(rows)
+        self.controls = controls
+        self.bind_sdk()
+        self.inputs = {"runtime-capture/plan/impact-plan.json": b"{}", "runtime-capture/capture-transport.json": b"{}"}
+        for instance, receipt in fixture.fixture.receipts.items():
+            if instance.product == "contract":
+                name = f"sdk-inputs/inputs/contractAttestation/execution-closure/receipts/{instance.phase}.json"
+                self.inputs[name] = canonical_json_bytes(receipt)
+        inputs = self.zipped(self.inputs)
+        pin = self.upload("codex-agent-sdk-inputs-" + suffix, inputs, "product-validation / sdk-inputs")
+        self.spec["sdkInputs"].update(source=dict(source, **pin), jobId=pin["artifactId"], bytes=len(inputs))
+        self.files = {issuer._REQUALIFIED_FROZEN_SPEC: frozen, "sdk.json": self.spec, "ios.json": self.original}
+        self.authorities = issuer._phase_records(sdk_request["phaseAuthorities"], "fixture")
+        def listing(url, key, token):
+            run = int(url.split("/runs/")[1].split("/")[0])
+            if key == "jobs":
+                return [j for j in self.jobs.values() if j["run_id"] == run]
+            self.assertEqual("artifacts", key)
+            return list(self.artifacts.values())
+        def blob(root, commit, path, **kwargs):
+            self.assertEqual(self.signer, commit)
+            return canonical_json_bytes(self.files[path])
+        def read(path, **kwargs):
+            return canonical_json_bytes(self.files[path.relative_to(Path(issuer.__file__).resolve().parents[1]).as_posix()])
+        self.enterContext(patch.dict("os.environ", dict(GITHUB_RUN_ID="8", GITHUB_RUN_ATTEMPT="1",
+            CODEX_AGENT_PINNED_READS="", QUALIFICATION_ISSUER_PATH=issuer.ISSUER_WORKFLOW,
+            QUALIFICATION_ISSUER_REPOSITORY=issuer.REPOSITORY, QUALIFICATION_ISSUER_SHA=self.signer)))
+        for target, name, value in (
+                (issuer, "_compatible_verifier", True), (issuer, "_ensure_native_issuer_commit", None),
+                (issuer, "_sdk_completed_spec_path", "sdk.json"), (issuer, "_sdk_original_spec_path", "ios.json"),
+                (issuer, "_frozen_spec_path", issuer._REQUALIFIED_FROZEN_SPEC),
+                (inventory, "tree_entries", ()), (products, "_versions", request["versions"]),
+                (products, "_release_trust", trust), (verified_evidence, "_source_identity", fixtures.POLICY),
+                (verified_evidence, "_authority_root", self.root / "authority"),
+                (verified_evidence, "native_cache_root", self.root / "cache"),
+                (products, "_validate_plan", dict(producer, remoteBuildAuthorized=True,
+                    validationCommit=producer["commit"], validationTree=producer["tree"]))):
+            self.enterContext(patch.object(target, name, return_value=value))
+        self.enterContext(patch.object(products, "api_json", side_effect=self.api))
+        self.enterContext(patch.object(products, "paginated_items", side_effect=listing))
+        self.enterContext(patch.object(products, "_authorities", side_effect=lambda root, rev, phases:
+            ([self.authorities[i] for i in phases], None)))
+        self.enterContext(patch.object(inventory, "git_regular_blob_bytes", side_effect=blob))
+        self.enterContext(patch.object(reuse, "_phase_git_inventories", side_effect=lambda root, rev, phases:
+            {i: [] for i in phases}))
+        self.advance = self.enterContext(patch.object(reuse, "advance_reuse", return_value=(result, {})))
+        self.download = self.enterContext(patch.object(products, "download_artifact",
+            side_effect=lambda artifact, token: self.bodies[artifact["id"]]))
+        self.enterContext(patch.object(products, "download_artifact_to_file",
+            side_effect=lambda artifact, token, destination, **kw: destination.write_bytes(self.bodies[artifact["id"]])))
+        self.read = read
+
+    def bind_sdk(self):
+        if self.spec["jobId"] in self.jobs:
+            self.jobs[self.spec["jobId"]]["name"] = "previous fixture job"
+        files = {path: canonical_json_bytes(value) for path, value in self.controls.items()}
+        self.spec["controls"] = [dict(relativePath=path, bytes=len(raw), sha256=sha256_bytes(raw))
+                                 for path, raw in files.items()]
+        raw = self.zipped({**files, self.member: self.sdk_body})
+        pin = self.upload("codex-agent-sdk-wave-3-state-" + self.producer["tree"] + "-attempt-1", raw,
+                          "product-validation / sdk-collect-3", start="10:11", end="10:20")
+        self.spec.update(**pin, artifactBytes=len(raw), jobId=pin["artifactId"])
+
+    def issue_runtime(self, name):
+        work = self.root / name
+        with patch.object(issuer, "subprocess") as git, redirect_stdout(io.StringIO()), \
+                patch.object(issuer, "_requalified_signed_checkpoint", return_value=42):
+            git.run.side_effect = lambda args, **kw: Path(args[-1]).mkdir() if "clone" in args else None
+            git.check_output.return_value = self.producer["tree"]
+            return issuer._issue_collected_frozen(self.frozen, work, self.root, self.signer, "fixture")
+
+    def issue_sdk(self, name):
+        with patch.object(issuer, "subprocess") as git, redirect_stdout(io.StringIO()), \
+                patch.object(issuer, "read_regular_file_bytes", side_effect=self.read), \
+                patch("sdk_handoff._ensure_observed_sdk_commit"), \
+                patch.object(products, "_sdk_binding_source_inventory", return_value=(
+                    [dict(relativePath=k, bytes=len(v), sha256=sha256_bytes(v)) for k, v in sorted(self.inputs.items())],
+                    [], b"{}")):
+            git.check_output.return_value = self.signer
+            return issuer.issue_completed_sdk(self.root / name, "fixture")
+
+    def native_proofs(self):
+        report = self.issue_runtime("runtime")
+        self.assertEqual(47, report["downloadedArtifactCount"])
+        self.assertEqual(50, len(self.advance.call_args.args[2]))
+        self.assertNotIn("completed_frozen", self.advance.call_args.kwargs)
+        self.assertEqual(len(self.sdk_body), self.issue_sdk("sdk")["verifiedObjectBytes"])
+        subjects = {}
+        def publish(directory, name, job, run, subject):
+            files = {p.name: p.read_bytes() for p in (self.root / directory).glob("*.json")
+                     if not p.name.startswith("current-")}
+            subjects[subject] = files[subject]
+            files["bundle.jsonl"] = subject.encode()
+            pin = self.upload(f"{name}-{run}-1", self.zipped(files), job, run=run)
+            return dict(pin, runId=run, runAttempt=1, signerCommit=self.signer, sourceCommit=self.signer)
+        frozen = publish("runtime", "reuse-qualification", "cold / qualify", 8, "qualification.json")
+        sdk = publish("sdk", "sdk-completed-reuse", "completion / completed-sdk", 9, "completion.json")
+        def verify(raw, bundle, name, *, signer_commit, source_commit):
+            self.assertEqual((subjects[name], name.encode(), self.signer, self.signer),
+                             (raw, bundle, signer_commit, source_commit))
+        @contextmanager
+        def opened(artifact, token):
+            self.assertEqual(self.spec["sdkInputs"]["source"]["artifactId"], artifact["id"])
+            with zipfile.ZipFile(io.BytesIO(self.bodies[artifact["id"]])) as archive:
+                yield archive, None
+        self.enterContext(patch.object(issuer, "_authenticate_native_subject", side_effect=verify))
+        self.enterContext(patch("runtime_reference_archive.open_reference_archive", side_effect=opened))
+        self.enterContext(patch("hydrated_evidence.copy", return_value=False))
+        self.download.reset_mock()
+        return frozen, sdk, sha256_bytes(subjects["completion.json"])
+
+    def test_issue_and_fetch_collected_root(self):
+        import completed_sdk_reuse as completed
+        frozen, sdk, digest = self.native_proofs()
+        def fetch(name):
+            destination = self.root / name
+            destination.mkdir()
+            return issuer.fetch_completed_frozen(destination / "native", consumer_commit=self.consumer,
+                verifier_policy_sha256=fixtures.POLICY, repository_root=self.root, revision=self.consumer,
+                sdk_completion=sdk, requalification_baseline=self.signer, token="fixture",
+                **issuer._native_pin_arguments(frozen))
+        cap, report = fetch("good")
+        self.assertEqual((50, 1, 0, [], self.signer), tuple(report[key] for key in (
+            "completedFrozenPhases", "completedSdkPhases", "productBodiesDownloaded",
+            "invalidatedPhases", "requalificationBaseline")))
+        self.assertEqual(51, len(cap.completed_phases()))
+        self.assertEqual(self.original["receipt"], cap.envelope(self.spec["completedPhase"])["receipt"])
+        self.assertCountEqual([frozen["artifactId"], sdk["artifactId"]],
+                              [c.args[0]["id"] for c in self.download.call_args_list])
+        policy = dict(schemaVersion=1, kind="sdk-checkpoint-owner", issuerCommit=self.consumer,
+            collectorWorkflowSha=self.consumer, parent=sdk, bootstrap=sdk, parentProofSha256=digest,
+            bootstrapProofSha256=digest, collectors=["product-validation / sdk-collect-5"])
+        self.assertEqual(policy, completed.validate_checkpoint_owner(policy))
+        with self.assertRaisesRegex(ValueError, "different parent and bootstrap"):
+            completed.validate_checkpoint_owner(dict(policy, parentProofSha256=fixtures.POLICY))
+        self.owner = 31
+        with self.assertRaisesRegex(ValueError, "issuer attempt"):
+            fetch("wrong-owner")
+        self.owner = 40
+        consumer = dict(self.producer, runId=10)
+        with patch.object(issuer.CompletedFrozenReuse, "check_consumer"), \
+                patch.dict(self.jobs[self.original["artifactId"]], run_attempt=2), \
+                self.assertRaisesRegex(ValueError, "another attempt"):
+            cap.observe_sdk(plan=self.producer, producer=consumer, token="fixture")
+        # Attempt is deliberately absent from legacy serialized locators. Recheck the live jobs.
+        for key, job in (("collector", self.spec["jobId"]), ("worker", self.original["artifactId"]),
+                         ("inputs", self.spec["sdkInputs"]["jobId"]), ("issuer", sdk["artifactId"])):
+            for attempt in (None, True, 2):
+                with self.subTest(job=key, attempt=attempt), patch.dict(self.jobs[job], run_attempt=attempt), \
+                        self.assertRaisesRegex(ValueError, "attempt"):
+                    fetch(f"wrong-{key}-{attempt}")
+
+    def test_collector_cannot_sign_an_unverified_object_or_different_receipt(self):
+        # Even when all *outer* pins agree, the receipt inside the admitted object must match.
+        with zipfile.ZipFile(io.BytesIO(self.sdk_body)) as z:
+            files = {name: z.read(name) for name in z.namelist()}
+        for name, member in (("receipt", "phase-receipt.json"), ("output", "stage/payload/value.bin")):
+            self.sdk_body = self.zipped({**files, member: b"x"})
+            digest = sha256_bytes(self.sdk_body)
+            for row in (self.original, self.spec["completedPhase"],
+                        self.controls["runtime-state/reuse-wave-result.json"]["phases"][-1],
+                        self.controls["runtime-state/reuse-wave-request.json"]["availableObjects"][-1]):
+                row["objectSha256"] = digest
+            self.bind_sdk()
+            with self.subTest(member=member), self.assertRaisesRegex(ValueError, "receipt digest|allow-list"):
+                self.issue_sdk(name)
+            self.assertFalse((self.root / name / "completion.json").exists())
+
+    def test_same_attempt_requires_exact_worker_workflow_and_strict_order_before_signing(self):
+        worker = self.jobs[self.original["artifactId"]]
+        with patch.dict(worker, completed_at="2026-12-15T10:11:00Z"), self.assertRaisesRegex(ValueError, "strictly"):
+            self.issue_sdk("equal")
+        with patch.dict(self.original, workflowSha="a" * 40), self.assertRaisesRegex(ValueError, "fixed workflow"):
+            self.issue_sdk("fallback")
+        with patch.dict("os.environ", CODEX_AGENT_PINNED_READS=str(self.root)):
+            for issue in (self.issue_runtime, self.issue_sdk):
+                with self.subTest(issue=issue), self.assertRaisesRegex(ValueError, "live GitHub"):
+                    issue("offline")
+
+    def test_sdk_fetch_rechecks_strict_order_even_if_the_signed_times_match_github(self):
+        self.issue_sdk("sdk")
+        proof = issuer.load_canonical_json_bytes((self.root / "sdk/completion.json").read_bytes())
+        worker = self.jobs[self.original["artifactId"]]
+        worker["completed_at"] = proof["original"]["job"]["completed_at"] = proof["source"]["job"]["started_at"]
+        with self.assertRaisesRegex(ValueError, "strictly"):
+            issuer._validate_completed_sdk(proof, {"signer_commit": self.signer}, root=self.root,
+                revision=self.signer, frozen=self.frozen, token="fixture")
+
+    def test_runtime_rejects_jobs_from_another_attempt(self):
+        worker = self.frozen["requalification"]["currentOriginals"][0]["artifactId"]
+        for number in (self.state_source["jobId"], worker):
+            with self.subTest(job=number), patch.dict(self.jobs[number], run_attempt=2), \
+                    self.assertRaisesRegex(ValueError, "another attempt"):
+                self.issue_runtime(f"job-{number}")
+
+    def test_runtime_rejects_owning_input_drift_before_any_transfer(self):
+        from products import inventory
+        with patch.object(inventory, "tree_entries", side_effect=[(), (("settings.gradle.kts", "changed"),)]), \
+                self.assertRaisesRegex(ValueError, "owning inventory"):
+            self.issue_runtime("changed")
+        self.download.assert_not_called()
+        self.advance.assert_not_called()
+
+    def test_runtime_rejects_original_shard_with_a_different_receipt_or_object(self):
+        original = self.frozen["requalification"]["currentOriginals"][0]
+        number = original["artifactId"]
+        with zipfile.ZipFile(io.BytesIO(self.bodies[number])) as archive:
+            files = {name: archive.read(name) for name in archive.namelist()}
+        body = next(name for name in files if name.endswith(".zip"))
+        for name, member, error in (("receipt", "shard/phase-receipt.json", "shard receipt digest"),
+                                    ("body", body, "object SHA-256")):
+            raw = self.zipped({**files, member: b"changed"})
+            self.bodies[number] = raw
+            self.artifacts[number].update(digest=sha256_bytes(raw), size_in_bytes=len(raw))
+            original["artifactSha256"] = sha256_bytes(raw)
+            with self.subTest(member=member), self.assertRaisesRegex(ValueError, error):
+                self.issue_runtime(name)
+            self.assertFalse((self.root / name / "qualification.json").exists())
+
+    def test_collected_state_rejects_changed_snapshot_oversized_plan_trust_or_body(self):
+        from products import inventory
+        real = inventory.verified_zip_contents
+        def changed(*args, **kwargs):
+            rows, controls, identity = real(*args, **kwargs)
+            if mutation == "snapshot":
+                identity["sha256"] = fixtures.POLICY
+            else:
+                next(row for row in rows if row["relativePath"].endswith("impact-plan.json"))["bytes"] = issuer.LIMIT + 1
+            return rows, controls, identity
+        for mutation, error in (("snapshot", "archive changed"), ("plan", "control bound")):
+            if mutation == "snapshot":
+                with patch.object(inventory, "verified_zip_contents", side_effect=changed), \
+                        self.assertRaisesRegex(ValueError, error):
+                    self.issue_sdk("sdk-snapshot")
+            with self.subTest(mutation=mutation), patch.object(inventory, "verified_zip_contents", side_effect=changed), \
+                    self.assertRaisesRegex(ValueError, error):
+                self.issue_runtime(mutation)
+        first = next(name for name in self.state if name.endswith(".zip"))
+        for name, member, error in (("trust", "product-resume-state/keyring", "Contract trust"),
+                                    ("body", first, "object SHA-256")):
+            raw = self.zipped({**self.state, member: b"changed"})
+            number = self.state_source["artifactId"]
+            self.bodies[number] = raw
+            self.artifacts[number].update(digest=sha256_bytes(raw), size_in_bytes=len(raw))
+            self.state_source.update(artifactSha256=sha256_bytes(raw), artifactBytes=len(raw))
+            with self.subTest(member=member), self.assertRaisesRegex(ValueError, error):
+                self.issue_runtime(name)
+        self.advance.assert_not_called()
+
+    def test_runtime_worker_cannot_use_reviewed_fallback_or_cached_upload(self):
+        original = self.frozen["requalification"]["currentOriginals"][0]
+        with patch.dict(original, workflowSha="a" * 40), self.assertRaisesRegex(ValueError, "fixed workflow"):
+            self.issue_runtime("fallback")
+        # The first run left a valid sealed original. A previous download cannot count for this phase.
+        with self.assertRaisesRegex(ValueError, "fresh download"):
+            self.issue_runtime("warm")
+        for name in ("fallback", "warm"):
+            self.assertFalse((self.root / name / "qualification.json").exists())
 
 
 if __name__ == "__main__":
