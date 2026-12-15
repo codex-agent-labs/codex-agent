@@ -17,7 +17,7 @@ env:
   ORIGINAL_RUN_ID: '49450360981'
   ORIGINAL_PUBLISHER: 7d380a87d16f84c738110b61d720e1ee929ee14e
   NEXT_PUBLISHER: 6adc90ea7d6920f09cc411132f4cbe2b12aa2ddf
-  QUOTA_FLOOR: '1500'
+  QUOTA_FLOOR: '500'
   VALIDATION_COMMIT: 80e6ddd8c4167e11cdd5314e56c6473c5a6618cb
 jobs:
   product-resume:
@@ -37,8 +37,12 @@ jobs:
       - name: Overlay the candidate control files on S95's validation tree
         run: |
           df -B1 --output=target,avail /
-          cp -Rv build/probe-overlay/overlay/ci/. ci/
-          git add -N ci
+          cp -R build/probe-overlay/overlay/tree/. ./
+          cp build/probe-overlay/overlay/completed-reuse-policy.json build/probe-overlay/overlay/retained-sdk-inputs-source.json "$RUNNER_TEMP/"
+          echo "CODEX_AGENT_COMPLETED_REUSE_POLICY=$RUNNER_TEMP/completed-reuse-policy.json" >> "$GITHUB_ENV"
+          echo "CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE=$RUNNER_TEMP/retained-sdk-inputs-source.json" >> "$GITHUB_ENV"
+          git add -N ci .github
+          test -z "$(git diff --name-only 14073839d42e44b9a0aec6219d1af624d36de7c2 -- ci .github)"
           git diff --stat
           test "$(git rev-parse HEAD)" = "$VALIDATION_COMMIT"
       - name: Leave the shared installation quota to the running campaign
@@ -46,8 +50,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api rate_limit --jq '.resources.core' | tee "$RUNNER_TEMP/quota-start.json"
-          # Never compete with a live campaign: start only with twice the floor left.
-          test "$(jq .remaining "$RUNNER_TEMP/quota-start.json")" -ge $((QUOTA_FLOOR * 2))
+          # Never compete with a live campaign: start only with four times the floor left.
+          test "$(jq .remaining "$RUNNER_TEMP/quota-start.json")" -ge $((QUOTA_FLOOR * 4))
       - name: Download the original plan control, retrying while the shared workflow token quota is spent
         env:
           GH_TOKEN: ${{ github.token }}
@@ -131,6 +135,7 @@ jobs:
               --destination build/product-resume-state \
               --handoff build/product-resume-transport \
               --sdk-original-workflow-sha "$NEXT_PUBLISHER" \
+              --completed-frozen-policy "$CODEX_AGENT_COMPLETED_REUSE_POLICY" \
               --sdk-validation-tooling "$SDK_VALIDATION_TOOLING" \
               --sdk-apple-validation-policy "$SDK_APPLE_VALIDATION_POLICY" \
               --github-output "$GITHUB_OUTPUT"
@@ -146,6 +151,13 @@ jobs:
           find build/product-resume-transport -type f -size +20M -printf 'REHEARSAL-LARGE %s %P\n' | sort -k2,2nr | head -40 || true
           printf 'REHEARSAL full_reuse=%s runtime_workers_required=%s runtime_matrix=%s\n' "$FULL_REUSE" "$RUNTIME_WORKERS_REQUIRED" "$RUNTIME_MATRIX"
           du -sb build/product-resume-transport build/product-resume-state "$RUNNER_TEMP/hydrated-evidence" 2>/dev/null || true
+          python3 - <<'PY'
+          import json, pathlib
+          for name in ('runtime-original-references.json', 'runtime-references.json'):
+              for path in pathlib.Path('build/product-resume-transport').rglob(name):
+                  rows = json.loads(path.read_text())['inventory']
+                  print('REHEARSAL-LOGICAL', name, sum(r['bytes'] for r in rows), 'bytes', len(rows), 'files')
+          PY
           python3 - <<'PY'
           import json, pathlib
           for path in sorted(pathlib.Path('build/product-resume-state').glob('*.json')):
