@@ -1,4 +1,7 @@
 """Cache storage cannot manufacture qualified identities or portable trust."""
+from contextlib import redirect_stderr
+import io
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -355,6 +358,87 @@ class HydratedEvidenceTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     cache.retain(record, source)
                 self.assertEqual([], list(outside.iterdir()))
+
+
+    def test_s95_eviction_frees_only_completed_blobs_on_the_checked_volume(self):
+        # S95 sdk-collect-5: a capacity control may drop this job's stored bytes; no verdict depends on them.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            environ = {"CODEX_AGENT_HYDRATED_EVIDENCE": str(root / "cache")}
+            source = root / "original"
+            records = []
+            for contents in (b"runtime member", b"another runtime member"):
+                source.write_bytes(contents)
+                record = {"bytes": len(contents), "sha256": sha256_bytes(contents)}
+                with patch.dict(os.environ, environ):
+                    cache.retain(record, source)
+                records.append((record, contents))
+            with patch.dict(os.environ, environ):
+                shard = cache.blob(records[0][0]).parent
+            pending = shard / ".pending-in-flight"
+            pending.write_bytes(b"concurrent write")
+            stray = shard / "not-a-blob"
+            stray.write_bytes(b"left alone")
+            misplaced = shard / (("0" if shard.name != "00" else "1") * 64)  # A digest outside its shard.
+            misplaced.write_bytes(b"left alone")
+            self.assertIsNone(cache.evict(root, {}))  # No storage root: nothing to free.
+            with patch.object(cache.os, "stat", return_value=os.stat_result((0,) * 10)):
+                self.assertIsNone(cache.evict(root, environ))  # Another volume frees nothing here.
+            with patch.dict(os.environ, environ):
+                self.assertTrue(all(cache.blob(record).is_file() for record, _ in records))
+            with redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(root / "cache" / "blobs", cache.evict(root, environ))
+            report = json.loads(err.getvalue().split("hydrated-evidence-eviction ", 1)[1])
+            self.assertEqual({"blobs": 2, "bytes": sum(len(contents) for _, contents in records),
+                              "root": str(root / "cache" / "blobs")}, report)
+            self.assertEqual(b"concurrent write", pending.read_bytes())
+            self.assertEqual(b"left alone", stray.read_bytes())
+            self.assertEqual(b"left alone", misplaced.read_bytes())
+            with redirect_stderr(io.StringIO()):
+                self.assertIsNone(cache.evict(root, environ))  # Nothing left to free.
+            with patch.dict(os.environ, environ):
+                for record, contents in records:
+                    self.assertFalse(cache.blob(record).exists())
+                    self.assertFalse(cache.copy(record, root / "miss"))
+                    source.write_bytes(contents)
+                    cache.retain(record, source)
+                    restored = root / ("restored-" + record["sha256"][7:])
+                    self.assertTrue(cache.copy(record, restored))
+                    self.assertEqual(contents, restored.read_bytes())
+            outside = root / "outside"
+            foreign = outside / "blobs" / "ab" / ("ab" * 32)
+            foreign.parent.mkdir(parents=True)
+            foreign.write_bytes(b"not this job's storage")
+            link = root / "linked"
+            link.mkdir()
+            (link / "blobs").symlink_to(outside / "blobs", target_is_directory=True)
+            with redirect_stderr(io.StringIO()):
+                self.assertIsNone(cache.evict(root, {"CODEX_AGENT_HYDRATED_EVIDENCE": str(link)}))
+            self.assertTrue(foreign.is_file())
+
+    def test_blob_evicted_mid_copy_is_a_miss_and_mid_retain_is_stored_again(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            with patch.dict(os.environ, {"CODEX_AGENT_HYDRATED_EVIDENCE": str(root / "cache")}):
+                source = root / "original"
+                source.write_bytes(b"immutable")
+                record = {"bytes": 9, "sha256": sha256_bytes(b"immutable")}
+                cache.retain(record, source)
+                target = cache.blob(record)
+
+                def evicted_before_open(path, *_args, **_kwargs):
+                    Path(path).unlink()
+                    raise FileNotFoundError(path)
+                with patch.object(cache, "_copy_exact", side_effect=evicted_before_open):
+                    self.assertFalse(cache.copy(record, root / "restored"))
+                self.assertFalse((root / "restored").exists())
+                cache.retain(record, source)
+                with patch.object(cache, "_copy_exact", side_effect=FileNotFoundError("other")), \
+                        self.assertRaises(FileNotFoundError):
+                    cache.copy(record, root / "restored")  # The blob is still there: not an eviction.
+                with patch.object(cache, "sha256_file", side_effect=evicted_before_open):
+                    cache.retain(record, source)
+                self.assertEqual(b"immutable", target.read_bytes())
 
 
 if __name__ == "__main__":

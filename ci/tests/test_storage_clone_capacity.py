@@ -445,6 +445,50 @@ class HeadroomTest(unittest.TestCase):
                 transport.reclaim_hosted_toolchains("/", bad["required_bytes"], stage=bad["stage"],
                                                           environ=hosted)
 
+    def test_s95_hosted_reclaim_evicts_hydrated_evidence_last_and_only_while_short(self):
+        # S95 sdk-collect-5 (run 49450360981): every toolchain was gone and the held iOS verification still had
+        # 66.71e9 of 70.87e9 B. The job's untrusted hydrated-evidence blobs go last, and only while still short.
+        import hydrated_evidence
+        environ = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "Linux", "RUNNER_ENVIRONMENT": "github-hosted",
+                   "GITHUB_JOB": "sdk-collect-5", "SDK_FAMILY": "ios-package", "RUNNER_TEMP": "/runner/temp"}
+        toolchains = list(transport._UNUSED_HOSTED_LINUX_TOOLCHAINS + transport._IOS_COLLECTOR_TOOLCHAINS)
+        blobs = Path("/runner/temp/hydrated-evidence/blobs")
+        for after_toolchains, evicted, after_eviction, removed, returned in (
+                (100, blobs, None, toolchains, 100),             # Toolchains suffice: the cache stays.
+                (10, blobs, 1000, toolchains + [str(blobs)], 1000),
+                (10, None, None, toolchains, 10)):                # Nothing stored: still short, honestly.
+            free, order = [5], []
+
+            def run(command, check):
+                order.append("toolchains")
+                free[0] = after_toolchains
+
+            def evict(root, environment):
+                order.append("evict")
+                self.assertEqual(("/", environ), (root, environment))
+                if after_eviction is not None:
+                    free[0] = after_eviction
+                return evicted
+            with self.subTest(after_toolchains=after_toolchains, evicted=evicted), \
+                    redirect_stderr(io.StringIO()) as err, \
+                    mock.patch.object(transport.shutil, "disk_usage", side_effect=lambda path: mock.Mock(free=free[0])), \
+                    mock.patch.object(transport.subprocess, "run", side_effect=run), \
+                    mock.patch.object(hydrated_evidence, "evict", side_effect=evict):
+                self.assertEqual(returned, transport.reclaim_hosted_toolchains("/", 100, stage="s", environ=environ))
+                self.assertEqual(["toolchains"] + (["evict"] if after_toolchains < 100 else []), order)
+                report = json.loads(err.getvalue().split("hosted-toolchain-reclaim ", 1)[1])
+                self.assertEqual((5, returned, removed), (report["beforeFreeBytes"], report["afterFreeBytes"],
+                                                          report["removed"]))
+        # Never outside a hosted runner the reclaim serves, and never when the budget already fits.
+        for other, free_bytes in (({**environ, "RUNNER_ENVIRONMENT": "self-hosted"}, 10),
+                                  ({**environ, "RUNNER_OS": "Windows"}, 10), (environ, 100)):
+            with self.subTest(other=other), redirect_stderr(io.StringIO()), \
+                    mock.patch.object(transport.shutil, "disk_usage", return_value=mock.Mock(free=free_bytes)), \
+                    mock.patch.object(transport.subprocess, "run"), \
+                    mock.patch.object(hydrated_evidence, "evict") as evict:
+                transport.reclaim_hosted_toolchains("/", 100, stage="s", environ=other)
+                evict.assert_not_called()
+
     def test_s92_sdk_completion_reclaims_android_and_dotnet_only_after_unused_and_without_retained_consumers(self):
         # S92 decision: in a full requalification no retained consumer is elected, so sdk-completion uses neither
         # Android nor .NET; with one elected, both stay (gradlew with ANDROID_HOME runs while the package is held).
