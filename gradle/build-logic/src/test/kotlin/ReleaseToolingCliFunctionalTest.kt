@@ -348,7 +348,7 @@ class ReleaseToolingCliFunctionalTest {
             "packageJvmRuntimeEvidenceRunner",
             "packageNodeRuntimeEvidenceRunner",
             "packageNodeWasmRuntimeEvidenceRunner",
-        ).forEach { task -> assertEquals(0, Regex(Regex.escape(task)).findAll(driver).count(), task) }  // the portable case is gone (D41)
+        ).forEach { task -> assertEquals(0, Regex(Regex.escape(task)).findAll(driver).count(), task) }  // 9.5.1 retired portable (D41)
         assertFalse(":codex-agent-sdk:verifyJavaScriptTypeScriptBindingParity" in driver)
         assertTrue("uses: ./.github/actions/sdk-javascript-worker" in
             repository.resolve(".github/workflows/product-validation.yml").readText())
@@ -358,8 +358,8 @@ class ReleaseToolingCliFunctionalTest {
             repository.resolve("gradle/build-logic/src/main/kotlin/codexagent.sdk-product.gradle.kts").readText())
         assertTrue("dependsOn(verifyImportedJavaScriptSdkCompatibility, verifyJavaScriptTypeScriptBindingParity)" in
             repository.resolve("gradle/build-logic/src/main/kotlin/codexagent.javascript-sdk.gradle.kts").readText())
-        // The Runtime lane driver cases (runtime_gradle, portable, node-wasm) could not execute since 1a805028 and are
-        // gone; the Runtime phase pipeline packages the runners (D41 tracks the candidate).
+        // 9.5.1: the Runtime lane driver cases (runtime_gradle, portable, node-wasm) are retired; the
+        // Runtime phase pipeline runs these suites and packages the runners (D41 tracks the candidate).
         assertFalse("runtime_gradle" in driver)
         assertFalse(":codex-agent-runtime-desktop:wasmJsNodeTest" in driver)
         assertFalse(Regex("\\./gradlew[^\\n]*:codex-agent-runtime-desktop").containsMatchIn(driver))

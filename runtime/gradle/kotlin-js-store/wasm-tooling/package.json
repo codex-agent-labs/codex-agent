@@ -1,0 +1,11 @@
+{
+  "name": "codex-agent-runtime-wasm-test-tooling",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Exact Node tooling for wasmJsNodeTest, replacing Kotlin's bundled tooling install (511 packages, one without integrity).",
+  "dependencies": {
+    "kotlin-web-helpers": "3.0.0",
+    "mocha": "11.7.5",
+    "source-map-support": "0.5.21"
+  }
+}

@@ -125,7 +125,7 @@ class NativeSourceCallerTest(unittest.TestCase):
         self.assertIn("inputs.retainedNativeSource && '-retained-source' || ''", CHILD)
         for forbidden in ('setup-kmp', 'setup-msvc', './gradlew', 'ciProductPhase', 'ci-portable', 'cp -R', 'sdk-completion'):
             self.assertNotIn(forbidden, NATIVE)
-        # The legacy desktop lane jobs could not execute and are gone; retained-native-source is the only job.
+        # 9.5.1: the legacy desktop lane jobs are retired; retained-native-source is the only job.
         self.assertEqual(['retained-native-source'], re.findall(r'(?m)^  ([a-z0-9-]+):\n', CHILD.split('\njobs:\n', 1)[1]))
 
 

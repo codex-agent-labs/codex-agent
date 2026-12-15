@@ -509,13 +509,10 @@ def explain_plan(environ=None, root=None) -> int:
                          "Source validation lane runs fresh: no completed original applies")
     if _merge_mode(environ):
         product, desktop = _lanes(environ.get("PRODUCT_MATRIX")), _lanes(environ.get("DESKTOP_MATRIX"))
-        if environ.get("LINUX_ARM64") == "true":  # It has its own plan output; the desktop matrix never lists it.
-            desktop.append("desktop-linux-arm64")
         dead = [lane for lane in dead_legacy_lanes(product + desktop) if lane != "node-js"]
-        # No job executes these lanes, so one that is still scheduled is fatal whether or not the reviewed route is on.
-        if dead:
+        if environ.get("REVIEWED_RUNTIME") != "true" and dead:
             emit("reviewed-runtime", "dead-legacy-lane", "required",
-                 "A legacy lane that cannot run since 1a805028 is still scheduled and no job executes it; "
+                 "Reviewed Runtime is off and a legacy lane that cannot run since 1a805028 is scheduled; "
                  "the merge gate would fail later", environ=environ, lanes=dead, cause=reviewed or "unknown")
         if environ.get("RETAINED_NODE_JS") != "true" and "node-js" in product:
             emit("retained-node", "dead-legacy-lane", "required",

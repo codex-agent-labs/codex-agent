@@ -140,7 +140,7 @@ class CacheIdentityContractTest(unittest.TestCase):
         workflow = (REPOSITORY / ".github/workflows/product-validation.yml").read_text(encoding="utf-8")
         self.assertIn("id: production-execution", lane)
         self.assertIn("id: execution", lane)
-        # The portable and desktop Runtime handoff steps are gone with the lanes that could not execute.
+        # 9.5.1: the portable and desktop Runtime handoff steps are retired with their lanes.
         self.assertNotIn("id: portable-runtime-products", lane)
         self.assertNotIn("id: runtime-validation-handoff", lane)
         self.assertIn("steps.production-execution.outcome == 'success'", lane)
@@ -150,8 +150,8 @@ class CacheIdentityContractTest(unittest.TestCase):
         self.assertIn("codex-agent-ci-${{ inputs.lane }}-production-", lane)
         self.assertIn("Fail after preserving reusable production and diagnostics", lane)
         self.assertIn("runs-on: ${{ matrix.runner }}", workflow)
-        # The portable/desktop Runtime staging steps are gone too; the Runtime phase pipeline stages these products.
-        # Preservation still follows the lane execution.
+        # 9.5.1: the portable/desktop Runtime staging steps left with their lanes; the Runtime phase
+        # pipeline stages these products. Preservation still follows the lane execution.
         for retired in ("Stage the exact portable Runtime binary and package products",
                         "Stage the exact Desktop Runtime binary product",
                         "Stage the exact Desktop Runtime package handoff",

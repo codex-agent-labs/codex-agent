@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import argparse
+from http.client import HTTPException, IncompleteRead
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import tomllib
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 from .inventory import git_regular_blob_bytes, require_regular_directory, sha256_file, write_canonical_json
@@ -19,7 +23,22 @@ from .toolchain import (
 )
 
 
-MAVEN = "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin"
+MAVEN_CENTRAL = "https://repo.maven.apache.org/maven2/"
+MAVEN = MAVEN_CENTRAL + "org/jetbrains/kotlin"
+# S84 runtime-linux-x64: one HTTP 429 from Maven Central to this single download stopped a Runtime worker.
+# Hosted runners share Central's per-IP throttle for 5-30 min (S45, S58, S60-S67, S71). A refused or lost
+# fetch therefore reads Google's public mirror of Maven Central at once, then retries both on this
+# schedule within the deadline. Every byte is still checked against its Git-pinned SHA-256 below, so the
+# mirror changes only where bytes come from, never which bytes are accepted (the files are passed to
+# Gradle by path, so no repository-keyed cache sees the mirror). A healthy run never reads the mirror.
+MAVEN_CENTRAL_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
+_REFUSAL_DELAYS = (30, 60, 120, 240, 300, 300, 300, 300)
+_REFUSAL_DEADLINE_SECONDS = 30 * 60
+_REFUSED_STATUS = frozenset({408, 429, 500, 502, 503, 504})
+# A mirror may lack or deny a file Central has; that only skips the mirror for this attempt.
+_MIRROR_SKIPPED_STATUS = frozenset({403, 404})
+_sleep = time.sleep
+_monotonic = time.monotonic
 
 
 def _require_safe_directory_chain(path: Path) -> None:
@@ -28,19 +47,76 @@ def _require_safe_directory_chain(path: Path) -> None:
             require_regular_directory(directory, "Kotlin/Native data path")
 
 
+def _copy_bounded(stream, destination: Path) -> None:
+    """Write one fresh destination; a failed copy never leaves partial bytes behind."""
+    with destination.open("xb") as output:
+        try:
+            size = 0
+            while block := stream.read(1024 * 1024):
+                size += len(block)
+                if size > 2 * 1024 * 1024 * 1024:
+                    raise ValueError("Capture input exceeds its bounded download limit")
+                output.write(block)
+        except BaseException:
+            output.close()
+            destination.unlink()
+            raise
+
+
+def _download(url: str, destination: Path) -> None:
+    with urlopen(url, timeout=120) as stream:
+        if stream.status != 200:
+            raise ValueError("Official capture input did not return HTTP 200")
+        _copy_bounded(stream, destination)
+
+
+def _refusal(error: BaseException, *, mirror: bool) -> str | None:
+    """Why a fetch may be repeated (a throttle, server error or lost connection), else None."""
+    if isinstance(error, HTTPError):
+        if error.code in _REFUSED_STATUS or mirror and error.code in _MIRROR_SKIPPED_STATUS:
+            return f"HTTP {error.code}"
+        return None
+    if isinstance(error, (URLError, TimeoutError, ConnectionError, IncompleteRead)):
+        reason = error.reason if isinstance(error, URLError) else error
+        return f"{type(reason).__name__}: {str(reason)[:160]}"
+    return None
+
+
+def _fetch_official(url: str, destination: Path) -> None:
+    if not url.startswith(MAVEN_CENTRAL):
+        raise ValueError("Official capture input must be a Maven Central URL")
+    name = url.rsplit("/", 1)[1]
+    sources = ((url, False), (MAVEN_CENTRAL_MIRROR + url[len(MAVEN_CENTRAL):], True))
+    deadline = _monotonic() + _REFUSAL_DEADLINE_SECONDS
+    attempts = len(_REFUSAL_DELAYS) + 1
+    for attempt, delay in enumerate((*_REFUSAL_DELAYS, None), 1):
+        for source, mirror in sources:
+            try:
+                _download(source, destination)
+                return
+            except (OSError, HTTPException) as error:
+                reason = _refusal(error, mirror=mirror)
+                if reason is None:
+                    raise
+                if isinstance(error, HTTPError):
+                    error.close()
+            host = source.split("/", 3)[2]
+            print(f"toolchain-bootstrap: {host} refused {name} (attempt {attempt}/{attempts}): {reason}",
+                  file=sys.stderr, flush=True)
+        if delay is None or _monotonic() + delay > deadline:
+            raise ValueError(f"Maven Central and its mirror refused {name} on every attempt")
+        print(f"toolchain-bootstrap: retrying {name} in {delay}s", file=sys.stderr, flush=True)
+        _sleep(delay)
+
+
 def _pinned_file(url: str, destination: Path, expected: str, source: Path | None) -> None:
     if destination.exists() or destination.is_symlink():
         raise ValueError("Capture input destination must be fresh")
-    stream = source.open("rb") if source is not None else urlopen(url, timeout=120)
-    with stream, destination.open("xb") as output:
-        if source is None and stream.status != 200:
-            raise ValueError("Official capture input did not return HTTP 200")
-        size = 0
-        while block := stream.read(1024 * 1024):
-            size += len(block)
-            if size > 2 * 1024 * 1024 * 1024:
-                raise ValueError("Capture input exceeds its bounded download limit")
-            output.write(block)
+    if source is None:
+        _fetch_official(url, destination)
+    else:
+        with source.open("rb") as stream:
+            _copy_bounded(stream, destination)
     if sha256_file(destination) != expected:
         raise ValueError("Capture input differs from its exact Git-pinned SHA-256")
 
