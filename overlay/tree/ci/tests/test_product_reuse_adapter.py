@@ -457,6 +457,18 @@ class PriorFailedPrAttemptTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "original PR attempt"):
                 product_reuse._prior_failed_pr_attempts(self.plan, self.producer, "token",
                     required_artifact_prefixes=(prefix,), artifact_inventory=rows)
+        # A closed PR's failed runs name no PR, and an open one's name another: neither is ours, neither stops us.
+        for requests in ([], [{"number": self.plan["pullRequest"] + 1}]):
+            foreign = {**self.run, "pull_requests": requests}
+            with self.subTest(requests=requests), \
+                    mock.patch.object(product_reuse, "api_json", side_effect=[foreign, older]):
+                self.assertEqual((older,), product_reuse._prior_failed_pr_attempts(self.plan, self.producer, "token",
+                    required_artifact_prefixes=(prefix,), artifact_inventory=rows))
+        for broken in ({**self.run, "pull_requests": None}, {**self.run, "id": 91}, {**self.run, "run_attempt": 1}):
+            with self.subTest(broken=broken), mock.patch.object(product_reuse, "api_json", return_value=broken), \
+                    self.assertRaisesRegex(ValueError, "original PR attempt"):
+                product_reuse._prior_failed_pr_attempts(self.plan, self.producer, "token",
+                    required_artifact_prefixes=(prefix,), artifact_inventory=rows)
 
     def test_native_requalification_index_preserves_waiting_recovery_and_skips_completed_runtime(self):
         phases = [dict(product="runtime", component="runtime-aggregate", phase="metadata", target="aggregate", state="build"),

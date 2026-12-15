@@ -1032,6 +1032,10 @@ def _iter_prior_failed_pr_attempts(
             original = api_json(f"{prefix}/{run_id}/attempts/{attempt}", token)
             if original.get("conclusion") not in {"failure", "cancelled"}:
                 continue
+            # The artifact index is repository-wide, and GitHub empties pull_requests once a PR closes:
+            # another PR's attempt is never a candidate, exactly as in the run listing below.
+            if isinstance(original.get("pull_requests"), list) and not run_matches_pr(original, plan["pullRequest"]):
+                continue
             if not eligible(original, run_id, attempt):
                 raise ValueError("Artifact recovery hint differs from its original PR attempt")
             yield original

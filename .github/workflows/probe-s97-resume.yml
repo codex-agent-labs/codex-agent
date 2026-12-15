@@ -42,7 +42,7 @@ jobs:
           echo "CODEX_AGENT_COMPLETED_REUSE_POLICY=$RUNNER_TEMP/completed-reuse-policy.json" >> "$GITHUB_ENV"
           echo "CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE=$RUNNER_TEMP/retained-sdk-inputs-source.json" >> "$GITHUB_ENV"
           git add -N ci .github
-          test -z "$(git diff --name-only 14073839d42e44b9a0aec6219d1af624d36de7c2 -- ci .github)"
+          test -z "$(git diff --name-only 46cfcc19235a15c51a9987a94a3e4dcaefac3649 -- ci .github)"
           git diff --stat
           test "$(git rev-parse HEAD)" = "$VALIDATION_COMMIT"
       - name: Leave the shared installation quota to the running campaign
