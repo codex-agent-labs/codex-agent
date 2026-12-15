@@ -154,13 +154,15 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
         self.assertIn("Contract product lane is duplicated", result.stderr)
 
     def test_workflow_uses_selected_matrix_and_forces_only_missing_tooling_contracts(self):
-        # 9.5.1 retired the reviewed-Runtime refinement: the plan output is this selection again.
-        self.assertIn("      product_matrix: ${{ steps.product-selection.outputs.product_matrix }}\n",
+        # Since 2ef368af the plan output is the reviewed-Runtime refinement of this selection.
+        self.assertIn("      product_matrix: ${{ steps.reviewed-runtime-selection.outputs.product_matrix }}\n",
                       self.source)
-        self.assertNotIn("reviewed-runtime-selection", self.source)
+        self.assertEqual(1, self.source.count("steps.product-selection.outputs.product_matrix"))
+        reviewed = self.source.split("      - id: reviewed-runtime-selection\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("PRODUCT_MATRIX: ${{ steps.product-selection.outputs.product_matrix }}", reviewed)
         self.assertIn("contract_matrix: ${{ steps.product-selection.outputs.contract_matrix }}", self.source)
         self.assertIn("ORIGINAL_PRODUCT_MATRIX: ${{ steps.impact.outputs.product_matrix }}", self.selection)
-        # 9.5.1: the product job ran only the retired portable/node lanes and is gone.
+        # The product job could only run the legacy portable/node lanes, which cannot execute since 1a805028.
         self.assertNotIn("\n  product:\n", self.source)
         child = (WORKFLOW.parent / "contract-validation.yml").read_text(encoding="utf-8")
         contract = child.split("\n  contract-binary:\n", 1)[1].split("\n  tooling-attestation:\n", 1)[0]

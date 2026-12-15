@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -446,7 +447,7 @@ class PlanExplainTest(unittest.TestCase):
              "NATIVE_READY": "true", "NATIVE_FULL_REUSE": "true", "REVIEWED_CALLBACK": "true",
              "APPLE_CALLBACK": "true", "REVIEWED_RUNTIME": "true", "RETAINED_NODE_JS": "true",
              "RETAINED_NATIVE_SOURCE": "true", "RETAINED_CONSUMERS": "false", "RETAINED_APPLE": "true",
-             "PRODUCT_MATRIX": "[]", "DESKTOP_MATRIX": "[]"}
+             "PRODUCT_MATRIX": "[]", "DESKTOP_MATRIX": "[]", "LINUX_ARM64": "false"}
 
     def explain(self, **changes):
         temporary = self.enterContext(tempfile.TemporaryDirectory())
@@ -488,13 +489,28 @@ class PlanExplainTest(unittest.TestCase):
         with quiet():
             self.assertEqual(routes.REQUIRED_EXIT, routes.summarize_job(environ=environ, fail_on_required=True))
 
-    def test_an_enabled_route_or_no_dead_lane_is_never_required(self):
+    def test_no_dead_lane_is_never_required(self):
         for changes in ({}, {"REVIEWED_RUNTIME": "false", "NATIVE_READY": "false",
-                             "PRODUCT_MATRIX": '[{"lane":"android"}]'},
-                        {"PRODUCT_MATRIX": '[{"lane":"portable"}]'}):
+                             "PRODUCT_MATRIX": '[{"lane":"android"}]'}):
             with self.subTest(changes=changes):
                 keys, _, _ = self.explain(**changes)
                 self.assertNotIn("required", {severity for _, _, severity in keys})
+
+    def test_a_dead_lane_left_scheduled_is_required_even_with_the_reviewed_route_on(self):
+        # No job executes these lanes any more, so nothing could produce the receipt the merge gate waits for.
+        for changes, lane in (({"PRODUCT_MATRIX": '[{"lane":"portable"}]'}, "portable"),
+                              ({"DESKTOP_MATRIX": '[{"lane":"desktop-linux-x64"}]'}, "desktop-linux-x64"),
+                              ({"LINUX_ARM64": "true"}, "desktop-linux-arm64"),
+                              ({"LINUX_ARM64": "true", "REVIEWED_RUNTIME": "false", "NATIVE_READY": "false"},
+                               "desktop-linux-arm64")):
+            with self.subTest(changes=changes):
+                _, rows, environ = self.explain(**changes)
+                required = [row for row in rows if row["severity"] == "required"]
+                self.assertEqual([("reviewed-runtime", "dead-legacy-lane")],
+                                 [(row["route"], row["reason"]) for row in required])
+                self.assertIn(f"lanes={lane}", required[0]["line"])
+                with quiet():
+                    self.assertEqual(routes.REQUIRED_EXIT, routes.summarize_job(environ=environ, fail_on_required=True))
 
     def test_the_dead_lane_set_is_pinned_until_9_5_1(self):
         self.assertEqual(("portable", "node-js", "node-wasm"), routes.DEAD_LEGACY_LANES)
@@ -686,7 +702,7 @@ class PlanWorkflowRouteTest(unittest.TestCase):
         ids = [step.split("\n", 1)[0].removeprefix("id: ") for step in steps[1:]]
         self.assertEqual("route-summary", ids[-1])
         self.assertLess(ids.index("same-pr-catalog-preflight"), ids.index("product-reuse"))
-        self.assertNotIn("reviewed-runtime-selection", ids)
+        self.assertLess(ids.index("reviewed-runtime-selection"), ids.index("route-explain"))
         explain = next(step for step in steps if step.startswith("id: route-explain"))
         preflight = next(step for step in steps if step.startswith("id: same-pr-catalog-preflight"))
         for step in (explain, preflight):
@@ -706,13 +722,21 @@ class PlanWorkflowRouteTest(unittest.TestCase):
     def test_explain_step_mirrors_the_selection_flag_expressions(self):
         plan = job("plan")
         explain = plan.split("      - id: route-explain\n", 1)[1].split("\n      - ", 1)[0]
+        selection = plan.split("      - id: reviewed-runtime-selection\n", 1)[1].split("\n      - ", 1)[0]
         apple = plan.split("      - id: retained-apple-selection\n", 1)[1].split("\n      - ", 1)[0]
         consumers = plan.split("      - id: retained-consumer-selection\n", 1)[1].split("\n      - ", 1)[0]
 
         def value(text, name):
             return text.split(f"\n          {name}: ", 1)[1].split("\n", 1)[0]
-        # 9.5.1 retired the reviewed-Runtime route; its explanation input is a constant.
-        self.assertEqual("${{ 'false' }}", value(explain, "REVIEWED_RUNTIME"))
+        for name in ("ORDINARY_MODE", "AUTHORIZED", "VALIDATION_REUSED", "NATIVE_READY", "NATIVE_FULL_REUSE",
+                     "TRUSTED_WORKFLOW_SHA", "TOOLING_MISS"):
+            self.assertEqual(value(selection, name), value(explain, name), name)
+        self.assertEqual(value(selection, "CANONICAL_CALLBACK"), value(explain, "REVIEWED_CALLBACK"))
+        # The dead-lane rule reads the final matrices, exactly what the plan publishes to later jobs.
+        outputs = dict(re.findall(r"\n      (product_matrix|desktop_matrix|lane_desktop_linux_arm64): (.*)", plan))
+        self.assertEqual({"product_matrix": value(explain, "PRODUCT_MATRIX"),
+                          "desktop_matrix": value(explain, "DESKTOP_MATRIX"),
+                          "lane_desktop_linux_arm64": value(explain, "LINUX_ARM64")}, outputs)
         self.assertEqual(value(apple, "CANONICAL_CALLBACK"), value(explain, "APPLE_CALLBACK"))
         self.assertEqual(value(consumers, "CONSUMER_MODE"), value(explain, "CONSUMER_MODE"))
 

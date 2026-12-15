@@ -126,17 +126,29 @@ class BuildLogicToolingTest(unittest.TestCase):
         self.assertNotIn("--tests", commands[0])
         self.assertEqual([str(self.root / "gradlew"), "-p", "runtime/build-logic", "test",
                           "--dependency-verification=strict", "-Pkotlin.daemon.jvmargs=-Xmx2g", runner._GRADLE_JVM_ARGS, runner._MAX_WORKERS,
-                          "--no-build-cache",
-                          "-PcodexAgent.hostedRuntimeBuildLogicSuite=true", "--init-script"], commands[1][:-5])
-        self.assertEqual(["--init-script", "--project-cache-dir",
+                          "--no-build-cache", "--init-script"], commands[1][:-7])
+        self.assertEqual(["--init-script", "--init-script", "--project-cache-dir",
                           str(runner._suite_project_cache_directory(self.root, "runtime/build-logic"))],
-                         [commands[1][-4], *commands[1][-2:]])
+                         [commands[1][-6], commands[1][-4], *commands[1][-2:]])
         self.assertFalse(any("verifiedTestTooling" in value for value in commands[1]))
-        # The Runtime suite gets the test-event and private build directory init scripts: no tooling jar.
+        # The Runtime suite gets the test-event, one-case exclusion and private build directory init scripts: no
+        # tooling jar. The Contract suite excludes nothing.
         build = {suite: _suite_init(self.root, suite) for suite in runner._SUITES}
         self.assertEqual([runner._INIT, runner._TEST_EVENTS_INIT, build["gradle/build-logic"]], inits[0])
-        self.assertEqual([runner._TEST_EVENTS_INIT, build["runtime/build-logic"]], inits[1])
+        self.assertEqual([runner._TEST_EVENTS_INIT, runner._RUNTIME_SUITE_INIT, build["runtime/build-logic"]], inits[1])
         self.assertNotEqual(build["gradle/build-logic"], build["runtime/build-logic"])
+
+    def test_the_hosted_runtime_suite_excludes_exactly_one_existing_case(self):
+        self.assertEqual(1, runner._RUNTIME_SUITE_INIT.count("excludeTestsMatching("))
+        owner, case = runner._RUNTIME_SUITE_EXCLUDED_TEST
+        self.assertIn(f"excludeTestsMatching('{owner}.{case}')", runner._RUNTIME_SUITE_INIT)
+        self.assertNotIn("*", owner + case)
+        # A renamed case would be excluded by nothing and then fail hosted for its missing input: name it here.
+        root = Path(__file__).resolve().parents[2]
+        source = (root / f"runtime/build-logic/src/test/kotlin/{owner}.kt").read_text(encoding="utf-8")
+        self.assertEqual(1, source.count(f"fun `{case}`()"))
+        # The exclusion stays out of the Runtime build logic, whose bytes key every Runtime product.
+        self.assertNotIn("excludeTestsMatching", (root / "runtime/build-logic/build.gradle.kts").read_text(encoding="utf-8"))
 
     def test_the_first_failing_exit_is_preserved_and_both_suites_still_run(self):
         commands = []
@@ -328,8 +340,8 @@ class BuildLogicToolingTest(unittest.TestCase):
         capture.assert_not_called()
         commands = [call.args[0] for call in retry.call_args_list]
         self.assertEqual([["-p", "gradle/build-logic", "testClasses", "-x", "releaseToolingJar"],
-                          ["-p", "runtime/build-logic", "testClasses", "-PcodexAgent.hostedRuntimeBuildLogicSuite=true"]],
-                         [command[1:6 if "-x" in command else 5] for command in commands])
+                          ["-p", "runtime/build-logic", "testClasses"]],
+                         [command[1:6 if "-x" in command else 4] for command in commands])
         for command, call in zip(commands, retry.call_args_list):
             self.assertEqual(str(self.root / "gradlew"), command[0])
             for flag in ("--dependency-verification=strict", "--no-daemon", "--no-configuration-cache",

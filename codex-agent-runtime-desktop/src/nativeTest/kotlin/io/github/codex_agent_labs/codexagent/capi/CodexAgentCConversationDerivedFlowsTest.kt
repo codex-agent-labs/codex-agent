@@ -16,7 +16,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.COpaquePointerVar
@@ -176,7 +175,7 @@ class CodexAgentCConversationDerivedFlowsTest {
                 }
                 receiveBoolean(graph.context, shell, false)
                 graph.conversation.close()
-                receiveClosedBoolean(graph.context, shell)
+                receiveBoolean(graph.context, shell, false, terminal = true)
                 destroyAndQuiesceDerivedFlowSubscription(graph.context, shell)
             }
         } finally {
@@ -645,38 +644,6 @@ private suspend fun receiveBoolean(
     }
 }
 
-/**
- * The close step of a boolean derived flow. The C ABI combines the value flow with the state flow,
- * and the two are collected independently: close publishes the CLOSED state before the value, so
- * the value's new false can pair with the previous non-closed state first. That yields at most one
- * non-terminal false (later identical pairs are suppressed) before exactly one terminal false.
- * Every event keeps the full identity, status and value checks; anything else still fails.
- */
-private suspend fun receiveClosedBoolean(context: COpaquePointer, subscription: DerivedFlowSubscription) {
-    var interim = 0
-    while (true) {
-        val event = checkNotNull(withTimeoutOrNull(DERIVED_FLOW_TIMEOUT_MILLIS) {
-            subscription.observer.events.receive()
-        }) { "timed out waiting for the terminal derived-flow callback" }
-        assertEquals(context, event.context)
-        assertEquals(subscription.slot.pointed.value, event.subscription)
-        assertEquals(subscription.slot.pointed.value, event.publishedSubscription)
-        assertEquals(subscription.observer.userData, event.userData)
-        assertEquals(CODEX_AGENT_STATUS_OK, event.eventStatus)
-        val snapshot = assertNotNull(event.snapshot)
-        memScoped {
-            val value = alloc<IntVar>().also { it.value = -1 }
-            assertEquals(CODEX_AGENT_STATUS_OK, codexAgentStateBooleanValue(context, snapshot, value.ptr))
-            assertEquals(0, value.value)
-            destroyDerivedFlowSnapshot(context, snapshot)
-        }
-        if (event.terminal == 1) return
-        assertEquals(0, event.terminal)
-        interim += 1
-        assertTrue(interim <= 1, "more than one non-terminal event after close")
-    }
-}
-
 private suspend fun receiveMessages(
     context: COpaquePointer,
     subscription: DerivedFlowSubscription,
@@ -992,7 +959,7 @@ private suspend fun verifyDerivedBooleanFlow(
                 getter(graph.context, graph.conversationHandle, it)
             }
             graph.conversation.close()
-            receiveClosedBoolean(graph.context, subscription)
+            receiveBoolean(graph.context, subscription, false, terminal = true)
             destroyAndQuiesceDerivedFlowSubscription(graph.context, subscription)
         }
     } finally {

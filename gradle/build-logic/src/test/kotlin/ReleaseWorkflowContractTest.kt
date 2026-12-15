@@ -279,7 +279,7 @@ class ReleaseWorkflowContractTest {
     @Test
     fun `ordinary product and Android lanes gate on explicit lint and plan results`() {
         val ci = workflows.getValue("product-validation.yml")
-        assertFalse("\n  product:\n" in ci)  // 9.5.1 retired the product job with its lanes
+        assertFalse("\n  product:\n" in ci)  // it could only run lanes that cannot execute since 1a805028
         // Implicit success() also covers skipped transitive ancestors such as
         // recovery-controls and dispatch-authorization, which skip in ordinary mode.
         val explicit = "!inputs.fullReuseAcceptanceOnly && (!inputs.runtimeRecoveryOnly && always() && !cancelled() && " +

@@ -8,16 +8,17 @@ class NodeDesktopWorkflowContractTest {
     private val workflows = ReleaseWorkflowFixture.workflows
     private val driver = repository.resolve("ci/run-lane.sh").readText()
 
-    // 9.5.1 retired the portable, node-js, node-wasm and desktop-* lanes. Their Runtime duties run in
-    // the Runtime phase pipeline; desktop-runtime-evidence.yml keeps only retained-native-source.
-    private val retiredLanes = listOf(
+    // The portable, node-js, node-wasm and desktop-* lanes cannot execute since 1a805028, so their driver cases and
+    // jobs are gone. On the retained route their duties are the reviewed Runtime record, retained-native-source and
+    // retained Node-JS; a plan that still schedules one of them stops in route_reasons.py (dead-legacy-lane).
+    private val legacyRuntimeLanes = listOf(
         "portable", "node-js", "node-wasm", "desktop-macos-arm64", "desktop-macos-x64",
         "desktop-linux-arm64", "desktop-linux-x64", "desktop-windows-x64",
     )
 
     @Test
-    fun `retired Runtime lanes have no driver case and desktop evidence keeps only retained native source`() {
-        retiredLanes.forEach { lane -> assertFalse("\n  $lane)" in driver, lane) }
+    fun `legacy Runtime lanes have no driver case and desktop evidence keeps only retained native source`() {
+        legacyRuntimeLanes.forEach { lane -> assertFalse("\n  $lane)" in driver, lane) }
         assertFalse("runtime_gradle" in driver)
         assertFalse("run_desktop" in driver)
         val desktop = workflows.getValue("desktop-runtime-evidence.yml")

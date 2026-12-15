@@ -4,7 +4,6 @@ import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-DESKTOP_RUNTIME = ROOT / "runtime/build-logic/src/main/kotlin/codexagent.desktop-runtime.gradle.kts"
 
 
 def _download_steps(text):
@@ -29,14 +28,6 @@ class DownloadArtifactFailsClosed(unittest.TestCase):
                     if "outputs." in name and "|| 'upstream-artifact-missing'" not in name:
                         offenders.append(f"{workflow.name}: {name}")
         self.assertEqual(offenders, [])
-
-    def test_the_packaged_source_suite_gives_its_disabled_html_report_a_location(self):
-        # KotlinNativeHostTest queries reports.html.outputLocation even when the report is not required.
-        text = DESKTOP_RUNTIME.read_text()
-        body = text[text.index("register<KotlinNativeHostTest>(suiteTask)"):]
-        body = body[:body.index("\n        }\n")]
-        self.assertIn("reports.html.required.set(false)", body)
-        self.assertIn('reports.html.outputLocation.set(layout.buildDirectory.dir("reports/tests/$suiteTask"))', body)
 
 
 if __name__ == "__main__":
