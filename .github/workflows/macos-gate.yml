@@ -1,0 +1,9 @@
+name: macOS capacity gate
+on: {push: {branches: [probe/macos-gate]}}
+permissions: {}
+jobs:
+  gate:
+    strategy: {fail-fast: false, matrix: {n: [1, 2, 3, 4, 5]}}
+    runs-on: macos-26
+    timeout-minutes: 2
+    steps: [{run: "true"}]
