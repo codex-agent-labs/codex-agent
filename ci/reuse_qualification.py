@@ -419,8 +419,12 @@ def fetch_qualification(destination, *, artifact_id, artifact_sha256, run_id, ru
 @measured
 def _fetch_qualification_archive(destination, *, artifact_id, artifact_sha256, run_id, run_attempt,
                                  signer_commit, source_commit, token, _completed_sdk=False, _checkpoint=None,
-                                 _fresh_observation=None, _archive_bytes=None):
-    """Fresh native origin and whole ZIP authentication shared by distinct consumers."""
+                                 _fresh_observation=None, _archive_bytes=None, owner_pull_request=31):
+    """Fresh native origin and whole ZIP authentication shared by distinct consumers.
+
+    ``owner_pull_request`` is the PR recorded by the caller-pinned signer's own
+    fixed spec. The run, tested merge and job below must still prove that PR.
+    """
     import io
     import stat
     import zipfile
@@ -431,6 +435,7 @@ def _fetch_qualification_archive(destination, *, artifact_id, artifact_sha256, r
     _commit(source_commit)
     require_integer(run_id, "Qualification run", 1)
     require_integer(run_attempt, "Qualification attempt", 1)
+    require_integer(owner_pull_request, "Qualification owner pull request", 1)
     checkpoint = None
     if _checkpoint is not None:
         if not _completed_sdk or type(_checkpoint) is not tuple or len(_checkpoint) != 2:
@@ -455,7 +460,7 @@ def _fetch_qualification_archive(destination, *, artifact_id, artifact_sha256, r
         raise ValueError("Qualification source metadata differs from caller pin")
     tree = _commit(source["tree"]["sha"])
     producer = {"commit": source_commit, "tree": tree, "runId": run_id, "runAttempt": run_attempt,
-                "event": "pull_request", "repository": REPOSITORY, "pullRequest": 31,
+                "event": "pull_request", "repository": REPOSITORY, "pullRequest": owner_pull_request,
                 "workflowPath": ".github/workflows/portable-reuse-proof.yml"}
     job = "completion / completed-sdk" if _completed_sdk else "cold / qualify"
     if checkpoint is not None:
@@ -468,8 +473,8 @@ def _fetch_qualification_archive(destination, *, artifact_id, artifact_sha256, r
     if (require_integer(run.get("id"), "Issuer run", 1) != run_id
             or require_integer(run.get("run_attempt"), "Issuer attempt", 1) != run_attempt
             or run.get("path") != producer["workflowPath"] or run.get("event") != "pull_request"
-            # An unassociated (merged) run is bound durably to PR 31 by the tested merge below.
-            or not (products.run_matches_pr(run, 31) or producer_scope.unassociated_pull_request_run(run))
+            # An unassociated (merged) run is bound durably to its owner PR by the tested merge below.
+            or not (products.run_matches_pr(run, owner_pull_request) or producer_scope.unassociated_pull_request_run(run))
             or any(not isinstance(run.get(field), dict)
                    or run[field].get("full_name") != REPOSITORY or run[field].get("fork") is not False
                    for field in ("repository", "head_repository"))):
@@ -478,7 +483,7 @@ def _fetch_qualification_archive(destination, *, artifact_id, artifact_sha256, r
     if checkpoint is not None:
         products._require_ci_workflow_reference(run, checkpoint["collectorWorkflow"], checkpoint["collectorWorkflowSha"])
     tested = products._validate_tested_commit(run, source,
-        expected_commit=source_commit, expected_tree=tree, pull_request=31,
+        expected_commit=source_commit, expected_tree=tree, pull_request=owner_pull_request,
         association=products._association_fetch("https://api.github.com", REPOSITORY, token))
     if any(not isinstance(row, dict) for row in jobs):
         raise ValueError("Qualification issuer jobs are malformed")
@@ -539,6 +544,10 @@ def _fetch_qualification_archive(destination, *, artifact_id, artifact_sha256, r
 
 
 _COMPLETED_FROZEN = object()
+# The two collector states that can open a completion without a native parent.
+_RUNTIME_ROOT_COLLECTOR, _SDK_ROOT_COLLECTOR = "runtime-collect-5", "sdk-collect-3"
+# Where a collector job stages its own state, as recorded in its own request.
+_COLLECTED_STATE_HANDOFF = "build/runtime-next/handoff/"
 _SDK_COMPLETED_SPEC = "ci/tests/data/sdk-completed-resume.json"
 _PHASE_FIELDS = ("product", "component", "phase", "target")
 _OBJECT_FIELDS = ("buildKey", "receiptSha256", "objectSha256")
@@ -588,7 +597,8 @@ def _completed_sdk_controls(spec, controls, frozen, original):
         raw = canonical_json_bytes(controls[row["relativePath"]])
         if len(raw) != row["bytes"] or sha256_bytes(raw) != row["sha256"]:
             raise ValueError("Completed SDK control differs from its approved original")
-    prefix = "product-resume-state/"
+    collected = spec.get("sourceRole") == _SDK_ROOT_COLLECTOR
+    prefix = "runtime-state/" if collected else "product-resume-state/"
     request, result = (controls[prefix + name] for name in ("reuse-wave-request.json", "reuse-wave-result.json"))
     phases = _phase_records(result["phases"], "Completed SDK result")
     available = _phase_records(request["availableObjects"], "Completed SDK originals")
@@ -599,7 +609,8 @@ def _completed_sdk_controls(spec, controls, frozen, original):
     if (len(retained) != count or len(available) != count or result["matrices"]["contract"]
             or result["matrices"]["runtime"] or request["catalogs"] != frozen["request"]["catalogs"]
             or request["repositoryRevision"] != spec["producer"]["commit"]
-            or request["repository"] != REPOSITORY or request["pullRequest"] != 31
+            or request["repository"] != REPOSITORY or request["pullRequest"] != frozen["request"]["pullRequest"]
+            or request["pullRequest"] != spec["producer"]["pullRequest"]
             or request["versions"] != frozen["request"]["versions"]):
         raise ValueError("Completed SDK proof changes the successful original resume scope")
     for instance, row in _phase_records(frozen["expectedResult"]["phases"], "Frozen phases").items():
@@ -614,7 +625,11 @@ def _completed_sdk_controls(spec, controls, frozen, original):
                                                                if row["state"] == "retained"}):
         raise ValueError("Completed SDK first successor contains unrelated phases")
     phase = phases[instance]
-    receipt = validate_phase_receipt(controls[
+    if collected and count != 51:
+        raise ValueError("Completed SDK collector source must hold exactly its first SDK phase")
+    # A collector state keeps the receipt only inside the object. The fixed
+    # original's receipt is then bound by the state's own receipt digest below.
+    receipt = validate_phase_receipt(original["receipt"] if collected else controls[
         prefix + "prior-failed-sdk/sdk-ios/binary/ios/original/shard/phase-receipt.json"])
     if (phase["state"] != "retained" or spec["completedPhase"] != {
             field: phase[field] for field in (*_PHASE_FIELDS, *_OBJECT_FIELDS)}
@@ -624,6 +639,11 @@ def _completed_sdk_controls(spec, controls, frozen, original):
             or original["objectSha256"] != phase["objectSha256"]):
         raise ValueError("Completed SDK proof changes the approved iOS receipt or object")
     from products.restore import object_relative_path
+    if collected:
+        member = prefix + "reused-carrier/" + object_relative_path(phase["buildKey"], phase["receiptSha256"])
+        if available[instance]["objectPath"] != _COLLECTED_STATE_HANDOFF + member:
+            raise ValueError("Completed SDK proof changes the exact collected object member")
+        return request, phase, receipt, member
     member = prefix + available[instance]["objectPath"]
     if member != (prefix + "prior-failed-sdk/sdk-ios/binary/ios/original/shard/"
                   + object_relative_path(phase["buildKey"], phase["receiptSha256"])):
@@ -635,15 +655,17 @@ def _observe_completed_sdk_resume(spec, token):
     import product_reuse as products
     from products.registry import PhaseInstanceId
     role = spec.get("sourceRole", "resume")
-    if role not in ("resume", "plan"):
+    if role not in ("resume", "plan", _SDK_ROOT_COLLECTOR):
         raise ValueError("Completed SDK source has an unsupported fixed job role")
-    job = "product-validation / " + ("plan" if role == "plan" else "product-resume")
+    job = "product-validation / " + ("product-resume" if role == "resume" else role)
     observed = products._observe_ci_producer_jobs({"resume": spec["producer"]},
         jobs_by_phase={"resume": job}, trusted_workflow_sha=spec["workflowSha"], token=token)
     selected = products._matching_ci_jobs(observed[0]["jobs"], job)
     if len(selected) != 1 or selected[0]["id"] != spec["jobId"]:
         raise ValueError("Completed SDK resume differs from its approved successful job")
     name = f"codex-agent-{'planned-' if role == 'plan' else ''}product-resume-{spec['producer']['tree']}"
+    if role == _SDK_ROOT_COLLECTOR:
+        name = f"codex-agent-sdk-wave-3-state-{spec['producer']['tree']}-attempt-{spec['producer']['runAttempt']}"
     artifact = products._contract_ci_upload_metadata(spec["artifactId"], spec["artifactSha256"],
         name, spec["producer"], observed[0]["run"], token)
     if artifact["size_in_bytes"] != spec["artifactBytes"]:
@@ -666,6 +688,29 @@ def _observe_completed_sdk_original(original, plan, producer, token, *, pinned=N
     if len(selected) != 1:
         raise ValueError("Completed SDK original job is missing or ambiguous")
     return artifact, observed, products._runtime_original_locator(artifact, workflow, instance, selected[0])
+
+
+def _completed_sdk_original_consumer(spec, original):
+    """The producer position that the completed SDK original must precede.
+
+    Originals normally come from an earlier run. A collector may admit a worker
+    of its own attempt: only that exact case reads as the position just after
+    the attempt, and ``_require_collected_sdk_order`` then proves the job order.
+    """
+    producer = spec["producer"]
+    if spec.get("sourceRole") == _SDK_ROOT_COLLECTOR and original["receipt"]["producer"] == producer:
+        return {**producer, "runAttempt": producer["runAttempt"] + 1}
+    return producer
+
+
+def _require_collected_sdk_order(spec, original, source_locator, original_locator):
+    from datetime import datetime
+    if _completed_sdk_original_consumer(spec, original) == spec["producer"]:
+        return
+    finished, started = (datetime.fromisoformat(value.replace("Z", "+00:00")) for value in (
+        original_locator["job"]["completed_at"], source_locator["job"]["started_at"]))
+    if finished > started:
+        raise ValueError("Completed SDK original finished after the collector that admitted it")
 
 
 def _observe_completed_sdk_inputs(spec, token):
@@ -1643,7 +1688,8 @@ def fetch_completed_frozen(destination, *, consumer_commit, verifier_policy_sha2
         _ensure_native_issuer_commit(root, historical, original.get("token"))
 
     def authenticate_frozen():
-        report, captured = _fetch_qualification_archive(destination, **original)
+        report, captured = _fetch_qualification_archive(destination, **original,
+            owner_pull_request=spec["request"]["pullRequest"])
         qualified = _authenticate_bytes(captured["qualification.json"], captured["bundle.jsonl"],
             signer_commit=original["signer_commit"], source_commit=original["source_commit"],
             policy_sha256=verifier_policy_sha256)  # Exact approved old policy, no compatibility fallback.
@@ -1838,7 +1884,8 @@ def _fetch_completed_sdk(destination, pins, *, root, revision, frozen, token, co
     from products.inventory import git_regular_blob_bytes, tree_entries
     from products.selection import phase_inventory_paths
     arguments = _native_pin_arguments(pins)
-    _, captured = _fetch_qualification_archive(destination, **arguments, token=token, _completed_sdk=True)
+    _, captured = _fetch_qualification_archive(destination, **arguments, token=token, _completed_sdk=True,
+        owner_pull_request=frozen["request"]["pullRequest"])
     _authenticate_native_subject(captured["completion.json"], captured["bundle.jsonl"], "completion.json",
         signer_commit=arguments["signer_commit"], source_commit=arguments["source_commit"])
     proof = load_canonical_json_bytes(captured["completion.json"])
@@ -1894,10 +1941,12 @@ def _validate_completed_sdk(proof, arguments, *, root, revision, frozen, token, 
         source_locator, original_locator, inputs_locator = bounded_verify(lambda observe: observe()[2], (
             lambda: _observe_completed_sdk_resume(spec, token),
             lambda: _observe_completed_sdk_original(original,
-                {"repository": REPOSITORY, "event": "pull_request"}, spec["producer"], token),
+                {"repository": REPOSITORY, "event": "pull_request"},
+                _completed_sdk_original_consumer(spec, original), token),
             lambda: _observe_completed_sdk_inputs(spec, token)))
     if proof["source"] != source_locator or proof["original"] != original_locator:
         raise ValueError("Completed SDK native original or admission source changed")
+    _require_collected_sdk_order(spec, original, source_locator, original_locator)
     if inputs_locator != proof["sdkInputs"]["locator"]:
         raise ValueError("Completed SDK input native source changed")
     return {"spec": spec, "original": original, "proof": proof}
@@ -2411,7 +2460,9 @@ def issue_completed_sdk(work, token):
         return issue_extension(spec, work, root=root, revision=commit, frozen=frozen, token=token)
     artifact, observed, locator = _observe_completed_sdk_resume(spec, token)
     _, _, original_locator = _observe_completed_sdk_original(original,
-        {"repository": REPOSITORY, "event": "pull_request"}, spec["producer"], token)
+        {"repository": REPOSITORY, "event": "pull_request"},
+        _completed_sdk_original_consumer(spec, original), token)
+    _require_collected_sdk_order(spec, original, locator, original_locator)
     started = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="completed-sdk-original-", dir=work) as temporary:
         zipped = Path(temporary) / "original.zip"
@@ -2658,6 +2709,209 @@ def _requalified_signed_checkpoint(spec, work, root, token):
     return transferred
 
 
+def _collected_frozen_request(request, fixed, state):
+    """Project a collector's own request onto the fifty fixed phases.
+
+    Only the two staging prefixes written by the collector job are relocated to
+    ``state`` (the extracted upload, relative to the checkout). Every digest,
+    authority and version stays the collector's.
+    """
+    import copy
+    import product_reuse as products
+    prefixes = (_COLLECTED_STATE_HANDOFF, "build/runtime-input/original/")
+    def relocate(path):
+        matches = [prefix for prefix in prefixes if path.startswith(prefix)]
+        if len(matches) != 1:
+            raise ValueError("Collected state names a path outside its own staging roots")
+        return state + "/" + path[len(matches[0]):]
+    allowed = {"artifactRoot", "availableObjects", "catalogs", "contractEvidence",
+        "nativeRuntimeProjectionSource", "phaseAuthorities", "pullRequest", "repository",
+        "repositoryRevision", "repositoryRoot", "requestType", "requested",
+        "runtimeValidationEvidence", "schemaVersion", "versions"}
+    value = copy.deepcopy(require_exact_keys(request, allowed, "Collected Runtime request"))
+    if value["catalogs"] != {"stable": [], "promotedMain": None, "samePr": None, "local": None}:
+        raise ValueError("Collected Runtime request depends on an external catalog")
+    for field in ("phaseAuthorities", "availableObjects", "runtimeValidationEvidence"):
+        rows = _phase_records(value[field], "Collected Runtime " + field)
+        value[field] = [rows[instance] for instance in sorted(rows) if instance in fixed]
+    for row in value["availableObjects"]:
+        row["objectPath"] = relocate(row["objectPath"])
+    for row in value["runtimeValidationEvidence"]:
+        row["reports"] = [relocate(path) for path in row["reports"]]
+    value["contractEvidence"] = {field: path if path is None or field == "expectedTrustDomain" else relocate(path)
+                                 for field, path in value["contractEvidence"].items()}
+    value["requested"] = [products._identity_record(_REQUALIFIED_AGGREGATE)]
+    return value
+
+
+def _issue_collected_frozen(spec, work, root, commit, token):
+    """Open a native fifty-phase closure from one complete collector state.
+
+    There is no native parent, so nothing is inherited: all forty-six Runtime
+    originals are authenticated whole, the collector's upload is hashed whole,
+    and the ordinary planner verifies every retained body without a capability.
+    """
+    import os
+    import shutil
+    import product_reuse as products
+    from products.inventory import tree_entries, verified_zip_contents, regular_file_inventory, write_canonical_json
+    from products.restore import verification_session, verify_object
+    from products.selection import phase_inventory_paths
+    from products.verified_evidence import _source_identity
+
+    inputs = require_exact_keys(spec["requalification"], {"stateSource", "signedSource", "currentOriginals"},
+                                "Collected requalification inputs")
+    source = require_exact_keys(inputs["stateSource"], {"producer", "workflowSha", "artifactId", "artifactSha256",
+        "sourceRole", "jobId", "artifactBytes"}, "Fixed collected state source")
+    producer = products.validate_producer(source["producer"])
+    owner = products.require_integer(spec["request"]["pullRequest"], "Collected owner pull request", 1)
+    if (source["sourceRole"] != _RUNTIME_ROOT_COLLECTOR or producer["event"] != "pull_request"
+            or producer["pullRequest"] != owner or producer["repository"] != REPOSITORY
+            or spec["inventoryBaseline"] != producer["commit"]):
+        raise ValueError("Collected requalification requires its owner's fixed Runtime collector")
+    products.require_integer(source["jobId"], "Fixed collector job", 1)
+    products.require_integer(source["artifactBytes"], "Fixed collector bytes", 1)
+    fixed = _phase_records(spec["expectedResult"]["phases"], "Fixed current phases")
+    contracts = {instance for instance in fixed if instance.product == "contract"}
+    runtime = {instance for instance in fixed if instance.product == "runtime"}
+    if (len(fixed) != 50 or len(contracts) != 4 or len(runtime) != 46 or _REQUALIFIED_AGGREGATE not in runtime
+            or any(row["state"] != "retained" for row in fixed.values())):
+        raise ValueError("Collected scope must be exactly four Contract and forty-six Runtime phases")
+    originals = {}
+    for item in require_array(inputs["currentOriginals"], "Fixed current originals"):
+        require_exact_keys(item, {"receipt", "artifactId", "artifactSha256", "workflowSha"}, "Fixed current original")
+        receipt = products.validate_phase_receipt(item["receipt"])
+        instance = products._identity(receipt)
+        if (instance in originals or instance not in runtime or receipt["buildKey"] != fixed[instance]["buildKey"]
+                or sha256_bytes(canonical_json_bytes(receipt)) != fixed[instance]["receiptSha256"]):
+            raise ValueError("Collected original is duplicate, unknown or differs from its fixed phase")
+        products.require_integer(item["artifactId"], "Fixed Runtime upload", 1)
+        require_sha256(item["artifactSha256"], "Fixed Runtime upload digest")
+        _commit(item["workflowSha"])
+        originals[instance] = item
+    if set(originals) != runtime:
+        raise ValueError("Collected requalification must authenticate every Runtime original itself")
+    work = Path(work).resolve()
+    work.mkdir(exist_ok=False)
+    started = time.perf_counter()
+    # Cheap identity gates first: a changed input must not cost the downloads.
+    _ensure_native_issuer_commit(root, producer["commit"], token)
+    changed = _changed_inventory_paths(dict(tree_entries(root, producer["commit"])), dict(tree_entries(root, commit)))
+    if any(phase_inventory_paths(changed, instance) for instance in fixed):
+        raise ValueError("Collected issuer changes a completed owning inventory")
+    if any(path == "gradle/release/product-signing-keys.json" or path.startswith("gradle/release/keys/")
+           for path in changed):
+        raise ValueError("Collected issuer changes the authenticated public trust")
+    authorities, unavailable = products._authorities(root, commit, tuple(sorted(fixed)))
+    if (unavailable or authorities != spec["request"]["phaseAuthorities"]
+            or products._versions(root, commit) != spec["request"]["versions"]):
+        raise ValueError("Collected issuer changes the authenticated authorities or versions")
+    candidate = work / "candidate"
+    subprocess.run(["git", "clone", "--shared", "--no-checkout", str(root), str(candidate)], check=True)
+    subprocess.run(["git", "-C", str(candidate), "checkout", "--detach", producer["commit"]], check=True)
+    if subprocess.check_output(["git", "-C", str(candidate), "rev-parse", "HEAD^{tree}"],
+                               text=True).strip() != producer["tree"]:
+        raise ValueError("Collected state Git differs from its fixed producer")
+    with verification_session() as session, products._ci_observation_batch(
+            (os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]), share_nested=True):
+        if session.get("portableQualificationInputs"):
+            raise ValueError("Collected issuer cannot consume portable qualification")
+        job = "product-validation / " + _RUNTIME_ROOT_COLLECTOR
+        observed = products._observe_ci_producer_jobs({"state": producer}, jobs_by_phase={"state": job},
+            trusted_workflow_sha=source["workflowSha"], token=token)
+        jobs = products._matching_ci_jobs(observed[0]["jobs"], job)
+        if len(jobs) != 1 or jobs[0]["id"] != source["jobId"]:
+            raise ValueError("Collected state differs from its fixed successful job")
+        name = f"codex-agent-runtime-wave-5-state-{producer['tree']}-attempt-{producer['runAttempt']}"
+        archive = work / "collected-state.zip"
+        artifact, _ = products._download_contract_ci_upload(source["artifactId"], source["artifactSha256"], name,
+            producer, observed[0]["run"], token, destination=archive, max_bytes=source["artifactBytes"])
+        if artifact["size_in_bytes"] != source["artifactBytes"]:
+            raise ValueError("Collected state differs from its fixed transport size")
+        products._require_artifact_job_window(observed[0], job, artifact)
+        zipped, _, _ = verified_zip_contents(archive, retained_paths=(), allow_empty_members=True,
+                                             **products._CATALOG_ZIP_LIMITS)
+        state = candidate / "build/collected-state"
+        state.parent.mkdir(exist_ok=True)
+        products.safe_extract(archive, state)
+        if regular_file_inventory(state, allow_empty=True) != zipped:
+            raise ValueError("Collected state extraction differs from its exact upload")
+        archive.unlink()
+        if {entry.name for entry in state.iterdir()} != {"product-resume-inputs", "product-resume-state", "runtime-state"}:
+            raise ValueError("Collected state must be complete and free of external references")
+        plan = products._validate_plan(state / "product-resume-inputs/plan/impact-plan.json", candidate,
+                                       expected_revision=producer["commit"])
+        if (plan["remoteBuildAuthorized"] is not True or products._consumer(plan, {}, original_run_id=producer["runId"],
+                original_run_attempt=producer["runAttempt"])["producer"] != producer):
+            raise ValueError("Collected state plan changes its authorized original producer")
+        if products._canonical_control(state / "runtime-state/producer.json", "Collected state producer") != producer:
+            raise ValueError("Collected state was written by another producer")
+        collected = products._canonical_control(state / "runtime-state/reuse-wave-result.json", "Collected result")
+        retained = {instance: row for instance, row in _phase_records(collected["phases"], "Collected result").items()
+                    if row["state"] == "retained"}
+        if retained != fixed:
+            raise ValueError("Collected state differs from its fixed fifty retained phases")
+        raw_request = products._canonical_control(state / "runtime-state/reuse-wave-request.json", "Collected request")
+        request = _collected_frozen_request(raw_request, fixed, state.relative_to(candidate).as_posix())
+        if {**request, "artifactRoot": ".", "repositoryRoot": "."} != spec["request"]:
+            raise ValueError("Collected request differs from its fixed original controls")
+        result = products.plan_reuse_wave({**request, "artifactRoot": str(candidate), "repositoryRoot": str(candidate)})
+        if result != spec["expectedResult"] or not result["fullReuse"] or any(result["matrices"].values()):
+            raise ValueError("Collected real planner must retain exactly fifty and elect nothing")
+        print(json.dumps({"plannerRetained": len(result["phases"])}), flush=True)
+        contract_receipts = []
+        for row in request["availableObjects"]:
+            if products._identity(row) in contracts:
+                verified = verify_object(candidate / row["objectPath"], build_key=row["buildKey"],
+                    receipt_sha256=row["receiptSha256"], object_sha256=row["objectSha256"])
+                contract_receipts.append(verified["receipt"])
+        shutil.rmtree(state)
+        policy, records = _source_identity(), []
+        for number, (instance, item) in enumerate(sorted(originals.items())):
+            receipt_path = work / f"current-receipt-{number}.json"
+            write_canonical_json(receipt_path, item["receipt"])
+            capture = work / f"current-capture-{number}"
+            products.capture_runtime_original_ci_phases({instance.phase: receipt_path}, capture,
+                target=instance.component, original_instance=instance,
+                trusted_workflow_sha=item["workflowSha"], token=token, recovery_projection=True)
+            exported = export_originals([{"kind": "phase", "receipt": item["receipt"],
+                "artifactId": item["artifactId"], "artifactSha256": item["artifactSha256"]}],
+                work / f"current-original-{number}.json",
+                plan={"repository": REPOSITORY, "event": "pull_request"},
+                producer={"pullRequest": owner, "runId": int(os.environ["GITHUB_RUN_ID"]),
+                          "runAttempt": int(os.environ["GITHUB_RUN_ATTEMPT"])},
+                source_commit=commit, trusted_workflow_sha=item["workflowSha"], token=token)
+            records.extend(exported["originals"])
+            shutil.rmtree(capture)
+            print(json.dumps({"fullyAuthenticatedOriginal": number + 1, "of": len(originals)}), flush=True)
+        if session.get("downloadedArtifactCount", 0) < 1 + len(originals):
+            raise ValueError("Collected issuer did not freshly download every original upload")
+        qualified = validate({"schemaVersion": 1, "sourceCommit": commit, "verifierPolicySha256": policy,
+            "originals": sorted(records, key=lambda row: products._identity(row["receipt"]))})
+        signed_range_bytes = _requalified_signed_checkpoint(spec, work, root, token)
+        if _completed_contract_source(spec, contract_receipts, qualified["originals"]) is None:
+            raise ValueError("Collected Contract controls lack complete original stage coverage")
+        proof = {"frozenPhases": 50, "selectedProductPhases": 0, "changedFrozenInventories": 0,
+            "resultSha256": sha256_bytes(canonical_json_bytes(result)), "verificationPolicySha256": policy,
+            "freshOriginalPhases": [{**products._identity_record(products._identity(row["receipt"])),
+                "receiptSha256": row["receiptSha256"]} for row in qualified["originals"]],
+            "checkpoint": spec["signedCheckpoint"], "contractReceipts": contract_receipts}
+        _completed_frozen_controls(spec, proof, qualified)
+        if _source_identity() != policy or not _compatible_verifier(commit):
+            raise ValueError("Collected issuer changed during verification")
+        report = {"mode": "collected-root-qualification", "source": source, "inheritedOriginals": 0,
+            "fullyAuthenticatedNewOriginals": len(records), "sourceRetainedPhases": len(retained),
+            "downloadedArtifactCount": session.get("downloadedArtifactCount", 0),
+            "downloadedArtifactBytes": session.get("downloadedArtifactBytes", 0),
+            "signedCheckpointRangeBytes": signed_range_bytes, "selectedProductPhases": 0,
+            "seconds": str(time.perf_counter() - started)}
+        for output, value in (("qualification.json", qualified), ("proof.json", proof),
+                ("qualification-issue.json", report), ("prepare.json", {"source": source}),
+                ("cache-save.json", {"mode": "not-required", "uploadedProductBytes": 0})):
+            write_canonical_json(work / output, value)
+    return report
+
+
 def issue_requalified_frozen(work, token):
     """Authenticate only fixed missing originals, then reprove the exact native closure."""
     import copy
@@ -2680,6 +2934,8 @@ def issue_requalified_frozen(work, token):
     if read_regular_file_bytes(root / _REQUALIFIED_FROZEN_SPEC, reject_symlink_parents=True) != raw:
         raise ValueError("Requalified fixed fixture differs from native issuer Git")
     spec = load_canonical_json_bytes(raw)
+    if "parent" not in spec["requalification"]:
+        return _issue_collected_frozen(spec, work, root, commit, token)
     scoped = "currentOriginals" in spec["requalification"]
     inputs = require_exact_keys(spec["requalification"], {
         "parent", "parentQualificationSha256", "stateSource", "signedSource",

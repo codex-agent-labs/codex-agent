@@ -328,6 +328,166 @@ class RequalifiedFrozenReuseTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     issuer._requalified_signed_checkpoint(spec, root / "bad-key", root, "fixture")
 
+    def collected_sdk_fixture(self):
+        """The same synthetic SDK original, admitted by its own run's collector."""
+        sdk, _, _, _ = self.fixture.sdk_fixture()
+        spec, old = sdk["spec"], sdk["proof"]["controls"]
+        request = copy.deepcopy(old["product-resume-state/reuse-wave-request.json"])
+        result = copy.deepcopy(old["product-resume-state/reuse-wave-result.json"])
+        request["availableObjects"] = [row for row in request["availableObjects"] if row["component"] != "javascript"]
+        result["phases"] = [row for row in result["phases"] if row["component"] != "javascript"]
+        phase = result["phases"][-1]
+        from products.restore import object_relative_path
+        member = "runtime-state/reused-carrier/" + object_relative_path(phase["buildKey"], phase["receiptSha256"])
+        request["availableObjects"][-1]["objectPath"] = qualification._COLLECTED_STATE_HANDOFF + member
+        controls = {"runtime-state/reuse-wave-request.json": request, "runtime-state/reuse-wave-result.json": result}
+        spec.update(sourceRole="sdk-collect-3", retainedPhaseCount=51)
+        return sdk, spec, controls, member
+
+    def test_collected_sdk_root_binds_receipt_object_path_and_exact_scope(self):
+        sdk, spec, controls, member = self.collected_sdk_fixture()
+        def check(**changes):
+            spec["controls"] = [{"relativePath": path, "bytes": len(canonical_json_bytes(value)),
+                "sha256": sha256_bytes(canonical_json_bytes(value))} for path, value in controls.items()]
+            return qualification._completed_sdk_controls({**spec, **changes}, controls, self.fixture.spec, sdk["original"])
+        _, phase, receipt, path = check()
+        self.assertEqual(member, path)
+        self.assertEqual(phase["receiptSha256"], sha256_bytes(canonical_json_bytes(receipt)))
+        with self.assertRaisesRegex(ValueError, "exactly its first SDK phase|successful original resume scope"):
+            check(retainedPhaseCount=52)
+        with self.assertRaisesRegex(ValueError, "original resume scope"):
+            check(producer={**spec["producer"], "pullRequest": spec["producer"]["pullRequest"] + 1})
+        available = controls["runtime-state/reuse-wave-request.json"]["availableObjects"][-1]
+        good = available["objectPath"]
+        for wrong in (member, good.replace("runtime-next", "runtime-other"), good + ".copy"):
+            available["objectPath"] = wrong
+            with self.subTest(path=wrong), self.assertRaisesRegex(ValueError, "exact collected object member"):
+                check()
+        available["objectPath"] = good
+        check()
+        changed = copy.deepcopy(sdk["original"])
+        changed["receipt"]["producer"]["runId"] += 1
+        with self.assertRaisesRegex(ValueError, "approved iOS receipt"):
+            qualification._completed_sdk_controls(spec, controls, self.fixture.spec, changed)
+
+    def test_collected_sdk_root_observes_its_collector_and_orders_a_same_attempt_original(self):
+        sdk, spec, _, _ = self.collected_sdk_fixture()
+        job = {"name": "product-validation / sdk-collect-3", "id": spec["jobId"]}
+        artifact = {"size_in_bytes": spec["artifactBytes"]}
+        with patch.object(products, "_observe_ci_producer_jobs", return_value=[{"run": {}, "jobs": [job]}]) as observe, \
+                patch.object(products, "_contract_ci_upload_metadata", return_value=artifact) as metadata, \
+                patch.object(products, "_require_artifact_job_window"), \
+                patch.object(products, "_runtime_original_locator", return_value={}):
+            qualification._observe_completed_sdk_resume(spec, "fixture")
+        self.assertEqual({"resume": "product-validation / sdk-collect-3"}, observe.call_args.kwargs["jobs_by_phase"])
+        self.assertEqual(f"codex-agent-sdk-wave-3-state-{spec['producer']['tree']}-attempt-"
+                         f"{spec['producer']['runAttempt']}", metadata.call_args.args[2])
+        original = copy.deepcopy(sdk["original"])
+        def locators(finished, started):
+            return ({"job": {"started_at": started}}, {"job": {"completed_at": finished}})
+        early, late = "2026-12-15T06:39:51Z", "2026-12-15T06:39:54Z"
+        # An earlier run keeps the ordinary ordering rule untouched.
+        self.assertEqual(spec["producer"], qualification._completed_sdk_original_consumer(spec, original))
+        original["receipt"]["producer"] = dict(spec["producer"])
+        position = qualification._completed_sdk_original_consumer(spec, original)
+        self.assertEqual({**spec["producer"], "runAttempt": spec["producer"]["runAttempt"] + 1}, position)
+        qualification._require_collected_sdk_order(spec, original, *locators(early, late))
+        with self.assertRaisesRegex(ValueError, "finished after the collector"):
+            qualification._require_collected_sdk_order(spec, original, *locators(late, early))
+        # Only a collector may admit its own attempt's worker.
+        self.assertEqual(spec["producer"], qualification._completed_sdk_original_consumer(
+            {**spec, "sourceRole": "plan"}, original))
+
+    def test_collected_request_keeps_only_fixed_phases_and_its_own_staging_roots(self):
+        request = copy.deepcopy(self.fixture.spec["request"])
+        fixed = qualification._phase_records(self.fixture.spec["expectedResult"]["phases"], "fixture")
+        base = {field: request[field] for field in ("phaseAuthorities", "pullRequest", "repository",
+            "repositoryRevision", "requestType", "schemaVersion", "versions")}
+        rows = [{**{field: row[field] for field in (*qualification._PHASE_FIELDS, *qualification._OBJECT_FIELDS)},
+                 "objectPath": f"build/runtime-next/handoff/runtime-state/{number}.zip"}
+                for number, row in enumerate(fixed.values())]
+        base.update(artifactRoot="/runner", repositoryRoot="/runner", availableObjects=rows, requested=[],
+            catalogs={"stable": [], "promotedMain": None, "samePr": None, "local": None},
+            nativeRuntimeProjectionSource="selected-aggregate",
+            runtimeValidationEvidence=[{"product": "runtime", "component": "jvm", "phase": "metadata", "target": "jvm",
+                "reports": ["build/runtime-next/handoff/runtime-state/report.json"]}],
+            contractEvidence={"attestation": "build/runtime-input/original/product-resume-state/a.json",
+                "publicKey": None, "expectedTrustDomain": "release"})
+        outside = {"product": "sdk", "component": "sdk-ios", "phase": "binary", "target": "ios"}
+        base["phaseAuthorities"] = [*base["phaseAuthorities"], outside]
+        value = issuer._collected_frozen_request(base, fixed, "build/state")
+        self.assertEqual(50, len(value["availableObjects"]))
+        self.assertTrue(all(row["objectPath"].startswith("build/state/runtime-state/") for row in value["availableObjects"]))
+        self.assertNotIn(outside, value["phaseAuthorities"])
+        self.assertEqual(["build/state/runtime-state/report.json"], value["runtimeValidationEvidence"][0]["reports"])
+        self.assertEqual({"attestation": "build/state/product-resume-state/a.json", "publicKey": None,
+                          "expectedTrustDomain": "release"}, value["contractEvidence"])
+        self.assertEqual("runtime-aggregate", value["requested"][0]["component"])
+        for change in (lambda v: v["availableObjects"][0].update(objectPath="build/elsewhere/0.zip"),
+                       lambda v: v["catalogs"].update(stable=[{}]),
+                       lambda v: v.update(sdkValidationEvidence=[])):
+            wrong = copy.deepcopy(base)
+            change(wrong)
+            with self.assertRaises(ValueError):
+                issuer._collected_frozen_request(wrong, fixed, "build/state")
+
+    def test_collected_issuer_rejects_a_changed_root_before_any_download(self):
+        import json
+        root = Path(issuer.__file__).resolve().parents[1]
+        spec = json.loads((root / issuer._REQUALIFIED_FROZEN_SPEC).read_bytes())
+        self.assertNotIn("parent", spec["requalification"])
+        def drop(v): v["requalification"]["currentOriginals"].pop()
+        def repeat(v): v["requalification"]["currentOriginals"][1] = v["requalification"]["currentOriginals"][0]
+        changes = {
+            "role": lambda v: v["requalification"]["stateSource"].update(sourceRole="plan"),
+            "owner": lambda v: v["request"].update(pullRequest=31),
+            "baseline": lambda v: v.update(inventoryBaseline="a" * 40),
+            "missing": drop, "repeated": repeat,
+            "receipt": lambda v: v["requalification"]["currentOriginals"][0]["receipt"]["producer"].update(runId=1),
+            "scope": lambda v: v["expectedResult"]["phases"].pop(),
+            "parent": lambda v: v["requalification"].update(aggregateOriginal={}),
+        }
+        for name, change in changes.items():
+            wrong = copy.deepcopy(spec)
+            change(wrong)
+            with self.subTest(name), tempfile.TemporaryDirectory() as temporary, \
+                    patch.object(issuer, "_ensure_native_issuer_commit") as git, \
+                    self.assertRaises(ValueError):
+                issuer._issue_collected_frozen(wrong, Path(temporary) / "work", root, "a" * 40, "fixture")
+            git.assert_not_called()
+
+    def test_qualification_archive_belongs_to_the_signers_own_pull_request(self):
+        """The three specs agree on one owner, and that owner reaches the fresh run check."""
+        import json
+        data = Path(issuer.__file__).resolve().parent / "tests/data"
+        frozen, original, sdk = (json.loads((data / name).read_bytes()) for name in (
+            "requalified-frozen-reuse.json", "requalified-sdk-ios-qualification.json",
+            "requalified-sdk-completed-resume.json"))
+        owner = frozen["request"]["pullRequest"]
+        self.assertEqual({owner}, {value["pullRequest"] for value in (
+            frozen["requalification"]["stateSource"]["producer"], frozen["requalification"]["signedSource"]["producer"],
+            original["receipt"]["producer"], sdk["producer"], sdk["sdkInputs"]["source"]["producer"],
+            *(row["receipt"]["producer"] for row in frozen["requalification"]["currentOriginals"]))})
+        commit, tree = "c" * 40, "d" * 40
+        answers = {"commits": {"sha": commit, "tree": {"sha": tree}},
+            "attempts": {"id": 7, "run_attempt": 1, "path": ".github/workflows/portable-reuse-proof.yml",
+                "event": "pull_request", "pull_requests": [{"number": owner}],
+                "repository": {"full_name": issuer.REPOSITORY, "fork": False},
+                "head_repository": {"full_name": issuer.REPOSITORY, "fork": False}}}
+        def read(url, token):
+            return answers["commits" if "/commits/" in url else "attempts"]
+        class Reached(Exception):
+            pass
+        for number, outcome in ((owner, Reached), (owner + 1, ValueError)):
+            with tempfile.TemporaryDirectory() as temporary, patch.object(products, "api_json", side_effect=read), \
+                    patch.object(products, "paginated_items", return_value=[]), \
+                    patch.object(products, "run_matches_pr", side_effect=lambda run, pull: pull == owner), \
+                    patch.object(products, "_require_ci_workflow_reference", side_effect=Reached), \
+                    self.assertRaises(outcome):
+                qualification._fetch_qualification_archive(Path(temporary) / "q", artifact_id=1,
+                    artifact_sha256="sha256:" + "a" * 64, run_id=7, run_attempt=1, signer_commit=commit,
+                    source_commit=commit, token="fixture", owner_pull_request=number)
+
 
 if __name__ == "__main__":
     unittest.main()

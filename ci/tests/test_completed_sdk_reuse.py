@@ -502,7 +502,7 @@ class CompletedSdkControlsTest(unittest.TestCase):
             for revision in (None, 'd' * 40):
                 with self.assertRaisesRegex(ValueError, 'bad signature'):
                     native._fetch_completed_sdk(Path('unused'), pins, root=Path.cwd(),
-                        revision=revision, frozen={}, token='synthetic')
+                        revision=revision, frozen={'request': {'pullRequest': 31}}, token='synthetic')
             validate.assert_not_called()
 
     def test_prior_ios_binary_admits_pinned_pr31_receipt_for_the_consumer_scope(self):

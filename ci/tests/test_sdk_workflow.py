@@ -31,7 +31,8 @@ def _sdk_input_recovery_arguments(source, runtime):
 class SdkWorkflowTest(unittest.TestCase):
     def test_compact_apple_pins_select_retained_completion_not_legacy_recovery_hint(self):
         import sdk_apple_upload_locator as locator
-        spec = json.loads((Path(__file__).parent / "data/requalified-sdk-completed-resume.json").read_bytes())
+        # PR 31's last extension stays a fixture; PR 40 opens a new root (below).
+        spec = json.loads((Path(__file__).parent / "data/requalified-sdk-completed-resume-pr31.json").read_bytes())
         # The 0.8.0 pointer changed P's inputs: the recipe admits the new P d1de146e.
         # Run 45264669881 rebuilt both V and M (sdk-collect-10, over q2): all three
         # are new members that the next native completion must qualify.
@@ -62,6 +63,14 @@ class SdkWorkflowTest(unittest.TestCase):
              "artifactSha256": "sha256:835b2c7641fb225ff2a35f8f8f326746b6bf456cdffc45a2ff07c12ede280202",
              "jobId": 116893614838},
             locator.RETAINED_PARITY_SOURCE)
+
+    def test_current_completion_is_a_root_that_pins_only_the_ios_binary(self):
+        """Every later SDK phase is recovered from its upload until an extension qualifies it."""
+        spec = json.loads((Path(__file__).parent / "data/requalified-sdk-completed-resume.json").read_bytes())
+        self.assertEqual((1, "sdk-collect-3", 51), (spec["schemaVersion"], spec["sourceRole"], spec["retainedPhaseCount"]))
+        self.assertEqual(("sdk", "sdk-ios", "binary", "ios"),
+            tuple(spec["completedPhase"][field] for field in ("product", "component", "phase", "target")))
+        self.assertNotIn("completedPhases", spec)
 
     def test_updated_raw_report_pins_preserve_authenticated_content(self):
         import sdk_apple_upload_locator as locator
