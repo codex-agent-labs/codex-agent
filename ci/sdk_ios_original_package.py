@@ -53,14 +53,18 @@ def verified_completed_ios_package(plan, package_receipt_path, *, completed_froz
     """Consume proved P/Contract bytes without replaying or retaining their history.
 
     The small retained controls select no authority: every reader must supply a
-    newly authenticated concrete completion. New validation still runs its full
-    source, tooling, device, simulator and content gates over these exact bytes.
+    newly authenticated concrete completion: the pinned native one, or this run
+    attempt's own admission of exactly this P (in_run_package_completion). New
+    validation still runs its full source, tooling, device, simulator and
+    content gates over these exact bytes.
     """
+    from in_run_package_completion import InRunPackageCompletion
     from reuse_qualification import CompletedFrozenReuse
     from products.receipt import output_inventory_digest
     from products.signing_isolation import require_no_signing_secret
     require_no_signing_secret(environ)
-    if type(completed_frozen) is not CompletedFrozenReuse:
+    in_run = type(completed_frozen) is InRunPackageCompletion
+    if not in_run and type(completed_frozen) is not CompletedFrozenReuse:
         raise ValueError("Completed Apple inputs require concrete native authority")
     root = Path(repository_root).resolve(strict=True)
     plan_path, receipt_path = Path(plan), Path(package_receipt_path)
@@ -94,18 +98,21 @@ def verified_completed_ios_package(plan, package_receipt_path, *, completed_froz
         if (len(rows) != 1 or rows[0]["buildKey"] != receipt["buildKey"]
                 or rows[0]["outputsDigest"] != output_inventory_digest(receipt["outputs"])):
             raise ValueError("Completed Apple predecessor differs from its proved dependency")
-    sdk = completed_frozen.sdk_original()
-    extension = completed_frozen.sdk_extension()
-    originals = [] if extension is None else [row for row in extension["spec"]["originals"]
-                                              if product_reuse._identity(row) == _INSTANCE]
-    if sdk is None or len(originals) != 1:
-        raise ValueError("Completed Apple inputs lack their native original locators")
-    locators = {name: {key: original[key] for key in ("artifactId", "artifactSha256")}
-                for name, original in (("packageArtifact", originals[0]), ("binaryArtifact", sdk["original"]))}
+    if in_run:
+        locators = completed_frozen.locators()
+    else:
+        sdk = completed_frozen.sdk_original()
+        extension = completed_frozen.sdk_extension()
+        originals = [] if extension is None else [row for row in extension["spec"]["originals"]
+                                                  if product_reuse._identity(row) == _INSTANCE]
+        if sdk is None or len(originals) != 1:
+            raise ValueError("Completed Apple inputs lack their native original locators")
+        locators = {name: {key: original[key] for key in ("artifactId", "artifactSha256")}
+                    for name, original in (("packageArtifact", originals[0]), ("binaryArtifact", sdk["original"]))}
     controls = {"schemaVersion": 1, **locators, "phases": [
         {key: phases[identity][key] for key in (*product_reuse._IDENTITY_KEYS,
             "buildKey", "receiptSha256", "objectSha256")} for identity in identities]}
-    if trusted_workflow_sha is None:
+    if trusted_workflow_sha is None and not in_run:
         trusted_workflow_sha = originals[0]["workflowSha"]
     controls_bytes = canonical_json_bytes(controls)
     retained = None if retained is None else Path(retained)

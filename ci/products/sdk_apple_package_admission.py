@@ -159,6 +159,23 @@ def held_original_package(registry, receipt_bytes, *, artifact_id, artifact_sha2
     return value
 
 
+def _completed_gates():
+    """Exact gates this CI invocation already ran to success; None outside an invocation scope."""
+    try:
+        from in_run_package_completion import completed_package_gates
+    except ImportError:  # pragma: no cover - isolated products namespace without the CI entry points
+        return None
+    return completed_package_gates()
+
+
+def _count(name):
+    try:
+        from runtime_reference_transport import count
+    except ImportError:  # pragma: no cover - isolated script namespace without transport
+        return
+    count(name)
+
+
 class ApplePackageAdmission:
     """Admit only the selected original shard after its complete package replay.
 
@@ -166,6 +183,8 @@ class ApplePackageAdmission:
     receipt, package capture and SDK capture before supplying these paths.
     Neither the envelope nor an untrusted transport descriptor can supply them.
     """
+
+    _in_run = None
 
     def __init__(self, records, *, repository_root, keyring, keys_directory,
             tooling_evidence, tooling_public_key, java_executable, policy_revision,
@@ -215,6 +234,26 @@ class ApplePackageAdmission:
                 canonical_json_bytes(retained_sdk_inputs_source))} if retained_sdk_inputs_source is not None else {})))
         return result
 
+    @classmethod
+    def from_in_run(cls, envelope, **policy):
+        """Admit bytes whose complete gate this run attempt already ran; verify() observes that again."""
+        from .reuse import _validate_envelope
+
+        instance, selected = _validate_envelope(envelope)
+        if instance != _INSTANCE:
+            raise ValueError("In-run Apple admission requires the selected package")
+        result = cls([], **policy)
+        result._in_run = selected["receiptSha256"], selected["objectSha256"]
+        return result
+
+    def _gate_identity(self, receipt_bytes, options):
+        """The exact receipt, upload and caller policy one original gate is about."""
+        return (receipt_bytes, options["artifact_id"], options["artifact_sha256"], package_policy_identity(
+            **{name: self._policy[name] for name in ("keyring", "keys_directory", "tooling_evidence",
+                "tooling_public_key", "java_executable", "policy_revision", "required_trust_domain",
+                "tooling_keyring", "tooling_keys_directory", "repository_root")},
+            retained_sdk_inputs_source=options.get("retained_sdk_inputs_source")))
+
     def verify(self, envelope):
         """Return only after original capture, content and selected object agree."""
         from .reuse import _validate_envelope
@@ -225,7 +264,14 @@ class ApplePackageAdmission:
             raise ValueError("Apple package admission requires the exact iOS package envelope")
         binding = (selected["receiptBytes"], selected["receiptSha256"],
                    selected["objectSha256"], canonical_json_bytes(selected["receipt"]))
-        if self._original is not None:
+        gates = gate = None
+        if self._in_run is not None:
+            from in_run_package_completion import in_run_package_admitted
+            if self._in_run != binding[1:3] or not in_run_package_admitted(selected):
+                raise ValueError("Apple package admission lacks this run attempt's completed gate")
+            _count("applePackageInRunReuses")
+            context = None
+        elif self._original is not None:
             if __package__ == "ci.products":
                 from ..sdk_ios_original_package import verified_original_ios_package
             else:
@@ -237,11 +283,7 @@ class ApplePackageAdmission:
             if registry is not None:
                 # Same complete gate, kept open for this process's consumer.
                 held = dict(options, ephemeral_capture=False)
-                key = (binding[0], held["artifact_id"], held["artifact_sha256"], package_policy_identity(
-                    **{name: self._policy[name] for name in ("keyring", "keys_directory", "tooling_evidence",
-                        "tooling_public_key", "java_executable", "policy_revision", "required_trust_domain",
-                        "tooling_keyring", "tooling_keys_directory", "repository_root")},
-                    retained_sdk_inputs_source=held.get("retained_sdk_inputs_source")))
+                key = self._gate_identity(binding[0], held)
                 entry = registry["held"].get(digest)
                 if entry is None:
                     value = registry["stack"].enter_context(
@@ -251,7 +293,17 @@ class ApplePackageAdmission:
                     raise ValueError("Held original Apple package has a different upload or policy")
                 context = nullcontext(registry["held"][digest][1])
             else:
-                context = verified_original_ios_package(plan, receipt, **options, **self._policy)
+                # One advance plans P up to four times. An exact repeat (same receipt, object, upload, reviewed
+                # workflow, original plan and caller policy) of a gate this invocation already ran to success
+                # cannot answer differently, so only its input checks run again.
+                gates = _completed_gates()
+                gate = None if gates is None else (*self._gate_identity(binding[0], options), binding[2],
+                                                   options["trusted_workflow_sha"], _file_identity(plan))
+                if gate is not None and gate in gates:
+                    _count("applePackageRepeatedGates")
+                    context = None
+                else:
+                    context = verified_original_ios_package(plan, receipt, **options, **self._policy)
         else:
             record = self._records.get(selected["receiptSha256"])
             if record is None:
@@ -259,12 +311,15 @@ class ApplePackageAdmission:
             context = verified_selected_ios_package(record["selectedStage"], record["selectedReceipt"],
                 plan=record["plan"], package_capture=record["packageCapture"],
                 sdk_capture=record["sdkCapture"], **self._policy)
-        with context as original:
-            shard = verify_phase_shard(original["original"] / "shard", _INSTANCE)
-            if (shard["receiptBytes"] != binding[0]
-                    or shard["receiptSha256"] != binding[1]
-                    or shard["objectSha256"] != binding[2]):
-                raise ValueError("Original Apple package shard differs from the selected envelope")
+        if context is not None:
+            with context as original:
+                shard = verify_phase_shard(original["original"] / "shard", _INSTANCE)
+                if (shard["receiptBytes"] != binding[0]
+                        or shard["receiptSha256"] != binding[1]
+                        or shard["objectSha256"] != binding[2]):
+                    raise ValueError("Original Apple package shard differs from the selected envelope")
+            if gate is not None:
+                gates.add(gate)  # Only after the gate's own exit checks passed.
         require_no_signing_secret(os.environ)
         if (selected["receiptBytes"], selected["receiptSha256"], selected["objectSha256"],
                 canonical_json_bytes(selected["receipt"])) != binding:

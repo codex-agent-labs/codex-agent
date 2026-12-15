@@ -86,6 +86,7 @@ REVIEWED_RUNTIME_CHANGES = frozenset({
 # D2 (9.5.4 batch): the only reviewed difference from the pinned SDK selector bytes is the cache-warm.yml
 # registration, which selects no phase. The selector pin admits exactly this line until the D39 re-pin.
 REVIEWED_SELECTOR_ADDITIONS = (
+    b'    "ci/in_run_package_completion.py",  # Same-attempt iOS package completion; admission control only.\n',
     b'        ".github/workflows/cache-warm.yml": set(),  # Strict-verified dependency cache only, never product bytes.\n',
     # S49: the wasmJsNodeTest tooling lock selects node-wasm only.
     b'    if _is_prefix(path, "runtime/gradle/kotlin-js-store/wasm-tooling/"):\n'

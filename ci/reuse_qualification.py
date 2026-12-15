@@ -1952,7 +1952,20 @@ def validate_completed_reuse_policy(policy):
 
 @contextmanager
 def completed_frozen_options(arguments, *, defer=False, _artifact_listing=None):
-    """Authenticate explicit CLI policy once for this invocation, without ambient fallback."""
+    """Authenticate explicit CLI policy once for this invocation, without ambient fallback.
+
+    The same invocation may later ask its own run attempt whether the iOS package it consumes already passed its
+    complete gate there (in_run_package_completion); entering that scope reads nothing and contacts nobody.
+    """
+    from in_run_package_completion import in_run_package_scope
+    values = dict(arguments if isinstance(arguments, dict) else vars(arguments))
+    with in_run_package_scope(values), _completed_frozen_options(arguments, defer=defer,
+            _artifact_listing=_artifact_listing) as options:
+        yield options
+
+
+@contextmanager
+def _completed_frozen_options(arguments, *, defer, _artifact_listing):
     import os
     values = vars(arguments) if not isinstance(arguments, dict) else arguments
     path = values.get("completed_frozen_policy")
