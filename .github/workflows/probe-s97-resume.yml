@@ -1,4 +1,4 @@
-# Rehearsal before the S97 rotation. Runs only on a push to probe/s97-resume, with a read-only token and no
+# Rehearsal before the S98 rotation (PR 40's production campaign). Runs only on a push to probe/s97-resume, with a read-only token and no
 # secrets. It replays product-resume against PR 40 run 49450360981's original artifacts with the candidate
 # ci/product_reuse.py under a different trusted publisher, as the next campaign will, and publishes nothing.
 name: probe-s97-resume
@@ -16,7 +16,8 @@ env:
   CODEX_AGENT_SDK_RUNTIME_VALIDATION_AUTHORIZATION: ${{ vars.CODEX_AGENT_SDK_RUNTIME_VALIDATION_AUTHORIZATION }}
   ORIGINAL_RUN_ID: '49450360981'
   ORIGINAL_PUBLISHER: 7d380a87d16f84c738110b61d720e1ee929ee14e
-  NEXT_PUBLISHER: 2697714a0ff7b3c2016872f80164209e08873d65
+  NEXT_PUBLISHER: 6adc90ea7d6920f09cc411132f4cbe2b12aa2ddf
+  QUOTA_FLOOR: '1500'
   VALIDATION_COMMIT: 80e6ddd8c4167e11cdd5314e56c6473c5a6618cb
 jobs:
   product-resume:
@@ -36,9 +37,17 @@ jobs:
       - name: Overlay the candidate control files on S95's validation tree
         run: |
           df -B1 --output=target,avail /
-          cp -v build/probe-overlay/overlay/ci/*.py ci/
+          cp -Rv build/probe-overlay/overlay/ci/. ci/
+          git add -N ci
           git diff --stat
           test "$(git rev-parse HEAD)" = "$VALIDATION_COMMIT"
+      - name: Leave the shared installation quota to the running campaign
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api rate_limit --jq '.resources.core' | tee "$RUNNER_TEMP/quota-start.json"
+          # Never compete with a live campaign: start only with twice the floor left.
+          test "$(jq .remaining "$RUNNER_TEMP/quota-start.json")" -ge $((QUOTA_FLOOR * 2))
       - name: Download the original plan control, retrying while the shared workflow token quota is spent
         env:
           GH_TOKEN: ${{ github.token }}
@@ -103,6 +112,14 @@ jobs:
           mode: execute
           script: |
             df -B1 --output=target,avail /
+            # Stop this rehearsal, never the campaign, when the shared quota gets low (reading it costs nothing).
+            ( while sleep 20; do
+                left=$(curl -fsS -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/rate_limit | jq .resources.core.remaining || echo unknown)
+                echo "REHEARSAL-QUOTA $(date -u +%T) $left"
+                if [ "$left" != unknown ] && [ "$left" -lt "$QUOTA_FLOOR" ]; then
+                  echo "REHEARSAL-QUOTA floor reached; stopping the rehearsal"; pkill -TERM -f 'ci/product_reuse.py resume-products'; break
+                fi
+              done ) > "$RUNNER_TEMP/quota.log" 2>&1 &
             # Attempt 2 of the same run sees attempt 1 and the four earlier runs as failed PR attempts.
             env GITHUB_RUN_ID="$ORIGINAL_RUN_ID" GITHUB_RUN_ATTEMPT=2 GITHUB_EVENT_NAME=pull_request \
               python3 ci/product_reuse.py resume-products \
@@ -125,6 +142,8 @@ jobs:
           FULL_REUSE: ${{ steps.resume.outputs.full_reuse }}
         run: |
           df -B1 --output=target,avail /
+          awk 'NR==1 || NR%15==0' "$RUNNER_TEMP/quota.log" || true; tail -1 "$RUNNER_TEMP/quota.log" || true
+          find build/product-resume-transport -type f -size +20M -printf 'REHEARSAL-LARGE %s %P\n' | sort -k2,2nr | head -40 || true
           printf 'REHEARSAL full_reuse=%s runtime_workers_required=%s runtime_matrix=%s\n' "$FULL_REUSE" "$RUNTIME_WORKERS_REQUIRED" "$RUNTIME_MATRIX"
           du -sb build/product-resume-transport build/product-resume-state "$RUNNER_TEMP/hydrated-evidence" 2>/dev/null || true
           python3 - <<'PY'
@@ -136,3 +155,21 @@ jobs:
               print('REHEARSAL-PHASE', row['product'], row['component'], row['phase'], row['target'], row['state'],
                     (row.get('buildKey') or '')[:19], row.get('reason') or '')
           PY
+      - name: Keep the rehearsed resume upload for the later-job replays
+        id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: rehearsal-product-resume
+          path: build/product-resume-transport
+          if-no-files-found: error
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 3
+      - name: Print every output of the rehearsed step
+        if: ${{ !cancelled() }}
+        env:
+          OUTPUTS: ${{ toJSON(steps.resume.outputs) }}
+          UPLOAD: ${{ toJSON(steps.upload.outputs) }}
+        run: |
+          printf 'REHEARSAL-OUTPUTS %s\n' "$(jq -c . <<<"$OUTPUTS" | cut -c1-6000)"
+          printf 'REHEARSAL-UPLOAD %s\n' "$(jq -c . <<<"$UPLOAD")"

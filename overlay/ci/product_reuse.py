@@ -9202,6 +9202,12 @@ def _restore_checkpoint_projection(locator, *, plan, producer, original, refs,
     count("restoredCheckpointProjections")
 
 
+# The initial state of a resumed campaign: controls and references, never the original bodies. PR 40's were
+# 293 MB (S91) and 373 MB (S95), above the former 256 MiB, so every later job downloaded all 45 original
+# Runtime uploads again (29.0e9 B, 6 to 33 minutes). A full legacy state (over 8 GB) stays out.
+_PROJECTION_CARRIER_LIMIT = 2 * 1024**3
+
+
 @measured
 def _restore_runtime_original_projections(plan, producer, state, *, trusted_workflow_sha, token,
                                           completed_frozen=None):
@@ -9237,7 +9243,7 @@ def _restore_runtime_original_projections(plan, producer, state, *, trusted_work
     _require_artifact_job_window(observed[0], "product-validation / product-resume", artifact)
     # ponytail: bounded reference carriers only; large legacy full states keep
     # their existing cold original verification instead of another bulk transfer.
-    if artifact["size_in_bytes"] > 256 * 1024**2:
+    if artifact["size_in_bytes"] > _PROJECTION_CARRIER_LIMIT:
         return
     identity = {"bytes": artifact["size_in_bytes"], "sha256": artifact["digest"]}
     plan_member = "product-resume-inputs/plan/impact-plan.json"
@@ -9246,7 +9252,7 @@ def _restore_runtime_original_projections(plan, producer, state, *, trusted_work
         cached = hydrated_evidence.copy(identity, archive)
         if not cached:
             _reuse_contract_ci_upload(artifact, producer, observed[0]["run"], token,
-                destination=archive, limit=256 * 1024**2,
+                destination=archive, limit=_PROJECTION_CARRIER_LIMIT,
                 artifact_sha256=identity["sha256"], size=identity["bytes"])
         zipped, controls, verified = verified_zip_contents(archive,
             retained_paths=(ORIGINAL_REFERENCE_NAME, plan_member), max_retained_bytes=32 * 1024**2,
@@ -9265,33 +9271,38 @@ def _restore_runtime_original_projections(plan, producer, state, *, trusted_work
         original = Path(state).parent
         sources, transports = [], []
         for source in references["sources"]:
-            if source["kind"] != "phase":
+            sdk = source["kind"] in {"sdk-binary", "sdk-package"}
+            if source["kind"] != "phase" and not sdk:
                 continue
             projected = original / source["relativePath"]
             if not projected.exists() and not projected.is_symlink():
                 continue  # This consumer may have materialized a narrower scope.
             instance = _identity(source["receipt"])
+            prefix = source["relativePath"] + "/"
+            declared = [{**row, "relativePath": row["relativePath"].removeprefix(prefix)}
+                        for row in references["inventory"] if row["relativePath"].startswith(prefix)]
+            if sdk and regular_file_inventory(projected, allow_empty=True) != declared:
+                continue  # A narrower scope keeps its controls only; the cold replay owns any other difference.
             shard = verify_phase_shard(projected / "shard", instance,
                 **({"completed_frozen": completed_frozen} if completed_frozen is not None else {}))
             if shard["receipt"] != source["receipt"]:
                 raise ValueError("Restored projection changes its carrier-bound receipt")
             if completed_frozen is not None and completed_frozen.envelope(shard, shard["receiptBytes"]) is not None:
                 continue  # Preserve the existing native-qualified, body-free path.
-            observation_path = projected.parents[2] / "transport/original-ci-phases.json"
+            observation_path = (projected.parent / "capture-transport.json" if sdk else
+                                projected.parents[2] / "transport/original-ci-phases.json")
             raw = read_regular_file_bytes(observation_path, max_bytes=16 * 1024**2, reject_symlink_parents=True)
             path = observation_path.relative_to(original).as_posix()
             if inventory.get(path) != {"relativePath": path, "bytes": len(raw), "sha256": sha256_bytes(raw)}:
                 raise ValueError("Restored original observation differs from the authenticated carrier")
-            observation = load_canonical_json_bytes(raw)
-            if "recoveryProjection" not in observation:
-                continue
-            prefix = source["relativePath"] + "/"
-            declared = [{**row, "relativePath": row["relativePath"].removeprefix(prefix)}
-                        for row in references["inventory"] if row["relativePath"].startswith(prefix)]
-            expected = [row for row in observation["recoveryProjection"]["originalFiles"][instance.phase]
-                        if not row["relativePath"].startswith("inputs/")]
-            if declared != expected:
-                raise ValueError("Restored projection inventory differs from the authenticated carrier")
+            if not sdk:
+                observation = load_canonical_json_bytes(raw)
+                if "recoveryProjection" not in observation:
+                    continue
+                expected = [row for row in observation["recoveryProjection"]["originalFiles"][instance.phase]
+                            if not row["relativePath"].startswith("inputs/")]
+                if declared != expected:
+                    raise ValueError("Restored projection inventory differs from the authenticated carrier")
             upload, origin, fresh, _ = _authenticate_runtime_original_reference_source(plan, producer, source,
                 trusted_workflow_sha=trusted_workflow_sha, token=token, pinned=completed_frozen)
             sources.append(source)
@@ -10579,7 +10590,8 @@ def _project_sdk_ios_package_upload(artifact, token, original, scratch, environm
     _prepare_cold_apple_workspace(scratch, environment, projected)
     if environment.get("GITHUB_ACTIONS") == "true":
         from runtime_reference_transport import apple_capture_preflight
-        apple_capture_preflight(scratch, original.parent, projected, phase="package-projection")
+        # The shard is extracted below scratch too; original.parent does not exist yet (D60).
+        apple_capture_preflight(scratch, scratch, projected, phase="package-projection")
     sparse = scratch / "projected-transport.zip"
     try:
         _stream_upload_projection(artifact, token=token, etag=etag, download_url=download_url,
