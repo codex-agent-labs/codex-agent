@@ -11,7 +11,8 @@ import zipfile
 
 from ci.tests import test_sdk_ios_package_upload as fixture
 from ci import sdk_ios_binary_recovery as recovery
-from products.inventory import canonical_json_bytes, regular_file_inventory, load_canonical_json_bytes
+from products.inventory import canonical_json_bytes, regular_file_inventory, load_canonical_json_bytes, sha256_bytes
+from ci.tests.test_contract_ci_originals import archive_tree
 from products.restore import verification_session
 from products import restore as product_restore
 from ci.tests.product_chain_support import write_receipt
@@ -930,6 +931,138 @@ class IosSuccessfulPackageRecoveryTest(unittest.TestCase):
         self.assertEqual(32 * 1024**3, metadata.call_args.kwargs['upload_limit'])
         self.assertEqual(32 * 1024**3, opened.call_args.kwargs['max_bytes'])
         self.assertEqual(manifest['inventory'], regular_file_inventory(target, allow_empty=True))
+
+
+class ResumedBinaryCarrierTest(unittest.TestCase):
+    """A later job of the campaign that resumed this original reads the initial state, not the upload again."""
+
+    phase, target, folder = "binary", "ios", "prior-failed-sdk"
+    api = fixture.SdkIosBinaryUploadTest.api
+    archive = fixture.SdkIosBinaryUploadTest.archive
+    wholeUpload = AssertionError("the original upload was transferred again")
+
+    @contextmanager
+    def gates(self):
+        name = self.jobs[0]["name"]
+        with IosSuccessfulPackageRecoveryTest.gates(self):  # It gives the job its matrix suffix on every entry.
+            yield
+        self.jobs[0]["name"] = name
+
+    def setUp(self):
+        fixture.SdkIosPackageUploadTest.setUp(self)
+        self.state = self.work / "campaign/original/product-resume-state"
+        self.output = self.state / self.folder
+        self.consumer = {**self.producer, "runId": 72}
+        inputs = self.work / "campaign/original/product-resume-inputs"
+        (inputs / "plan").mkdir(parents=True)
+        (inputs / "plan/impact-plan.json").write_bytes(self.plan_path.read_bytes())
+        receipt = load_canonical_json_bytes(self.receipt_bytes)
+        with self.gates():
+            self.records = recovery.capture_prior_ios_binary(self.plan_path, self.plan, self.consumer,
+                receipt["buildKey"], self.output, self.state, repository_root=self.root, environ={},
+                trusted_workflow_sha=self.pin, token="synthetic-token", attempts=(self.run,), phase=self.phase)
+            thin = self.work / "thin-carrier"
+            references = recovery.products._publish_runtime_original_reference_handoff(inputs, self.state, thin)
+        self.assertEqual(["sdk-" + self.phase], [row["kind"] for row in references["sources"]])
+        self.carrier = archive_tree(thin)
+        self.resume = {**self.jobs[0], "id": 900, "run_id": 72, "name": "product-validation / product-resume"}
+        self.upload = {**self.artifact, "id": 900, "name": "codex-agent-product-resume-" + self.producer["tree"],
+            "digest": sha256_bytes(self.carrier), "size_in_bytes": len(self.carrier),
+            "workflow_run": {**self.artifact["workflow_run"], "id": 72},
+            "archive_download_url": self.artifact["archive_download_url"].replace("/701/", "/900/")}
+
+    @contextmanager
+    def campaign(self):
+        """The running campaign's official observations; only its own initial state may be transferred."""
+        import json
+        import reuse
+        prefix = "https://api.github.com/repos/codex-agent-labs/codex-agent/actions/"
+        self.downloads = []
+        with self.gates():
+            original = reuse.api_request
+            answers = {"runs/72/attempts/2": {**self.run, "id": 72, "status": "in_progress", "conclusion": None},
+                       "artifacts/900": self.upload}
+
+            def api(url, token):
+                path = url.removeprefix(prefix)
+                if path.startswith("runs/72/artifacts?"):
+                    return json.dumps({"artifacts": [self.upload]}).encode()
+                if path.startswith("runs/72/attempts/2/jobs?"):
+                    return json.dumps({"jobs": [self.resume]}).encode()
+                return json.dumps(answers[path]).encode() if path in answers else original(url, token)
+
+            def download(artifact, token, destination, **_options):
+                if artifact["id"] != 900:
+                    raise self.wholeUpload
+                self.downloads.append(artifact["id"])
+                Path(destination).write_bytes(self.carrier)
+
+            with patch("reuse.api_request", side_effect=api), \
+                    patch.object(recovery.products, "download_artifact_to_file", side_effect=download), \
+                    patch.object(recovery.products, "_project_sdk_ios_package_upload", side_effect=self.wholeUpload), \
+                    patch.dict(os.environ, {"CODEX_AGENT_HYDRATED_EVIDENCE": str(self.work / "job-storage")}), \
+                    verification_session() as session:
+                yield session
+
+    def restore(self):
+        recovery.products._restore_runtime_original_projections(self.plan, self.consumer, self.state,
+            trusted_workflow_sha=self.pin, token="synthetic-token")
+
+    def replay(self):
+        return recovery.replay_prior_ios_binary(self.output, self.state, plan=self.plan,
+            plan_path=self.plan_path, repository_root=self.root, consumer_producer=self.consumer,
+            trusted_workflow_sha=self.pin, token="synthetic-token", environ={}, phase=self.phase)
+
+    def test_later_job_replays_from_the_initial_state_alone(self):
+        before = regular_file_inventory(self.output, allow_empty=True)
+        with self.campaign() as session:
+            self.restore()
+            self.assertEqual(1, len(session["qualifiedOriginalProjections"]))
+            self.assertEqual(self.records, self.replay())
+        self.assertEqual([900], self.downloads)
+        self.assertEqual(before, regular_file_inventory(self.output, allow_empty=True))
+
+    def test_without_the_initial_state_the_whole_upload_is_still_required(self):
+        with self.campaign(), self.assertRaisesRegex(AssertionError, "transferred again"):
+            self.replay()
+        self.assertEqual([], self.downloads)
+
+    def test_controls_only_scope_restores_nothing_and_does_not_fail(self):
+        # sdk capture scopes without this phase keep its receipt and transport, never its object.
+        body, = (self.output / f"sdk-ios/{self.phase}/ios/original/shard").rglob("*.zip")
+        body.unlink()
+        with self.campaign() as session:
+            self.restore()
+            self.assertFalse(session.get("qualifiedOriginalProjections"))
+
+    def test_changed_copy_gets_no_shortcut(self):
+        body, = (self.output / f"sdk-ios/{self.phase}/ios/original/shard").rglob("*.zip")
+        body.write_bytes(body.read_bytes()[:-1] + b"x")
+        with self.campaign() as session:
+            self.restore()
+            self.assertFalse(session.get("qualifiedOriginalProjections"))
+            with self.assertRaisesRegex(AssertionError, "transferred again"):
+                self.replay()  # The cold comparison with the original upload decides.
+
+    def test_changed_transport_unfinished_resume_or_stale_original_rejects(self):
+        transport = self.output / f"sdk-ios/{self.phase}/ios/capture-transport.json"
+        saved = transport.read_bytes()
+        transport.write_bytes(saved.replace(b'"id":701', b'"id":702'))
+        with self.campaign(), self.assertRaisesRegex(ValueError, "observation differs"):
+            self.restore()
+        transport.write_bytes(saved)
+        for target, changes in ((self.resume, {"conclusion": "failure"}),
+                                (self.resume, {"status": "in_progress", "conclusion": None}),
+                                (self.upload, {"digest": "sha256:" + "0" * 64}),
+                                (self.artifact, {"expired": True})):
+            with self.subTest(changes=changes), patch.dict(target, changes), \
+                    self.campaign() as session, self.assertRaises(ValueError):
+                self.restore()
+            self.assertFalse(session.get("qualifiedOriginalProjections"))
+
+
+class ResumedPackageCarrierTest(ResumedBinaryCarrierTest):
+    phase, folder = "package", "prior-failed-sdk-ios-package"
 
 
 if __name__ == "__main__":

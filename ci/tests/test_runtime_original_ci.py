@@ -1332,6 +1332,34 @@ class RuntimeOriginalCiTest(unittest.TestCase):
                 replay()
             self.assertEqual([900], downloads)
 
+    def test_initial_state_of_a_resumed_campaign_is_read_but_a_full_legacy_state_is_not(self):
+        # S95 (run 49450360981): the 372538580 B initial state was above the former 256 MiB bound, so each
+        # later job silently transferred all 45 original Runtime uploads (29.0e9 B) again.
+        from products.restore import verification_session
+        class Read(Exception):
+            pass
+        producer = {**self.producer, "runId": 72, "runAttempt": 3}
+        plan = {"repository": fixture.REPOSITORY, "validationCommit": producer["commit"],
+                "validationTree": producer["tree"]}
+        row = {"id": 900, "digest": "sha256:" + "9" * 64, "name": f"codex-agent-product-resume-{producer['tree']}"}
+        state = self.root / "campaign/original/product-resume-state"
+        def restore(size):
+            with mock.patch.dict(os.environ, {"CODEX_AGENT_HYDRATED_EVIDENCE": str(self.root / "byte-storage")}), \
+                    mock.patch.object(adapter, "paginated_items", return_value=[row]), \
+                    mock.patch.object(adapter, "_observe_ci_producer_jobs", return_value=[{"run": {}}]), \
+                    mock.patch.object(adapter, "_require_artifact_job_window"), \
+                    mock.patch.object(adapter, "_contract_ci_upload_metadata",
+                                      return_value={**row, "size_in_bytes": size}), \
+                    mock.patch.object(adapter, "_reuse_contract_ci_upload", side_effect=Read) as read, \
+                    verification_session():
+                adapter._restore_runtime_original_projections(plan, producer, state,
+                    trusted_workflow_sha=self.pin, token="not-a-real-token")
+            read.assert_not_called()
+        for size in (293_274_742, 372_538_580):  # S91 and S95
+            with self.subTest(size=size), self.assertRaises(Read):
+                restore(size)
+        restore(8_451_000_000)
+
     def test_completed_candidate_mutation_rejects_after_fresh_origin_authentication(self):
         from products.restore import verification_session
         instance = PhaseInstanceId("runtime", TARGET, "binary", TARGET)
