@@ -605,8 +605,7 @@ def _require_live_root_issuer():
     # The flat root issuers have no protected historical-read policy. A directory
     # and its own manifest cannot authorize replacement run or job observations.
     import os
-    from runtime_reference_transport import PINNED_READS_ENVIRONMENT
-    if os.environ.get(PINNED_READS_ENVIRONMENT):
+    if os.environ.get("CODEX_AGENT_PINNED_READS"):
         raise ValueError("Collected root issuance requires live GitHub observations")
 
 
