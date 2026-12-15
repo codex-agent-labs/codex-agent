@@ -1,0 +1,58 @@
+# Probe branch only (never merged): the campaign's workflow-build-logic steps on the exact reviewed sources, with the
+# signed tooling of run 46255964617 (PR 39). ci/products/selection.py is that tooling's version: its JAR embeds it.
+name: probe-build-logic
+on:
+  push:
+    branches: [probe/s97-build-logic]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  workflow-build-logic:
+    name: probe / workflow-build-logic
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: sudo install -d -m 1777 /private/tmp
+      - uses: ./.github/actions/setup-kmp
+        with:
+          cache-read-only: "true"
+      - id: test-tooling
+        uses: ./.github/actions/capture-sdk-tooling
+        with:
+          artifact-id: "15307814388"
+          artifact-sha256: sha256:ed68a64e850b19f4516c693172bec0f466aea960402d26957ebb97b5f6e6363e
+          transport-producer: '{"commit":"ae0173a0ec0eb2ea7a09f3e4040f97477680c8ce","event":"pull_request","pullRequest":39,"repository":"codex-agent-labs/codex-agent","runAttempt":1,"runId":46255964617,"tree":"7d1976cc65479b0b8e42cb079b7b2f633ea8dc56","workflowPath":".github/workflows/ci.yml"}'
+          trusted-workflow-sha: 8a982224993b0c07ba9068c13758e77b89d127ca
+          trusted-workflow-path: .github/workflows/contract-validation.yml
+          trusted-job-name: product-validation / contract-validation / tooling-attestation
+          policy-revision: ${{ github.sha }}
+      - name: Prefetch every root dependency for offline build-logic fixtures
+        run: bash .github/actions/run-ci-lane/root-dependency-prefetch.sh --no-daemon -Pkotlin.daemon.jvmargs=-Xmx2g
+      - name: Prefetch build-logic test dependencies into the local Gradle cache
+        run: python3 -B .github/actions/run-ci-lane/build-logic-tests.py --prefetch-dependencies --repository-root "$GITHUB_WORKSPACE"
+      - name: Verify standalone build logic and isolated offline fixtures
+        id: build-logic
+        timeout-minutes: 25
+        env:
+          TEST_TOOLING_POLICY: ${{ steps.test-tooling.outputs.tooling-policy }}
+          TEST_POLICY_REVISION: ${{ github.sha }}
+        run: >-
+          python3 -B .github/actions/run-ci-lane/build-logic-tests.py
+          --repository-root "$GITHUB_WORKSPACE"
+          --tooling-policy "$TEST_TOOLING_POLICY"
+          --policy-revision "$TEST_POLICY_REVISION"
+      - name: Preserve build-logic test diagnostics
+        if: always() && steps.build-logic.outcome != 'skipped' && hashFiles('gradle/build-logic/build/test-results/test/TEST-*.xml', 'runtime/build-logic/build/test-results/test/TEST-*.xml') != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: probe-build-logic-test-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            gradle/build-logic/build/test-results/test/TEST-*.xml
+            runtime/build-logic/build/test-results/test/TEST-*.xml
+          if-no-files-found: error
+          retention-days: 90
