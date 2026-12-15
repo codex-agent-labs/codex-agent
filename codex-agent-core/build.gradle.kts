@@ -106,6 +106,12 @@ mavenPublishing {
     }
 }
 
+// A core unit test takes seconds. One that waits forever (the S95 event-overflow hang, D56) fails here by name
+// within minutes instead of stalling the build-logic step that runs the copied Contract until its step timeout.
+tasks.withType<Test>().configureEach {
+    systemProperty("junit.jupiter.execution.timeout.default", "2 m")
+}
+
 dependencyLocking {
     lockAllConfigurations()
 }
