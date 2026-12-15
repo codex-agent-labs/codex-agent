@@ -1171,7 +1171,9 @@ def _runtime_prior_workflow_sha(run, current_sha):
                              "8f8b138c41312885be34e397e1ce088d80ec17c8",
                              "de7be70f78755f05e91661c0c8405604cf4f63a2",
                              # Publisher of run 44833963449 (new iOS package d1de146e).
-                             "6b9843249ac85b1c2746e18e324357686b761cd5")):
+                             "6b9843249ac85b1c2746e18e324357686b761cd5",
+                             # S95, PR 40 originals from runs 49324359246 through 49450360981.
+                             "7d380a87d16f84c738110b61d720e1ee929ee14e")):
         try:
             _require_ci_workflow_reference(run,
                 f"codex-agent-labs/codex-agent/.github/workflows/product-validation.yml@{sha}", sha)
@@ -1179,6 +1181,63 @@ def _runtime_prior_workflow_sha(run, current_sha):
         except ValueError:
             continue
     return None
+
+
+_PRIOR_UPLOAD_HINTS = "prior-worker-hints.json"
+
+
+def _prior_upload_hints(artifacts):
+    """Only unexpired worker names from the existing global listing. Never admission inputs."""
+    hints = []
+    for artifact in artifacts:
+        if not isinstance(artifact, dict) or artifact.get("expired") is not False:
+            continue
+        name, run = artifact.get("name"), artifact.get("workflow_run")
+        if (isinstance(name, str) and isinstance(run, dict) and type(run.get("id")) is int
+                and re.fullmatch(r"codex-agent-(runtime|sdk)-worker-[a-z0-9-]+-[0-9a-f]{64}-[0-9a-f]{40}-attempt-[1-9][0-9]*", name)):
+            hints.append([run["id"], name])
+    return hints
+
+
+def _warn_unreviewed_publishers(attempts, phases, current_sha, discovery, artifact_inventory=None):
+    """Explain final build elections using already observed same-PR attempts and listing hints."""
+    try:
+        prefixes = _resume_recovery_artifact_prefixes(phases)
+        wanted = {}
+        for row in phases:
+            if row["state"] == "build":
+                prefix = _worker_artifact_prefix(row["product"], _identity(row))
+                if prefix in prefixes:
+                    wanted[prefix + row["buildKey"][7:]] = "/".join(row[field] for field in _IDENTITY_KEYS)
+        if not wanted:
+            return
+        hints = (_prior_upload_hints(artifact_inventory) if artifact_inventory is not None else
+                 _canonical_control(discovery / _PRIOR_UPLOAD_HINTS, "Prior worker hints")["uploads"])
+        by_attempt = {}
+        for run_id, name in hints:
+            match = re.fullmatch(r"(.+)-[0-9a-f]{40}-attempt-([1-9][0-9]*)", name)
+            if match and match[1] in wanted:
+                by_attempt.setdefault((run_id, int(match[2])), set()).add(wanted[match[1]])
+        path = "codex-agent-labs/codex-agent/.github/workflows/product-validation.yml@"
+        for run in attempts:
+            key = run["id"], run["run_attempt"]
+            if key not in by_attempt or _runtime_prior_workflow_sha(run, current_sha) is not None:
+                continue
+            refs = [ref for ref in run.get("referenced_workflows") or [] if isinstance(ref, dict)
+                    and isinstance(ref.get("path"), str) and ref["path"].startswith(path)]
+            if (len(refs) != 1 or not isinstance(refs[0].get("sha"), str)
+                    or _OID.fullmatch(refs[0]["sha"]) is None):
+                continue
+            sha = refs[0]["sha"]
+            try:
+                _require_ci_workflow_reference(run, path + sha, sha)
+            except ValueError:
+                continue
+            print("::warning::[route:prior-attempt:unreviewed-publisher] Skipped exact-key upload candidates "
+                  f"(run={key[0]} attempt={key[1]} publisher={sha} phases={','.join(sorted(by_attempt[key]))})",
+                  file=sys.stderr, flush=True)
+    except Exception:
+        pass  # Missing/old plan hints or a broken diagnostic sink must never change the election.
 
 
 def _matching_ci_jobs(jobs, name, *, expected_build_key=None):
@@ -3590,6 +3649,14 @@ def _discover_catalogs(
         sdk_default = selected["defaultRuntimeVersion"]
     listing = _catalog_artifacts if _artifact_listing is None else _artifact_listing
     artifacts = listing(f"{api}/repos/{repository}/actions/artifacts", token)
+    if plan["event"] == "pull_request" and contract_candidate_runs is not None:
+        # Ordinary resume runs in a different job and never lists unreviewed runs' artifacts.
+        try:
+            hints = _prior_upload_hints(artifacts)
+            if hints:
+                write_canonical_json(destination / _PRIOR_UPLOAD_HINTS, {"uploads": hints})
+        except Exception:
+            pass  # Optional diagnostics only.
     if tooling_candidate_runs is not None:
         from tooling_discovery import candidate_run_ids
         tooling_candidate_runs.extend(candidate_run_ids(artifacts))
@@ -6873,10 +6940,7 @@ def _provision_runtime_native_toolchain(root, revision, component, destination, 
 
 
 def _allow_locked_runtime_node_fetch(instance, environment):
-    # Binary phases install the project locks; node-wasm validation also installs the wasmJsNodeTest
-    # tooling lock (runtime/gradle/kotlin-js-store/wasm-tooling). Every entry is sha512-pinned.
-    node_fetch_phases = {"node-js": {"binary"}, "node-wasm": {"binary", "validation"}}
-    if (instance.phase in node_fetch_phases.get(instance.component, ()) and
+    if (instance.component in {"node-js", "node-wasm"} and instance.phase == "binary" and
             environment.get("CODEX_AGENT_VERIFIED_DEPENDENCY_FETCH") == "true"):
         environment["npm_config_offline"] = "false"
         environment["npm_config_registry"] = "https://registry.npmjs.org/"
@@ -11697,6 +11761,9 @@ def resume_products(
                         apple_package_origin=_apple_package_origin(captured_plan, root,
                             sdk_original_workflow_sha, environment), build_plan_consumer=retain,
                         **_metadata_admissions(sdk_facade_metadata_admission, sdk_android_metadata_admission))
+            if attempts:
+                _warn_unreviewed_publishers(attempts, reuse["phases"], sdk_original_workflow_sha,
+                    prepared / "discovery", recovery_hints.get("artifact_inventory"))
         _, selected, phases = _validate_reuse_result(reuse, requested, require_complete=False,
             sdk_runtime_external=wave.get("sdkRuntimeSource") == "released-default")
         by_id = {_identity(phase): phase for phase in phases}

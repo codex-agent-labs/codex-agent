@@ -39,13 +39,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
-import kotlin.coroutines.AbstractCoroutineContextElement
-import kotlin.coroutines.CoroutineContext
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -116,10 +111,7 @@ internal class CodexAgentClient(
     internal val builtInToolGate = Mutex()
     internal val pluginRequestMutex = Mutex()
     private val extensionMutationGate = Mutex()
-    // The runtime failure count under which the built-in plugin enablement was loaded; stale after any later failure.
-    internal var builtInEnablementRuntimeFailures: Long? = null
-    internal val builtInEnablementLoaded: Boolean
-        get() = builtInEnablementRuntimeFailures == connection.runtimeFailures.value
+    internal var builtInEnablementLoaded = false
     internal val turnStateLock = Mutex()
     internal val activeTurns = mutableMapOf<ConversationId, String>()
     internal val startingTurns = mutableSetOf<ConversationId>()
@@ -130,8 +122,6 @@ internal class CodexAgentClient(
     internal val cancelledTurns = mutableMapOf<ConversationId, String>()
     internal var authenticated = false
     internal var closed = false
-    // Runtime failures whose per-runtime state this client has discarded (handleConnectionFailureAction).
-    internal val handledRuntimeFailures = MutableStateFlow(0L)
     internal val connection = AppServerConnection(
         runtimeFactory = runtimeFactory,
         initializeParams = InitializeParams(
@@ -142,7 +132,6 @@ internal class CodexAgentClient(
             ),
         ),
         requestTimeoutMillis = requestTimeoutMillis,
-        beforeUse = { runtimeFailures -> awaitRuntimeFailuresHandled(runtimeFailures) },
     )
 
     init {
@@ -162,7 +151,7 @@ internal class CodexAgentClient(
     }
 
     init {
-        scope.launch(ConnectionEventDelivery()) {
+        scope.launch {
             try {
                 connection.events.collect(::handleConnectionEvent)
             } catch (error: CancellationException) {
@@ -180,15 +169,6 @@ internal class CodexAgentClient(
     internal var loginCompletedDuringStart: LoginCompletion? = null
 
     internal val events: Flow<AgentEvent> = eventsChannel.events
-
-    // A runtime is used only after this client has discarded the state of every runtime that failed before it
-    // (authentication, opened conversations, turns, pending requests): otherwise an operation that restarts a dead
-    // runtime could act on the state of the runtime it replaced. The event collector itself never waits: it is
-    // the coroutine that discards that state.
-    private suspend fun awaitRuntimeFailuresHandled(runtimeFailures: Long) {
-        if (currentCoroutineContext()[ConnectionEventDelivery] != null) return
-        handledRuntimeFailures.first { it >= runtimeFailures }
-    }
 
     internal suspend fun start(): Unit {
         val initialized = connection.ensureStarted()
@@ -449,7 +429,3 @@ internal data class ConversationDetachResult(
     val owned: Boolean,
     val failure: Throwable? = null,
 )
-
-private class ConnectionEventDelivery : AbstractCoroutineContextElement(ConnectionEventDelivery) {
-    companion object Key : CoroutineContext.Key<ConnectionEventDelivery>
-}

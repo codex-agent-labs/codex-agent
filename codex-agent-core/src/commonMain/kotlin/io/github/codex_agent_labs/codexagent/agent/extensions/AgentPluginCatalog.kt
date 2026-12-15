@@ -216,14 +216,13 @@ internal suspend fun <P, R> CodexAgentClient.listPluginsAction(
     onResponse: (R) -> Unit = {},
 ): AgentPluginCatalog {
     validateWorkingDirectory(workingDirectory)
-    val runtimeFailures = connection.runtimeFailures.value
     val result = pluginRequest(method, params, timeoutMillis ?: pluginRequestTimeoutMillis)
     val errors = loadErrors(result).orEmpty().map { it.message }.distinct()
     val catalog = AgentPluginCatalog(parsePluginMarketplaces(marketplaces(result)), errors)
     if (toolProvider != null) {
         builtInToolGate.withLock {
             applyBuiltInPluginEnablement(catalog)
-            builtInEnablementRuntimeFailures = runtimeFailures
+            builtInEnablementLoaded = true
         }
     }
     if (catalog.plugins.isNotEmpty() && catalog.errors.isEmpty()) runCatching { onResponse(result) }

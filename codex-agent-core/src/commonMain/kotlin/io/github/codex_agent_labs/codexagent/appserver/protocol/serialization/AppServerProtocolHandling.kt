@@ -101,7 +101,6 @@ internal suspend fun AppServerConnection.failRuntime(
     terminal: Boolean = false,
 ) {
     if (source != null && runtime !== source) return
-    runtimeFailures.value += 1
     val error = AppServerRuntimeException(message)
     pending.values.forEach { it.fail(error) }
     pending.clear()
@@ -120,11 +119,6 @@ internal suspend fun AppServerConnection.failRuntime(
             deliveryError.message.orEmpty(),
         )
         eventChannel.close(deliveryError)
-    } else if (terminal) {
-        // A terminal failure (only an event delivery overflow) always ends the event flow. Failed is published
-        // before this delivery, so a consumer that wakes on it and drains the full buffer makes room for the
-        // Failure event; without this close the flow then stays open until shutdown (D56, S95 hang).
-        eventChannel.close(AppServerDeliveryException(message))
     }
 }
 
