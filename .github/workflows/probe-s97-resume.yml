@@ -39,13 +39,22 @@ jobs:
           cp -v build/probe-overlay/overlay/ci/*.py ci/
           git diff --stat
           test "$(git rev-parse HEAD)" = "$VALIDATION_COMMIT"
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          artifact-ids: '16837783505'
-          path: build/product-resume-plan
-          merge-multiple: true
-          run-id: ${{ env.ORIGINAL_RUN_ID }}
-          github-token: ${{ github.token }}
+      - name: Download the original plan control, retrying while the shared workflow token quota is spent
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Attempt 1 (run 49606212765) lost this single request to the installation quota S96 shares.
+          for attempt in $(seq 1 40); do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16837783505/zip" > "$RUNNER_TEMP/plan-control.zip"; then
+              break
+            fi
+            echo "plan-control download attempt $attempt failed; retrying in 120s"
+            sleep 120
+          done
+          echo "1f774a1ea0b53f1882a23d65f0e96809fc6e4fc7f5adc684f70d65a4f50be496  $RUNNER_TEMP/plan-control.zip" | sha256sum --check
+          mkdir -p build/product-resume-plan
+          unzip -q "$RUNNER_TEMP/plan-control.zip" -d build/product-resume-plan
+          ls -la build/product-resume-plan
       - name: Select installed caller Java for SDK tooling
         run: |
           test -f "$JAVA_HOME_17_X64/bin/java"
