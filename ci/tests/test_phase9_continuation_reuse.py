@@ -208,6 +208,19 @@ class PlanPackageProjectionTest(upload_fixture.SdkIosPackageUploadTest):
         self.assertEqual("package-projection", preflight.call_args.kwargs["phase"])
         self.assertLess(preflight.call_args.args[2], len(self.raw))
 
+    def test_hosted_projection_measures_a_directory_that_exists(self):
+        # D60 (rehearsal 49606441947): the real preflight read original.parent, which no step had created yet, so every
+        # hosted resume of an unqualified package failed with ENOENT. The tests above replace the preflight.
+        import runtime_reference_transport
+        measured = []
+        real = runtime_reference_transport.require_volume_headroom
+        with patch.object(runtime_reference_transport, "require_volume_headroom",
+                          side_effect=lambda path, *args, **kwargs: (measured.append((path, kwargs)),
+                                                                     real(path, *args, **kwargs))[1]):
+            self.projection(environ={"GITHUB_RUN_ID": "unrelated-current-run", "GITHUB_ACTIONS": "true"})
+        self.assertTrue(any("package-projection" in kwargs["stage"] for _, kwargs in measured), measured)
+        self.assertEqual(self.receipt_bytes, (self.output / "original/shard/phase-receipt.json").read_bytes())
+
     def test_full_worker_capture_still_downloads_and_preflights_the_whole_upload(self):
         import runtime_reference_transport
         with patch.object(runtime_reference_transport, "apple_capture_preflight") as preflight, \

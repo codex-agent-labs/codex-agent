@@ -10579,7 +10579,8 @@ def _project_sdk_ios_package_upload(artifact, token, original, scratch, environm
     _prepare_cold_apple_workspace(scratch, environment, projected)
     if environment.get("GITHUB_ACTIONS") == "true":
         from runtime_reference_transport import apple_capture_preflight
-        apple_capture_preflight(scratch, original.parent, projected, phase="package-projection")
+        # The shard is extracted below scratch too; original.parent does not exist yet (D60).
+        apple_capture_preflight(scratch, scratch, projected, phase="package-projection")
     sparse = scratch / "projected-transport.zip"
     try:
         _stream_upload_projection(artifact, token=token, etag=etag, download_url=download_url,
