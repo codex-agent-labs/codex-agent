@@ -1,0 +1,46 @@
+name: probe-source-shards
+# Never merged. Runs the campaign's complete ci/tests suite (workflow-source-shards) on the reviewed commit
+# before the campaign, so a failing test is found here and not inside it. No secrets, read-only token.
+on:
+  push:
+    branches: [probe/s97-source-shards]
+permissions:
+  contents: read
+concurrency:
+  group: probe-s97-source-shards
+  cancel-in-progress: true
+jobs:
+  shards:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ded10a1a41ca652cecd48afb8bf80718a1855576
+          persist-credentials: false
+          fetch-depth: 0
+      - if: matrix.shard == 0
+        run: GOTOOLCHAIN=go1.26.3 go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - run: sudo install -d -m 1777 /private/tmp
+      - name: Run one deterministic partition of the complete discovered suite
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          # The same event identity the campaign's shards see; nothing here can act on it.
+          export GITHUB_EVENT_NAME=pull_request GITHUB_REF=refs/pull/40/merge GITHUB_HEAD_REF=phase95/1-legacy GITHUB_BASE_REF=main
+          lint=()
+          if [ "$SHARD" = 0 ]; then lint=(--actionlint "$HOME/go/bin/actionlint"); fi
+          python3 ci/tests/source_checks.py run-shard --shard "$SHARD" --shards 8 \
+            --report "$RUNNER_TEMP/source-check-shard/shard-$SHARD.json" "${lint[@]}"
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: probe-source-shard-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/source-check-shard/shard-${{ matrix.shard }}.json
+          if-no-files-found: warn
+          retention-days: 7
