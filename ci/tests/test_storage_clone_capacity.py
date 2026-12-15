@@ -499,13 +499,13 @@ class HeadroomTest(unittest.TestCase):
         unused = list(transport._UNUSED_HOSTED_LINUX_TOOLCHAINS)
         android_dotnet = list(transport._IOS_COLLECTOR_TOOLCHAINS)
 
-        def drive(environ, frees):
+        def drive(environ, frees, stage="s"):
             free = list(frees)
             with redirect_stderr(io.StringIO()) as err, \
                     mock.patch.object(transport.shutil, "disk_usage", side_effect=lambda path: mock.Mock(free=free[0])), \
                     mock.patch.object(transport.subprocess, "run",
                                       side_effect=lambda command, check: free.pop(0)) as remove:
-                result = transport.reclaim_hosted_toolchains("/", 100, stage="s", environ=environ)
+                result = transport.reclaim_hosted_toolchains("/", 100, stage=stage, environ=environ)
             report = json.loads(err.getvalue().split("hosted-toolchain-reclaim ", 1)[1])
             return result, [call.args[0][5:] for call in remove.call_args_list], report["removed"]
 
@@ -526,6 +526,26 @@ class HeadroomTest(unittest.TestCase):
         for job in ("sdk-collect-14", "runtime-aggregate", "sdk-catalog-x", "sdk-completion-full-reuse", "product-resume"):
             with self.subTest(job=job):
                 self.assertEqual((50, [unused], unused), drive({**hosted, **none, "GITHUB_JOB": job}, [10, 50]))
+        # S97 full verification runs before the iOS workers when the original package is recovered.
+        stage = "apple-package-held-verification-byte-copy"
+        for job, options in (
+                ("product-resume", {"CODEX_AGENT_COLD_APPLE_WORKSPACE": "true"}),
+                ("runtime-aggregate-continuation", {}), ("runtime-signing-prepare-aggregate", {}),
+                ("sdk-collect-4", {"SDK_FAMILY": "native-package"}),
+                ("sdk-collect-7", {"SDK_FAMILY": "native-validation"}),
+                ("sdk-collect-8", {"SDK_FAMILY": "native-metadata"}),
+                ("sdk-collect-11", {"SDK_FAMILY": "core-binary"}),
+                ("sdk-collect-12", {"SDK_FAMILY": "core-package"}),
+                ("sdk-collect-13", {"SDK_FAMILY": "core-validation"})):
+            with self.subTest(job=job):
+                env = {**hosted, "GITHUB_JOB": job, **options}
+                self.assertEqual((1000, [unused, android_dotnet], unused + android_dotnet),
+                                 drive(env, [10, 50, 1000], stage))
+                self.assertEqual((1000, [unused], unused), drive(env, [10, 1000], stage))
+                self.assertEqual((50, [unused], unused), drive(env, [10, 50]))
+                if options:
+                    self.assertEqual((50, [unused], unused),
+                                     drive({**hosted, "GITHUB_JOB": job}, [10, 50], stage))
         # S93: the catalogs never run a consumer, so they free them in the same second stage, whatever the flags say.
         self.assertEqual(frozenset({"sdk-catalog", "sdk-partial-catalog"}), transport._CONSUMERLESS_REPLAY_JOBS)
         for job in sorted(transport._CONSUMERLESS_REPLAY_JOBS):

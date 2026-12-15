@@ -360,7 +360,7 @@ _HEADROOM_RESERVE = 6 * _GIB
 _APPLE_HELD_VERIFICATION_BYTE_COPY = 60 * _GIB
 # Hosted Linux toolchains no SDK collector or completion step uses (probe run 48824911045, ubuntu-24.04
 # 20261129.29: 15.06e9 B by du, removed in 2 s). The Android SDK and .NET (18.58e9 B more) are removed only
-# by the iOS-only collectors below: sdk-completion still builds retained Android and installed consumers.
+# in the explicitly reviewed jobs below. Retained Android and installed consumers need them.
 _UNUSED_HOSTED_LINUX_TOOLCHAINS = (
     "/usr/local/.ghcup", "/opt/ghc", "/opt/hostedtoolcache/CodeQL", "/usr/share/swift",
     "/usr/local/share/powershell", "/usr/local/share/chromium", "/opt/microsoft", "/opt/google", "/opt/az",
@@ -388,6 +388,12 @@ _IOS_COLLECTORS = {"sdk-collect-5": "ios-package", "sdk-collect-9": "ios-validat
 # sdk-partial-catalog runs the same replay without consumers, after a failed wave.
 _RETAINED_CONSUMER_FLAGS = ("RETAINED_ANDROID", "RETAINED_NODE_JS", "RETAINED_CONSUMERS")
 _CONSUMERLESS_REPLAY_JOBS = frozenset({"sdk-catalog", "sdk-partial-catalog"})
+# A prior iOS package enters wave zero. Its full gate runs after the compact projection, then again
+# during Runtime replay and full-state advancement, even for a collector with a scoped worker read.
+_PACKAGE_REPLAY_COLLECTORS = {
+    "sdk-collect-4": "native-package", "sdk-collect-7": "native-validation", "sdk-collect-8": "native-metadata",
+    "sdk-collect-11": "core-binary", "sdk-collect-12": "core-package", "sdk-collect-13": "core-validation",
+}
 
 
 def native_clone_capable(*directories):
@@ -488,8 +494,8 @@ def reclaim_hosted_toolchains(root, required_bytes, *, stage, environ):
     A capacity control only, never admission. Nothing is removed unless measured free space is below the
     caller's exact budget, and never outside a GitHub-hosted Linux or macOS runner.
     - Linux: unused toolchains everywhere; the Android SDK and .NET only on the iOS-only collectors,
-      identified by both job and SDK family; in sdk-catalog and sdk-partial-catalog, and in sdk-completion when
-      the plan elected no retained consumer, as a second stage after the unused ones.
+      identified by both job and SDK family. Consumerless replay jobs and the specific package
+      verification jobs below can reclaim them as a second stage after the unused ones.
     - macOS, only in the hosted iOS jobs, in stages that stop once the budget fits: .NET, then every
       Xcode except the pinned DEVELOPER_DIR one and the image default (none when the pin is unclear).
     - Last, on either, if still short: this job's untrusted hydrated-evidence blobs on the same volume
@@ -507,7 +513,11 @@ def reclaim_hosted_toolchains(root, required_bytes, *, stage, environ):
         stages = (_UNUSED_HOSTED_LINUX_TOOLCHAINS + (
             _IOS_COLLECTOR_TOOLCHAINS if job in _IOS_COLLECTORS and environ.get("SDK_FAMILY") == _IOS_COLLECTORS[job]
             else ()),)
-        if job in _CONSUMERLESS_REPLAY_JOBS or job == "sdk-completion" and all(
+        package_replay = stage == "apple-package-held-verification-byte-copy" and (
+            job in {"runtime-aggregate-continuation", "runtime-signing-prepare-aggregate"}
+            or job == "product-resume" and environ.get("CODEX_AGENT_COLD_APPLE_WORKSPACE") == "true"
+            or job in _PACKAGE_REPLAY_COLLECTORS and environ.get("SDK_FAMILY") == _PACKAGE_REPLAY_COLLECTORS[job])
+        if package_replay or job in _CONSUMERLESS_REPLAY_JOBS or job == "sdk-completion" and all(
                 environ.get(flag) == "false" for flag in _RETAINED_CONSUMER_FLAGS):
             stages += (_IOS_COLLECTOR_TOOLCHAINS,)
     elif runner_os == "macOS" and job in _MACOS_IOS_JOBS:

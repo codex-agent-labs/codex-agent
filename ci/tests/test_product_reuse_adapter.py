@@ -545,6 +545,70 @@ class PriorFailedPrAttemptTest(unittest.TestCase):
             self.assertIsNone(product_reuse._runtime_prior_workflow_sha(
                 {**run, "referenced_workflows": [invalid]}, "b" * 40))
 
+    def test_s95_originals_survive_rotation_without_admitting_other_december_publishers(self):
+        publisher = "7d380a87d16f84c738110b61d720e1ee929ee14e"
+        reference = {"path": "codex-agent-labs/codex-agent/.github/workflows/product-validation.yml@reuse-authority",
+                     "ref": "refs/heads/reuse-authority", "sha": publisher}
+        current = "b" * 40
+        run = {**self.run, "referenced_workflows": [reference]}
+        self.assertEqual(publisher, product_reuse._runtime_prior_workflow_sha(run, current))
+        for change in ({"ref": "refs/heads/untrusted"}, {"path": "other/repo@reuse-authority"},
+                       {"sha": "00a1bb434a5385b8ba00e76d3a280533cf874597"},
+                       {"sha": "d0e576d82ce48205f63de85a8c338abfee801507"},
+                       {"sha": "2697714a0ff7b3c2016872f80164209e08873d65"}):
+            with self.subTest(change=change):
+                self.assertIsNone(product_reuse._runtime_prior_workflow_sha(
+                    {**run, "referenced_workflows": [{**reference, **change}]}, current))
+
+    def test_unreviewed_publisher_warns_once_for_exact_unexpired_builds_without_new_reads(self):
+        reference = {"path": "codex-agent-labs/codex-agent/.github/workflows/product-validation.yml@reuse-authority",
+                     "ref": "refs/heads/reuse-authority", "sha": "d" * 40}
+        run = {**self.run, "referenced_workflows": [reference], "conclusion": "cancelled"}
+        phases = [dict(product=product, component=component, phase=phase, target=target,
+                       state="build", buildKey=sha256_bytes(component.encode()))
+                  for product, component, phase, target in (
+                      ("runtime", "jvm", "binary", "jvm"), ("sdk", "sdk-ios", "package", "ios"),
+                      ("sdk", "csharp", "binary", "desktop"), ("sdk", "javascript", "package", "node"))]
+        def upload(index, attempt=2, **changes):
+            row = phases[index]
+            component = "sdk-csharp" if index == 2 else row["component"]
+            name = (f"codex-agent-{row['product']}-worker-{component}-{row['phase']}-{row['target']}-"
+                    f"{row['buildKey'][7:]}-{'f' * 40}-attempt-{attempt}")
+            return {"name": name, "expired": False, "workflow_run": {"id": 90}, **changes}
+        rows = [upload(0), upload(1), upload(2), upload(3, expired=True), upload(3, attempt=1),
+                upload(3, workflow_run={"id": 91}), upload(3, name=upload(3)["name"] + "\n::error::bad"),
+                upload(3, name=upload(3)["name"].replace(phases[3]["buildKey"][7:], "a" * 64))]
+        environment = {"GITHUB_TOKEN": "synthetic", "GITHUB_API_URL": "https://api.github.com",
+                       "GITHUB_REPOSITORY": self.plan["repository"]}
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(product_reuse, "api_json") as api, \
+                mock.patch.object(product_reuse, "paginated_items") as listing:
+            root = Path(temporary).resolve()
+            with mock.patch.object(product_reuse, "_catalog_artifacts", return_value=rows) as catalog:
+                product_reuse._discover_catalogs(self.plan, root, None, environment, VERSIONS,
+                                                contract_candidate_runs=[])
+            catalog.assert_called_once()
+            def warn(prior=run, inventory=None):
+                with redirect_stderr(io.StringIO()) as log:
+                    product_reuse._warn_unreviewed_publishers((prior,), phases, "b" * 40, root, inventory)
+                return log.getvalue()
+            expected = ("::warning::[route:prior-attempt:unreviewed-publisher] Skipped exact-key upload candidates "
+                        f"(run=90 attempt=2 publisher={'d' * 40} phases=runtime/jvm/binary/jvm,"
+                        "sdk/csharp/binary/desktop,sdk/sdk-ios/package/ios)\n")
+            self.assertEqual(expected, warn())
+            self.assertEqual(expected, warn(inventory=rows))
+            for refs in ([], [reference, reference], [{**reference, "ref": "refs/heads/wrong"}],
+                         [{**reference, "sha": "b" * 40}], [{**reference, "sha": "7d380a87d16f84c738110b61d720e1ee929ee14e"}]):
+                self.assertEqual("", warn({**run, "referenced_workflows": refs}))
+            with mock.patch("builtins.print", side_effect=OSError("broken sink")):
+                self.assertEqual("", warn())
+            (root / product_reuse._PRIOR_UPLOAD_HINTS).write_text("invalid")
+            self.assertEqual("", warn())
+            for phase in phases[:3]:
+                phase["state"] = "retained"
+            self.assertEqual("", warn(inventory=rows))
+            api.assert_not_called()
+            listing.assert_not_called()
+
     def test_skips_nonfailed_or_other_pr_and_fails_closed_on_mismatched_exact_attempt(self):
         with mock.patch.object(product_reuse, "paginated_items", return_value=[
             {**self.run, "conclusion": "success"},

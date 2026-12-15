@@ -82,12 +82,6 @@ REVIEWED_RUNTIME_CHANGES = frozenset({
     # with the same Xcode); a refused verification names each differing tool. Linux and Windows are unchanged and
     # their profiles re-captured byte-identical.
     "ci/products/toolchain.py",
-    # D56 (S95 attempt 4 hang): a terminal event-delivery overflow always ends the event flow (the code change is in
-    # AppServerProtocolHandling.kt above), with one deterministic race test; core unit tests get a 2 m JUnit default
-    # timeout so a hang fails by name, not at the step timeout. Contract binary inputs only.
-    "codex-agent-core/build.gradle.kts",
-    "codex-agent-core/src/jvmTest/kotlin/io/github/codex_agent_labs/codexagent/appserver/client/"
-    "AppServerConnectionTest.kt",
 })
 # D2 (9.5.4 batch): the only reviewed difference from the pinned SDK selector bytes is the cache-warm.yml
 # registration, which selects no phase. The selector pin admits exactly this line until the D39 re-pin.
