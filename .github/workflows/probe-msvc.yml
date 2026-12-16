@@ -5,12 +5,29 @@ on:
 permissions: {contents: read, actions: read}
 jobs:
   cpp:
+    name: ${{ matrix.mode }}
+    strategy: {fail-fast: false, matrix: {mode: [override, msvc, side-by-side]}}
     runs-on: windows-2025
     timeout-minutes: 60
-    env: {GIT_CONFIG_COUNT: 1, GIT_CONFIG_KEY_0: core.autocrlf, GIT_CONFIG_VALUE_0: 'false'}
+    env: {GIT_CONFIG_COUNT: 1, GIT_CONFIG_KEY_0: core.autocrlf, GIT_CONFIG_VALUE_0: 'false', MODE: '${{ matrix.mode }}'}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
+      - if: matrix.mode == 'side-by-side'
+        name: Install 14.51 next to the default
+        shell: pwsh
+        run: |
+          Get-ChildItem "C:\Program Files\Microsoft Visual Studio\18\*\VC\Tools\MSVC" -Directory | ForEach-Object { Write-Output "CHILD $($_.FullName)" }
+          $root = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $ids = Get-ChildItem C:\ProgramData\Microsoft\VisualStudio\Packages\_Instances -Recurse -Filter catalog.json | ForEach-Object { Select-String -Path $_.FullName -Pattern 'Microsoft\.VisualStudio\.Component\.VC\.14\.5[0-9][0-9.]*\.x86\.x64' -AllMatches } | ForEach-Object { $_.Matches.Value } | Sort-Object -Unique
+          $ids | ForEach-Object { Write-Output "ID $_" }
+          $want = $ids | Where-Object { $_ -match 'VC\.14\.51' } | Select-Object -Last 1
+          Write-Output "WANT $want"
+          $t = Get-Date
+          $p = Start-Process -Wait -PassThru "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe" -ArgumentList "modify --installPath `"$root`" --add $want --quiet --norestart --nocache"
+          Write-Output "INSTALL exit $($p.ExitCode) seconds $([int]((Get-Date)-$t).TotalSeconds)"
+          Get-ChildItem "C:\Program Files\Microsoft Visual Studio\18\*\VC\Tools\MSVC" -Directory | ForEach-Object { Write-Output "CHILD $($_.FullName)" }
+          (Get-Content .github/actions/setup-msvc/action.yml -Raw).Replace('-host_arch=x64 ','-host_arch=x64 -vcvars_ver=14.51 ') | Set-Content .github/actions/setup-msvc/action.yml -NoNewline
       - uses: ./.github/actions/setup-msvc
       - name: What the image has
         shell: pwsh
@@ -18,9 +35,6 @@ jobs:
           Write-Output "IMAGE $env:ImageOS $env:ImageVersion TOOLS $env:VCToolsVersion SDK $env:WindowsSDKVersion"
           Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\MSVC" | ForEach-Object { Write-Output "TOOLSET $($_.FullName)" }
           clang-cl --version; (Get-FileHash (Get-Command clang-cl).Source).Hash
-      - name: Exact compiler policy with its linkage, leaf and consumer checks
-        run: python -B ci/tests/native_windows_diagnostic.py cpp-policy-cmake "$env:RUNNER_TEMP/diag/policy"
-        shell: pwsh
       - name: Real prepared C++ sources from campaign 99
         if: always()
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1

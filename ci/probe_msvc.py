@@ -5,6 +5,12 @@ R=Path(__file__).resolve().parents[1]; sys.path.insert(0,str(R/'ci'))
 from sdk_cpp_windows_policy import prepare
 prepared,pkg,out=(Path(a).resolve() for a in sys.argv[1:4]); out.mkdir(parents=True)
 env={**os.environ}; rev=subprocess.check_output(['git','rev-parse','HEAD'],cwd=R,text=True).strip(); _,unchanged=prepare(R,rev,out,env)
+MODE=os.environ['MODE']
+if MODE=='override': env['CXXFLAGS']='/D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH'
+if MODE=='msvc':
+    import shutil; from sdk_cpp_windows_policy import cmake_policy
+    cl=shutil.which('cl',path=env['PATH'] if 'PATH' in env else env['Path']); Path(env['CMAKE_TOOLCHAIN_FILE']).write_bytes(cmake_policy(cl,cl)); env['CXXFLAGS']='/Zc:preprocessor /EHsc'
+print('MODE',MODE,'TOOLS',env.get('VCToolsVersion') or env.get('VCTOOLSVERSION'),flush=True)
 bad=0
 def run(*c,e=env,must=True):
     global bad
