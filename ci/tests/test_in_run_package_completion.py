@@ -414,8 +414,12 @@ class InRunPackageCompletionTest(unittest.TestCase):
                 with self.inputs(in_run.in_run_package_completion(self.raw)):
                     self.fail("another pinned Contract was consumed")
             self.assertEqual(1, len(read))
-        with self.live(), self.assertRaisesRegex(TypeError, "concrete pinned completion"):
+        # A stand-in is never asked for the Contract; an invocation that reads none is not disturbed by it.
+        with self.live():
             in_run.attach_pinned_completion(object())
+            with self.assertRaisesRegex(TypeError, "concrete pinned completion"):
+                with self.inputs(in_run.in_run_package_completion(self.raw)):
+                    self.fail("a stand-in completion supplied the Contract")
         in_run.attach_pinned_completion(pins(contracts))  # Outside an invocation there is nothing to attach to.
 
     def test_the_invocation_hands_its_pinned_completion_to_the_scope(self):

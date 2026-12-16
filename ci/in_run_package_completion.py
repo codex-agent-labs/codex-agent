@@ -286,6 +286,9 @@ class _Scope:
         no Contract object, and every iOS validation would have failed here. Its body then comes from the pinned
         original, through the completion's own authentication.
         """
+        from reuse_qualification import CompletedFrozenReuse
+        if self.pinned is not None and type(self.pinned) is not CompletedFrozenReuse:
+            raise TypeError("Only a concrete pinned completion can supply the in-run Contract")
         if self.pinned is None or CONTRACT not in self.pinned._values()[1]:
             return None
         if self.pinned.envelope(row, receipt_bytes) is None:
@@ -384,14 +387,9 @@ def in_run_package_scope(values):
 
 def attach_pinned_completion(completed_frozen):
     """Give the current invocation's scope the pinned completion that the same invocation authenticated."""
-    from reuse_qualification import CompletedFrozenReuse
     scope = _SCOPE.get()
-    if scope is None or completed_frozen is None:
-        return
-    if type(completed_frozen) is not CompletedFrozenReuse:
-        raise TypeError("Only a concrete pinned completion can supply the in-run Contract")
-    scope.require_live()
-    scope.pinned = completed_frozen
+    if scope is not None and completed_frozen is not None:
+        scope.pinned = completed_frozen  # Its concrete type is required where the Contract is read.
 
 
 def in_run_package_admitted(envelope):
