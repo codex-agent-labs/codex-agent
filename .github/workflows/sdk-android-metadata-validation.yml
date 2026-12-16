@@ -441,6 +441,7 @@ jobs:
         uses: ./.github/actions/collect-runtime-wave
         with:
           plan-directory: ${{ steps.tooling.outputs.plan-directory }}
+          core-metadata-replay: ${{ fromJSON(inputs.packageWave).outputs.core_replay }}
           product: sdk
           sdk-family: android-metadata
           plan-id: ${{ fromJSON(inputs.planOutputs).plan_id }}

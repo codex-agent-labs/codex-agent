@@ -306,8 +306,13 @@ class AndroidMavenWorkerActionTest(unittest.TestCase):
             recorder.write_text("#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$RECORDED_ARGS\"\n")
             recorder.chmod(0o700)
             record = root / "args"
+            original = root / "build/sdk-android-core14-plan/impact-plan.json"
+            original.parent.mkdir(parents=True)
+            original.write_bytes(b"plan")
+            plan = root / "caller-plan"
+            plan.write_bytes(original.read_bytes())
             common = {**os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"],
-                "RECORDED_ARGS": str(record), "ARTIFACT_ID": "71",
+                "PLAN": str(plan), "RECORDED_ARGS": str(record), "ARTIFACT_ID": "71",
                 "ARTIFACT_SHA256": KEY, "TRUSTED_WORKFLOW_SHA": "c" * 40,
                 "GITHUB_WORKSPACE": str(root), "GITHUB_OUTPUT": str(root / "output")}
             for marker in ("id: before", "id: core14", "id: selected"):
@@ -320,6 +325,14 @@ class AndroidMavenWorkerActionTest(unittest.TestCase):
                             capture_output=True, text=True, check=False)
                         self.assertEqual(0, result.returncode, result.stderr)
                         args = record.read_bytes().decode().split("\0")[:-1]
+                        from sdk_facade_original_inputs import held_fresh_facade_metadata_policy
+                        with patch("sdk_facade_original_inputs._fresh_policy_sources",
+                                side_effect=ValueError("checking policy sources")), \
+                                self.assertRaisesRegex(ValueError, "checking policy sources"):
+                            with held_fresh_facade_metadata_policy(root / args[args.index("--plan") + 1],
+                                    binary, binary, expected_build_key=KEY, replay_policy={"plan": str(plan)},
+                                    trusted_workflow_sha="c" * 40, repository_root=root, environ={}, token="offline"):
+                                self.fail("unexpected admission")
                         self.assertEqual(state, args[args.index("--state-wave") + 1])
                         if sdk:
                             self.assertEqual(sdk, args[args.index("--sdk-state-wave") + 1])
@@ -332,6 +345,11 @@ class AndroidMavenWorkerActionTest(unittest.TestCase):
                 capture_output=True, text=True, check=False)
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertNotIn("--sdk-state-wave", record.read_bytes().decode().split("\0"))
+
+            original.write_bytes(b"different plan")
+            changed = subprocess.run([self.shell, "-c", self.script("id: before")], cwd=root,
+                env=environment, capture_output=True, check=False)
+            self.assertNotEqual(0, changed.returncode)
 
     def test_binary_and_package_pass_only_their_fixed_original_inputs(self):
         for phase in ("binary", "package"):

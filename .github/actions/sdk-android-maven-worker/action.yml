@@ -4,6 +4,9 @@ inputs:
   phase:
     required: true
     description: Exactly binary or package.
+  core14-plan:
+    required: true
+    description: Plan path bound to the Core replay policy.
   plan-id:
     required: true
     description: Exact original plan upload ID.
@@ -380,6 +383,7 @@ runs:
       name: Capture current Core predecessor state transport
       shell: bash
       env:
+        PLAN: ${{ inputs.core14-plan }}
         ARTIFACT_ID: ${{ inputs.core13-artifact-id }}
         ARTIFACT_SHA256: ${{ inputs.core13-artifact-sha256 }}
         STATE_WAVE: ${{ inputs.core13-state-wave }}
@@ -388,12 +392,13 @@ runs:
         GITHUB_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
+        cmp -- "$PLAN" build/sdk-android-core14-plan/impact-plan.json
         wave=()
         if [ -n "$SDK_STATE_WAVE" ]; then wave=(--sdk-state-wave "$SDK_STATE_WAVE"); fi
         reuse=()
         if [ -n "${CODEX_AGENT_COMPLETED_REUSE_POLICY:-}" ]; then reuse+=(--completed-frozen-policy "$CODEX_AGENT_COMPLETED_REUSE_POLICY"); fi
         python3 -B -m ci.sdk_workflow capture-transport \
-          --plan build/sdk-android-core14-plan/impact-plan.json \
+          --plan "$PLAN" \
           --destination build/sdk-android-core13-transport \
           --artifact-id "$ARTIFACT_ID" --artifact-sha256 "$ARTIFACT_SHA256" \
           --state-wave "$STATE_WAVE" ${wave[@]+"${wave[@]}"} --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" \
@@ -402,6 +407,7 @@ runs:
       name: Capture exact original Core metadata state transport
       shell: bash
       env:
+        PLAN: ${{ steps.before.outputs.plan_path }}
         ARTIFACT_ID: ${{ inputs.phase == 'package' && inputs.core14-artifact-id || inputs.artifact-id }}
         ARTIFACT_SHA256: ${{ inputs.phase == 'package' && inputs.core14-artifact-sha256 || inputs.artifact-sha256 }}
         STATE_WAVE: ${{ inputs.phase == 'package' && inputs.core14-state-wave || inputs.state-wave }}
@@ -418,7 +424,7 @@ runs:
         reuse=()
         if [ -n "${CODEX_AGENT_COMPLETED_REUSE_POLICY:-}" ]; then reuse+=(--completed-frozen-policy "$CODEX_AGENT_COMPLETED_REUSE_POLICY"); fi
         python3 -B -m ci.sdk_workflow capture-transport \
-          --plan build/sdk-android-core14-plan/impact-plan.json \
+          --plan "$PLAN" \
           --destination build/sdk-android-core14-transport \
           --artifact-id "$ARTIFACT_ID" --artifact-sha256 "$ARTIFACT_SHA256" \
           --state-wave "$STATE_WAVE" ${wave[@]+"${wave[@]}"} --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" \
@@ -428,6 +434,7 @@ runs:
       name: Capture exact original Android binary state transport
       shell: bash
       env:
+        PLAN: ${{ steps.before.outputs.plan_path }}
         ARTIFACT_ID: ${{ inputs.artifact-id }}
         ARTIFACT_SHA256: ${{ inputs.artifact-sha256 }}
         STATE_WAVE: ${{ inputs.state-wave }}
@@ -441,7 +448,7 @@ runs:
         reuse=()
         if [ -n "${CODEX_AGENT_COMPLETED_REUSE_POLICY:-}" ]; then reuse+=(--completed-frozen-policy "$CODEX_AGENT_COMPLETED_REUSE_POLICY"); fi
         python3 -B -m ci.sdk_workflow capture-transport \
-          --plan build/sdk-android-core14-plan/impact-plan.json \
+          --plan "$PLAN" \
           --destination build/sdk-android-binary-transport \
           --artifact-id "$ARTIFACT_ID" --artifact-sha256 "$ARTIFACT_SHA256" \
           --state-wave "$STATE_WAVE" ${wave[@]+"${wave[@]}"} --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" \
@@ -528,6 +535,7 @@ runs:
             --keyring "$KEYRING" --keys-directory "$KEYS_DIRECTORY")
         fi
         if [ -n "$APPLE_POLICY" ]; then args+=(--sdk-apple-validation-policy "$APPLE_POLICY"); fi
+        if [ -n "${CODEX_AGENT_COMPLETED_REUSE_POLICY:-}" ]; then args+=(--completed-frozen-policy "$CODEX_AGENT_COMPLETED_REUSE_POLICY"); fi
         python3 -B -m ci.sdk_android_core14_caller preflight "${args[@]}"
     - id: identity
       name: Require exact Android election and independent caller inputs before setup
@@ -810,6 +818,7 @@ runs:
             --keys-directory "$GITHUB_WORKSPACE/gradle/release/keys")
         fi
         if [ -n "$SDK_APPLE_VALIDATION_POLICY" ]; then core+=(--sdk-apple-validation-policy "$SDK_APPLE_VALIDATION_POLICY"); fi
+        if [ -n "${CODEX_AGENT_COMPLETED_REUSE_POLICY:-}" ]; then core+=(--completed-frozen-policy "$CODEX_AGENT_COMPLETED_REUSE_POLICY"); fi
         python3 -B -m ci.sdk_android_core14_caller execute "${core[@]}"
     - id: upload-first
       if: always() && steps.identity.outcome == 'success'

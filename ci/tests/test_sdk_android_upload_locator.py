@@ -16,6 +16,77 @@ from ci.tests import test_runtime_aggregate_upload as fixture
 
 
 class AndroidUploadLocatorTest(unittest.TestCase):
+    def test_completed_validation_routes_original_firebase_pins_to_metadata(self):
+        import zipfile
+        import product_reuse
+        import reuse_qualification as native
+        from ci.tests.test_products import phase_receipt
+        from ci.sdk_native_continuation import emit, bind
+        from products.inventory import sha256_bytes
+        from products.receipt import compute_build_key
+        fields = dict(product="sdk", component="sdk-android", phase="validation", target="android")
+        receipt = {**phase_receipt(), **fields}
+        receipt["producer"].update(pullRequest=40, workflowPath=".github/workflows/ci.yml")
+        receipt["buildKey"] = compute_build_key(**fields, inputs=receipt["inputs"])
+        producer = receipt["producer"]
+        consumer = {**producer, "runId": producer["runId"] + 1}
+        row = dict(fields, buildKey=receipt["buildKey"], receiptSha256=sha256_bytes(locator.canonical_json_bytes(receipt)),
+            objectSha256="sha256:" + "a" * 64, state="retained")
+        workflow = "d" * 40
+        source = dict(trustedSourceCommit="1" * 40, trustedSourceTree="2" * 40)
+        sdk = {"extension": {"spec": {"originals": [dict(fields, workflowSha=workflow)],
+            "completedPhases": [row]}}}
+        cap = native.CompletedFrozenReuse({"expectedResult": {"phases": [row]}}, [receipt],
+            native._COMPLETED_FROZEN, revision=consumer["commit"], sdk=sdk)
+        run = {"referenced_workflows": [{"path": locator.ANDROID_WORKFLOW_REFERENCE, "sha": workflow}]}
+        job = dict(name=locator.FIREBASE_JOB, started_at="2026-09-11T09:00:00Z", completed_at="2026-09-11T10:00:00Z")
+        observed = [{"run": run, "jobs": [job]}]
+        metadata = dict(fields, phase="metadata", inputs=receipt["inputs"])
+        metadata.update(schemaVersion=1, buildKey=compute_build_key(**metadata))
+        binding = dict(source, schemaVersion=1, kind="firebase-android-input-binding", files=[],
+            candidateCommit=producer["commit"], candidateTree=producer["tree"])
+        root = Path(__file__).resolve().parents[2] / ".github/workflows"
+        step = (root / "product-validation.yml").read_text().split("      - id: retained-device\n")[1]
+        script = textwrap.dedent(step.split("          python3 -B - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+        child = (root / "sdk-android-metadata-validation.yml").read_text().split("      - id: authority\n")[1]
+        gate = textwrap.dedent(child.split("          python3 -I -B - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary).resolve()
+            archive = directory / "protected.zip"
+            with zipfile.ZipFile(archive, "w") as zipped:
+                zipped.writestr("input-binding.json", locator.canonical_json_bytes(binding))
+            artifact = dict(id=1, name="codex-agent-ci-android-firebase-" + producer["commit"], expired=False,
+                digest=sha256_bytes(archive.read_bytes()), created_at="2026-09-11T09:30:00Z")
+            output = directory / "outputs"
+            def download(*args, destination, **kwargs):
+                destination.write_bytes(archive.read_bytes())
+                return artifact, destination
+            with patch.object(product_reuse, "_consumer", return_value={"producer": consumer}), \
+                    patch.object(native.CompletedFrozenReuse, "observe_extended_sdk", return_value=({}, artifact, observed)), \
+                    patch.object(product_reuse, "_observe_ci_producer_jobs", return_value=observed), \
+                    patch.object(product_reuse, "paginated_items", return_value=[artifact]), \
+                    patch.object(product_reuse, "_download_contract_ci_upload", side_effect=download):
+                emit({}, {"phases": [row, dict(product="runtime", component="runtime-aggregate", phase="metadata",
+                    target="aggregate"), dict(product="runtime", component="jvm", phase="binary", target="jvm",
+                    state="ready")]}, [metadata], {}, {}, directory, {"GITHUB_TOKEN": "offline"}, "e" * 40,
+                    output, completed_frozen=cap)
+            decisions = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["routing_decisions"])
+            route = bind(decisions, dict(artifact_id="11", artifact_digest=row["objectSha256"], state_wave="0",
+                sdk_state_wave=""), dict(consumer, planId=10, workflowSha="e" * 40))
+            authority = directory / "authority"
+            env = dict(MATRIX='{"include":[]}', REQUIRED="false", PULL_REQUEST="40",
+                GITHUB_REPOSITORY=locator.REPOSITORY, GITHUB_EVENT_NAME="pull_request",
+                GITHUB_RUN_ID=str(consumer["runId"]), GITHUB_RUN_ATTEMPT="1", GITHUB_OUTPUT=str(authority),
+                ROUTING=json.dumps(route))
+            with patch.dict(os.environ, env):
+                exec(script, {})
+            raw = authority.read_text().split("authority<<ANDROID_AUTHORITY\n")[1].split("\nANDROID_AUTHORITY")[0]
+            self.assertEqual(dict(source, schemaVersion=1, trustedAndroidWorkflowSha=workflow), json.loads(raw))
+            with patch.dict(os.environ, AUTHORITY=raw, GITHUB_OUTPUT=str(directory / "child")):
+                exec(gate, {})
+            with self.assertRaisesRegex(ValueError, "proved identity"):
+                cap.envelope(dict(row, receiptSha256=row["objectSha256"]))
+
     def test_actual_metadata_route_selects_original_authority_without_device_rebuild(self):
         source = (Path(__file__).resolve().parents[2] / ".github/workflows/product-validation.yml").read_text()
         step = source.split("      - id: retained-device\n", 1)[1].split("\n  android-sdk-apk:", 1)[0]

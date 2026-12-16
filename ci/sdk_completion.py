@@ -832,6 +832,7 @@ def _capture_main(argv):
     parser.add_argument("--trusted-workflow-sha", required=True)
     parser.add_argument("--state-wave", type=int, default=0)
     parser.add_argument("--sdk-state-wave", type=int)
+    parser.add_argument("--core-metadata-replay")
     parser.add_argument("--validation-contribution-directory", type=Path)
     parser.add_argument("--include-android-contribution", action="store_true")
     parser.add_argument("--include-node-js-contribution", action="store_true")
@@ -876,6 +877,7 @@ def _capture_main(argv):
         with verification_session(), products._ci_observation_batch(
                 tuple(str(os.environ.get(name)) for name in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")),
                 share_nested=True), metadata_admission_options(args) as admissions, completed_frozen_options(args) as completed, \
+                ExitStack() as replay, \
                 package_reference_recapture(trusted_workflow_sha=args.trusted_workflow_sha, environ=os.environ,
                     token=os.environ.get("GITHUB_TOKEN", "")):
             # Natively completed V/M resolve from the signed checkpoint without replay
@@ -893,7 +895,16 @@ def _capture_main(argv):
             original = args.destination / "original"
             discovery = original / "product-resume-state"
             state = original / "runtime-state" if args.state_wave or args.sdk_state_wave is not None else discovery
-            result = require_sdk_completion(original / "product-resume-inputs/plan/impact-plan.json",
+            plan = original / "product-resume-inputs/plan/impact-plan.json"
+            if args.core_metadata_replay is not None:
+                from sdk_core_metadata_same_campaign import held_downstream_admission
+                if "sdk_facade_metadata_admission" in admissions:
+                    raise ValueError("Completion requires one Core metadata policy")
+                admissions["sdk_facade_metadata_admission"] = replay.enter_context(held_downstream_admission(
+                    args.core_metadata_replay, plan, args.sdk_validation_tooling,
+                    trusted_workflow_sha=args.trusted_workflow_sha, repository_root=args.repository_root,
+                    environ=os.environ, token=os.environ.get("GITHUB_TOKEN", ""), **policies, **completed))
+            result = require_sdk_completion(plan,
                 discovery, state, repository_root=args.repository_root, environ=os.environ,
                 sdk_original_workflow_sha=args.trusted_workflow_sha,
                 **({"include_android_contribution": True} if args.include_android_contribution else {}),

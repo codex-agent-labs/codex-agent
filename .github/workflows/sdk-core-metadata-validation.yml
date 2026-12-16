@@ -33,6 +33,8 @@ on:
         value: ${{ jobs.sdk-core-metadata-result.outputs.state_wave }}
       sdk_state_wave:
         value: ${{ jobs.sdk-core-metadata-result.outputs.sdk_state_wave }}
+      core_replay:
+        value: ${{ jobs.sdk-collect-14.outputs.core_replay }}
       metadata_build_key:
         value: ${{ jobs.sdk-core-metadata-result.outputs.metadata_build_key }}
       metadata_original_context:
@@ -230,6 +232,7 @@ jobs:
       routing: ${{ steps.collect.outputs.routing }}
       artifact_digest: ${{ steps.collect.outputs.artifact-sha256 }}
       wave_failed: ${{ steps.collect.outputs.wave-failed }}
+      core_replay: ${{ steps.caller.outputs.replay }}
     steps:
       - id: checkout-3
         continue-on-error: true
@@ -281,6 +284,7 @@ jobs:
         name: Bind successful metadata outputs for full original admission
         if: needs.sdk-core-metadata.result == 'success'
         env:
+          VALIDATION_WAVE: ${{ inputs.validationWave }}
           BUILD_KEY: ${{ needs.sdk-core-metadata.outputs.metadata_build_key }}
           RECEIPT_SHA256: ${{ needs.sdk-core-metadata.outputs.metadata_receipt_sha256 }}
           ARTIFACT_ID: ${{ needs.sdk-core-metadata.outputs.metadata_artifact_id }}
@@ -307,6 +311,11 @@ jobs:
               policy = output.name
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write('policy=' + policy + '\n')
+              parent = json.loads(os.environ['VALIDATION_WAVE'])['outputs']
+              replay = {'caller': {k: v for k, v in value.items() if k != 'toolingPolicy'},
+                  'parent': {'artifactId': int(parent['artifact_id']), 'artifactSha256': parent['artifact_digest'],
+                      'stateWave': int(parent['state_wave']), 'sdkStateWave': int(parent['sdk_state_wave']) if parent['sdk_state_wave'] else None}}
+              output.write('replay=' + canonical_json_bytes(replay).decode())
           with open(os.environ['GITHUB_ENV'], 'a') as output:
               output.write('CODEX_SDK_ARCHIVE_CACHE=' + str(Path(os.environ['RUNNER_TEMP']) / 'sdk-archive-cache-v1') + '\n')
           PY

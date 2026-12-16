@@ -36,11 +36,18 @@ class CoreMetadataWorkflowTest(unittest.TestCase):
                 'ARTIFACT_ID': '7', 'ARTIFACT_SHA256': 'sha256:' + 'c' * 64,
                 'ORIGINAL_CONTEXT': '{"repositoryRoot":"/original","metadataRequest":"/temporary/request"}',
                 'SDK_INPUTS_ID': '8', 'SDK_INPUTS_SHA256': 'sha256:' + 'd' * 64,
+                'VALIDATION_WAVE': json.dumps({'outputs': {'artifact_id': '6', 'artifact_digest': 'sha256:' + 'e' * 64,
+                    'state_wave': '0', 'sdk_state_wave': '13'}}),
                 'TOOLING_POLICY': str(root / 'tooling.json'), 'RUNNER_TEMP': str(root),
                 'GITHUB_OUTPUT': str(root / 'outputs'), 'GITHUB_ENV': str(root / 'environment')}
             with patch.dict(os.environ, environment):
                 exec(compile(script, 'core-collection-caller', 'exec'), {})
-            policy = Path((root / 'outputs').read_text().strip().split('=', 1)[1])
+            outputs = dict(line.split('=', 1) for line in (root / 'outputs').read_text().splitlines())
+            policy = Path(outputs['policy'])
+            replay = json.loads(outputs['replay'])
+            self.assertEqual(13, replay['parent']['sdkStateWave'])
+            self.assertNotIn('toolingPolicy', replay['caller'])
+            self.assertEqual(environment['RECEIPT_SHA256'], replay['caller']['receiptSha256'])
             self.assertEqual(root, policy.parent)
             value = json.loads(policy.read_bytes())
             self.assertEqual(7, value['artifactId'])

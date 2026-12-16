@@ -8856,12 +8856,15 @@ jobs:
           if origin is None and os.environ['REQUIRED'] == 'false' and os.environ.get('ROUTING'):
               # The preceding route step checked this exact bound locator. This
               # selects public pins only; the metadata worker replays all gates.
-              ready = load_json_bytes(os.environ['ROUTING'].encode())['decisions']['ready']
+              decisions = load_json_bytes(os.environ['ROUTING'].encode())['decisions']
+              ready = decisions['ready']
               metadata = [row for row in ready if tuple(row.get(name) for name in
                           ('product', 'component', 'phase', 'target')) ==
                           ('sdk', 'sdk-android', 'metadata', 'android')]
               if len(metadata) == 1:
                   origin = retained_android_evidence_origin(metadata[0]['buildKey'], consumer, phase='metadata')
+                  if origin is None and 'androidValidation' in decisions:
+                      origin = decisions['androidValidation']
           if origin is not None:
               with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
                   output.write('authority<<ANDROID_AUTHORITY\n' +
@@ -9168,6 +9171,7 @@ jobs:
       SDK_CORE_PACKAGE_WAVE: ${{ toJSON(needs.sdk-core-package-wave) }}
       SDK_CORE_VALIDATION_WAVE: ${{ toJSON(needs.sdk-core-validation-wave) }}
       SDK_CORE_METADATA_WAVE: ${{ toJSON(needs.sdk-core-metadata-wave) }}
+      CORE_METADATA_REPLAY: ${{ needs.sdk-core-metadata-wave.outputs.core_replay }}
       SDK_ANDROID_BINARY_RESULT: ${{ toJSON(needs.sdk-android-binary-result) }}
       SDK_ANDROID_PACKAGE_RESULT: ${{ toJSON(needs.sdk-android-package-result) }}
       SDK_ANDROID_VALIDATION_RESULT: ${{ toJSON(needs.sdk-android-validation-result) }}
@@ -9315,6 +9319,9 @@ jobs:
             fi
             if [ -n "$SDK_STATE_WAVE" ]; then
               tooling+=(--sdk-state-wave "$SDK_STATE_WAVE")
+            fi
+            if [ -n "${CORE_METADATA_REPLAY:-}" ]; then
+              tooling+=(--core-metadata-replay "$CORE_METADATA_REPLAY")
             fi
             python3 -B -m ci.sdk_completion capture --plan "$PLAN_DIRECTORY/impact-plan.json" \
               --destination "$GITHUB_WORKSPACE/build/runtime-input" \

@@ -270,6 +270,16 @@ def emit(plan, result, ready_plans, sources, request, root, environment, workflo
         workflowSha=workflow_sha, ready=[{key: row[key] for key in
             ('product', 'component', 'phase', 'target', 'buildKey')} for row in sdk_ready],
         preparation=select_preparation_anchor([row for row in sdk_ready if row["phase"] != "binary"]), runtime=continuation)
+    validation = phases.get(PhaseInstanceId("sdk", "sdk-android", "validation", "android"))
+    if (completed_frozen is not None and validation is not None
+            and any(products._identity(row) == PhaseInstanceId("sdk", "sdk-android", "metadata", "android")
+                    for row in sdk_ready)):
+        from sdk_android_upload_locator import completed_validation_origin, completed_android_authority, retained_android_evidence_origin
+        token = environment.get("GITHUB_TOKEN", "")
+        origin = completed_validation_origin(completed_frozen, validation, decisions["producer"], token)
+        if origin is not None and retained_android_evidence_origin(validation["buildKey"], origin["producer"]) is None:
+            decisions["androidValidation"] = dict(receiptSha256=origin["receiptSha256"],
+                authority=completed_android_authority(origin, token))
     github_output(output, {'routing_decisions': canonical_json_bytes(decisions).decode().strip()})
 
 
@@ -282,8 +292,18 @@ def context(environment):
 
 
 def _decisions(value, expected):
-    require_exact_keys(value, {'schemaVersion', 'producer', 'workflowSha', 'ready', 'preparation', 'runtime'},
-                       'Routing decisions')
+    keys = {'schemaVersion', 'producer', 'workflowSha', 'ready', 'preparation', 'runtime'}
+    if type(value) is dict and 'androidValidation' in value:
+        keys.add('androidValidation')
+        selection = require_exact_keys(value['androidValidation'], {'receiptSha256', 'authority'}, 'Android validation')
+        require_sha256(selection['receiptSha256'], 'Android validation receipt')
+        authority = require_exact_keys(selection['authority'], {'schemaVersion', 'trustedAndroidWorkflowSha',
+            'trustedSourceCommit', 'trustedSourceTree'}, 'Android authority')
+        if (require_integer(authority['schemaVersion'], 'Android authority schema') != 1
+                or any(not re.fullmatch('[0-9a-f]{40}', require_string(authority[key], key))
+                       for key in authority if key != 'schemaVersion')):
+            raise ValueError('Invalid routing Android authority')
+    require_exact_keys(value, keys, 'Routing decisions')
     producer = validate_producer(value['producer'])
     if (type(value['schemaVersion']) is not int or value['schemaVersion'] != 1 or value['workflowSha'] != expected['workflowSha']
             or any(str(producer[key]) != str(expected[key]) for key in
