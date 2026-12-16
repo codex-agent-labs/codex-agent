@@ -365,8 +365,9 @@ def _completed_parity(root, revision, result, policy_path, archive, token, *, ad
             or policy["kind"] != "completed-sdk-parity"):
         raise ValueError("Unsupported original SDK parity policy")
     producer = products.validate_producer(policy["producer"], "Original SDK parity producer")
-    if producer["event"] != "pull_request" or producer["pullRequest"] != (31 if admitted_scope is None else
-            require_integer(admitted_scope, "Discovered parity PR scope", 1)):
+    if producer["event"] != "pull_request" or producer["pullRequest"] not in (
+            producer_scope.OWNER_PULL_REQUESTS if admitted_scope is None else
+            {require_integer(admitted_scope, "Discovered parity PR scope", 1)}):
         raise ValueError("Original SDK parity requires its authorized PR scope")
     job_name = "product-validation / sdk-parity / sdk-parity"
     observation, = products._observe_ci_producer_jobs(

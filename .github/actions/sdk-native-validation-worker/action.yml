@@ -221,7 +221,34 @@ runs:
       with:
         cache-read-only: 'true'
         product-worker: 'true'
-    - uses: ./.github/actions/setup-msvc
+    - if: inputs.component != 'cpp' || runner.os != 'Windows'
+      uses: ./.github/actions/setup-msvc
+    # The image's newer MSVC headers refuse the pinned Clang, so install the reviewed toolset beside them.
+    - if: inputs.component == 'cpp' && runner.os == 'Windows'
+      name: Select the reviewed MSVC toolset for C++ validation
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = "Stop"
+        $version = "14.51.36231"
+        $installer = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer"
+        $installation = & (Join-Path $installer "vswhere.exe") -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ([string]::IsNullOrWhiteSpace($installation)) { throw "MSVC installation is missing" }
+        $installation = $installation.Trim()
+        $toolset = Join-Path $installation "VC\Tools\MSVC\$version"
+        for ($attempt = 1; $attempt -le 3 -and -not (Test-Path (Join-Path $toolset "bin\Hostx64\x64\cl.exe")); $attempt++) {
+          $setup = Start-Process -Wait -PassThru -FilePath (Join-Path $installer "setup.exe") -ArgumentList "modify --installPath `"$installation`" --add Microsoft.VisualStudio.Component.VC.14.51.x86.x64 --quiet --norestart --nocache"
+          Write-Output "MSVC $version installation attempt $attempt exited with $($setup.ExitCode)"
+        }
+        if (-not (Test-Path (Join-Path $toolset "bin\Hostx64\x64\cl.exe"))) { throw "Reviewed MSVC $version is unavailable" }
+        $devCommand = Join-Path $installation "Common7\Tools\VsDevCmd.bat"
+        $environment = & $env:ComSpec /d /s /c "`"$devCommand`" -no_logo -arch=x64 -host_arch=x64 -vcvars_ver=$version && set"
+        if ($LASTEXITCODE -ne 0) { throw "VsDevCmd failed with exit code $LASTEXITCODE" }
+        foreach ($name in @("Path", "INCLUDE", "LIB", "VCToolsVersion", "WindowsSDKVersion", "LIBPATH")) {
+          $entry = $environment | Where-Object { $_ -match "^$name=" } | Select-Object -First 1
+          if (-not $entry) { throw "VsDevCmd did not define $name" }
+          if ($name -eq "VCToolsVersion" -and $entry.Substring(15).TrimEnd("\") -ne $version) { throw "VsDevCmd selected $entry" }
+          Add-Content -Path $env:GITHUB_ENV -Value $entry
+        }
     - if: inputs.component == 'python'
       uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
       with:

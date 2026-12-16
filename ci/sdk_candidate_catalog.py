@@ -19,6 +19,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ci import product_reuse as transport
+from ci.producer_scope import OWNER_PULL_REQUESTS
 from ci.sdk_candidate_admission import _SECRETS
 from ci.products.inventory import (
     canonical_json_bytes, load_canonical_json_bytes, publish_regular_tree,
@@ -154,7 +155,7 @@ def _parity_selection(value: dict) -> dict:
     producer = validate_producer(selected["producer"])
     if (producer["repository"] != _REPOSITORY or producer["workflowPath"] != ".github/workflows/ci.yml"
             or producer["event"] not in {"pull_request", "merge_group"}
-            or producer["event"] == "pull_request" and producer["pullRequest"] != 31):
+            or producer["event"] == "pull_request" and producer["pullRequest"] not in OWNER_PULL_REQUESTS):
         raise ValueError("SDK candidate parity requires the approved PR or merge-group original")
     if (type(selected["trustedWorkflowSha"]) is not str
             or re.fullmatch(r"[0-9a-f]{40}", selected["trustedWorkflowSha"]) is None):

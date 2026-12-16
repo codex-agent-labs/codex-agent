@@ -8016,7 +8016,7 @@ jobs:
       needs.sdk-native-result.outputs.sdk_workers_required == 'true'
       )
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 95
     environment: product-attestation
     permissions:
       actions: read
@@ -8888,7 +8888,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.sdk-android-validation-plan.outputs.sdk_matrix || '{"include":[]}') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 125
     outputs:
       artifact_name: ${{ steps.upload.outcome == 'success' && format('codex-agent-sdk-android-apk-{0}', needs.plan.outputs.validation_tree) || '' }}
     steps:

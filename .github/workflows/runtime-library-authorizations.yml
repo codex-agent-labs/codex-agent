@@ -342,7 +342,8 @@ jobs:
           # Bind both using the existing source verifier, never invent run metadata.
           artifact, archive = products._download_contract_ci_upload(
               int(os.environ['PLAN_ID']), os.environ['PLAN_SHA256'],
-              'codex-agent-ci-plan-' + os.environ['VALIDATION_TREE'],
+              # The full plan upload also carries over 1 GiB of reuse evidence; this one is only the plan.
+              'codex-agent-ci-plan-control-' + os.environ['VALIDATION_TREE'],
               producer, run,
               os.environ['GITHUB_TOKEN'], destination=Path(sys.argv[1]),
               max_bytes=128 * 1024 * 1024)
