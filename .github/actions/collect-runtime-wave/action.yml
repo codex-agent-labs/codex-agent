@@ -31,6 +31,9 @@ inputs:
   sdk-facade-metadata-policy:
     default: ''
     description: Caller-provisioned Core metadata admission descriptor, not retained-state authority.
+  core-metadata-replay:
+    default: ''
+    description: Same-campaign Core worker and predecessor pins for Android collection.
   core-metadata-caller:
     default: ''
     description: Independent successful Core metadata worker outputs for full collection admission.
@@ -130,6 +133,7 @@ runs:
         SDK_VALIDATION_TOOLING: ${{ inputs.sdk-validation-tooling }}
         SDK_APPLE_VALIDATION_POLICY: ${{ inputs.sdk-apple-validation-policy }}
         SDK_FACADE_METADATA_POLICY: ${{ inputs.sdk-facade-metadata-policy }}
+        CORE_METADATA_REPLAY: ${{ inputs.core-metadata-replay }}
         CORE_METADATA_CALLER: ${{ inputs.core-metadata-caller }}
         SDK_ANDROID_METADATA_POLICY: ${{ inputs.sdk-android-metadata-policy }}
         TRUSTED_WORKFLOW_SHA: ${{ inputs.trusted-workflow-sha }}
@@ -168,6 +172,11 @@ runs:
           if [ -n "${SDK_FACADE_METADATA_POLICY:-}" ]; then
             test "$PRODUCT" = sdk
             state+=(--sdk-facade-metadata-policy "$SDK_FACADE_METADATA_POLICY")
+          fi
+          # A signed checkpoint already carries Core metadata as completed; admission rejects one that does not.
+          if [ -n "${CORE_METADATA_REPLAY:-}" ] && [ -z "${CODEX_AGENT_SDK_CHECKPOINT:-}" ]; then
+            test "$PRODUCT" = sdk
+            state+=(--core-metadata-replay "$CORE_METADATA_REPLAY")
           fi
           if [ -n "${CORE_METADATA_CALLER:-}" ]; then
             test "$PRODUCT" = sdk

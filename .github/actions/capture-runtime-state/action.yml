@@ -1,6 +1,9 @@
 name: Capture authenticated Runtime state
 description: Verify the exact parent upload and re-elect work before any platform setup.
 inputs:
+  destination:
+    default: build/runtime-input
+    description: Fresh repository directory for this capture.
   plan-directory:
     default: ''
     description: Existing same-job exact plan download, still validated by each consumer.
@@ -157,6 +160,7 @@ runs:
       uses: ./.github/actions/hydrated-evidence-cache
       env:
         PLAN_DIRECTORY: ${{ inputs.plan-directory || 'build/runtime-plan' }}
+        CAPTURE_DESTINATION: ${{ inputs.destination }}
         ARTIFACT_ID: ${{ inputs.artifact-id }}
         ARTIFACT_SHA256: ${{ inputs.artifact-sha256 }}
         TRUSTED_WORKFLOW_SHA: ${{ inputs.trusted-workflow-sha }}
@@ -306,7 +310,7 @@ runs:
               *) exit 1 ;;
             esac
             "${command[@]}" \
-              --plan "$PLAN_DIRECTORY/impact-plan.json" --destination build/runtime-input \
+              --plan "$PLAN_DIRECTORY/impact-plan.json" --destination "${CAPTURE_DESTINATION:-build/runtime-input}" \
               --artifact-id "$ARTIFACT_ID" --artifact-sha256 "$ARTIFACT_SHA256" \
               --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" --state-wave "$STATE_WAVE" \
               --github-output "$GITHUB_OUTPUT" ${selected[@]+"${selected[@]}"}

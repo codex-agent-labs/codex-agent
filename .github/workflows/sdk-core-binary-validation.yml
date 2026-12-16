@@ -125,7 +125,7 @@ jobs:
       binary_artifact_id: ${{ steps.binary.outputs.binary-artifact-id }}
       binary_artifact_sha256: ${{ steps.binary.outputs.binary-artifact-sha256 }}
       binary_original_context: ${{ steps.binary.outputs.binary-original-context }}
-    steps:
+    steps: &sdk_core_binary_steps
       - id: checkout-2
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -191,8 +191,118 @@ jobs:
           build-key: ${{ matrix.buildKey }}
           tree: ${{ fromJSON(inputs.planOutputs).validation_tree }}
 
-  sdk-collect-11:
+  # GitHub cancels a worker it cannot give a machine; ask again for exactly those.
+  sdk-core-binary-lost-1:
     needs: [sdk-core-binary-plan, sdk-core-binary]
+    if: >-
+      always() && !cancelled() && (needs.sdk-core-binary.result == 'cancelled' || needs.sdk-core-binary.result == 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      sdk_matrix: ${{ steps.lost.outputs.sdk_matrix }}
+    steps:
+      - id: checkout-5
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-5.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-5 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-5-retry
+        if: ${{ !cancelled() && steps.checkout-5.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - id: lost
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          WORKER_MATRIX: ${{ needs.sdk-core-binary-plan.outputs.sdk_matrix }}
+          WORKER_PREFIX: 'product-validation / sdk-core-binary-wave / '
+        run: python3 -B -c 'from ci.sdk_native_continuation import request_lost_workers; request_lost_workers()'
+
+  sdk-core-binary-retry-1:
+    name: sdk-core-binary-common
+    needs: [sdk-core-binary-plan, sdk-core-binary-lost-1]
+    if: always() && !cancelled() && needs.sdk-core-binary-lost-1.outputs.sdk_matrix != ''
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.sdk-core-binary-lost-1.outputs.sdk_matrix || '{"include":[]}') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      CODEX_AGENT_SDK_CHECKPOINT: ${{ inputs.sdkCheckpoint }}
+    outputs:
+      binary_artifact_id: ${{ steps.binary.outputs.binary-artifact-id }}
+      binary_artifact_sha256: ${{ steps.binary.outputs.binary-artifact-sha256 }}
+      binary_original_context: ${{ steps.binary.outputs.binary-original-context }}
+    steps: *sdk_core_binary_steps
+
+  # GitHub cancels a worker it cannot give a machine; ask again for exactly those.
+  sdk-core-binary-lost-2:
+    needs: [sdk-core-binary-plan, sdk-core-binary, sdk-core-binary-retry-1]
+    if: >-
+      always() && !cancelled() && (needs.sdk-core-binary-retry-1.result == 'cancelled' || needs.sdk-core-binary-retry-1.result == 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      sdk_matrix: ${{ steps.lost.outputs.sdk_matrix }}
+    steps:
+      - id: checkout-6
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-6.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-6 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-6-retry
+        if: ${{ !cancelled() && steps.checkout-6.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - id: lost
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          WORKER_MATRIX: ${{ needs.sdk-core-binary-plan.outputs.sdk_matrix }}
+          WORKER_PREFIX: 'product-validation / sdk-core-binary-wave / '
+        run: python3 -B -c 'from ci.sdk_native_continuation import request_lost_workers; request_lost_workers()'
+
+  sdk-core-binary-retry-2:
+    name: sdk-core-binary-common
+    needs: [sdk-core-binary-plan, sdk-core-binary-lost-2]
+    if: always() && !cancelled() && needs.sdk-core-binary-lost-2.outputs.sdk_matrix != ''
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.sdk-core-binary-lost-2.outputs.sdk_matrix || '{"include":[]}') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      CODEX_AGENT_SDK_CHECKPOINT: ${{ inputs.sdkCheckpoint }}
+    outputs:
+      binary_artifact_id: ${{ steps.binary.outputs.binary-artifact-id }}
+      binary_artifact_sha256: ${{ steps.binary.outputs.binary-artifact-sha256 }}
+      binary_original_context: ${{ steps.binary.outputs.binary-original-context }}
+    steps: *sdk_core_binary_steps
+
+  sdk-collect-11:
+    needs: [sdk-core-binary-plan, sdk-core-binary, sdk-core-binary-retry-1, sdk-core-binary-retry-2]
     if: >-
       always() && fromJSON(inputs.planOutputs).event_authorized == 'true' &&
       fromJSON(inputs.planOutputs).remote_build_authorized == 'true' &&
@@ -297,7 +407,7 @@ jobs:
       PRODUCT_READ_APP_PRIVATE_KEY: ${{ secrets.PRODUCT_READ_APP_PRIVATE_KEY }}
 
   sdk-core-binary-result:
-    needs: [sdk-core-binary-plan, sdk-core-binary, sdk-collect-11, sdk-checkpoint-11]
+    needs: [sdk-core-binary-plan, sdk-core-binary, sdk-collect-11, sdk-checkpoint-11, sdk-core-binary-retry-1, sdk-core-binary-retry-2]
     if: >-
       always() && fromJSON(inputs.planOutputs).event_authorized == 'true' &&
       fromJSON(inputs.planOutputs).remote_build_authorized == 'true' &&
@@ -353,7 +463,9 @@ jobs:
           needs = json.loads(os.environ['RESULTS'])
           needs['sdk-ios-metadata-result'] = json.loads(os.environ['IOS_METADATA_RESULT'])
           result = select_native_state(needs, stage='core-binary')
-          original = needs['sdk-core-binary']['outputs']
+          ran = [needs[name] for name in ('sdk-core-binary', 'sdk-core-binary-retry-1', 'sdk-core-binary-retry-2')
+                 if needs[name]['result'] == 'success']
+          original = ran[0]['outputs'] if len(ran) == 1 else {}
           fields = ('binary_artifact_id', 'binary_artifact_sha256', 'binary_original_context')
           if result['sdk_state_wave'] == '11':
               identifier, digest, context = (original.get(field, '') for field in fields)

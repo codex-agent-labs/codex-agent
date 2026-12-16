@@ -249,6 +249,36 @@ runs:
           if ($name -eq "VCToolsVersion" -and $entry.Substring(15).TrimEnd("\") -ne $version) { throw "VsDevCmd selected $entry" }
           Add-Content -Path $env:GITHUB_ENV -Value $entry
         }
+    # CTest 4.5 leaves an empty LastTestRun stamp in the retained evidence, which admits no empty file.
+    - if: inputs.component == 'cpp'
+      name: Select the reviewed CMake for C++ validation
+      shell: bash
+      run: |
+        set -euo pipefail
+        version=4.4.5
+        requirements="$RUNNER_TEMP/codex-agent-cmake-requirements.txt"
+        destination="$RUNNER_TEMP/codex-agent-cmake-$version"
+        test ! -e "$destination"
+        {
+          echo "cmake==$version \\"
+          echo "  --hash=sha256:e07a5716b4233dc9c69d6ca6993f4405eefc7687e718d9f6eebbb6cc1be304ef \\"
+          echo "  --hash=sha256:25fc8469e67857124ef10c002331c0ab416eb7b8d9e1d6e4c58e84e730013ece \\"
+          echo "  --hash=sha256:85625a9b6d5e88ff99c7eb79123d85570844e77ac076366cf75c609cc0b1b579 \\"
+          echo "  --hash=sha256:d5521b4a9e864505c550abae99ff593d501bd08225583e69b3a9a4ca7f36a03f"
+        } > "$requirements"
+        python3 -m pip install --disable-pip-version-check --no-deps --only-binary :all: --require-hashes \
+          --retries 10 --timeout 60 --target "$destination" --requirement "$requirements"
+        tools="$destination/cmake/data/bin"
+        suffix=
+        if [ "$RUNNER_OS" = Windows ]; then
+          suffix=.exe
+          tools=$(cygpath -w "$tools")
+        fi
+        for tool in cmake ctest; do
+          observed=$("$tools/$tool$suffix" --version)
+          test "${observed%%$'\n'*}" = "$tool version $version" || test "${observed%%$'\r'*}" = "$tool version $version"
+        done
+        echo "$tools" >> "$GITHUB_PATH"
     - if: inputs.component == 'python'
       uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
       with:

@@ -1857,6 +1857,7 @@ def _workflow_main(argv, *, _continuation=None):
     parsers["collect"].add_argument("--sdk-worker-workflow-path")
     parsers["collect"].add_argument("--sdk-worker-job-name")
     parsers["collect"].add_argument("--core-metadata-caller", type=Path)
+    collected.add_argument("--core-metadata-replay")
     for name in ("matrix", "capture", "collect"):
         add_completed_frozen_argument(parsers[name])
     arguments = vars(parser.parse_args(argv))
@@ -1918,6 +1919,18 @@ def _workflow_main(argv, *, _continuation=None):
             apple_policy = arguments.pop("sdk_apple_validation_policy")
             if apple_policy is not None:
                 arguments["sdk_apple_validation_policy"] = product_reuse._canonical_control(apple_policy, "Caller Apple validation policy")
+            replay = arguments.pop("core_metadata_replay", None)
+            if replay is not None:
+                from sdk_core_metadata_same_campaign import held_downstream_admission
+                if (arguments["family"] not in {"android-binary", "android-package", "android-validation", "android-metadata"}
+                        or "sdk_facade_metadata_admission" in admissions):
+                    raise ValueError("Core replay requires an Android collector and one Core policy")
+                admissions["sdk_facade_metadata_admission"] = held.enter_context(held_downstream_admission(
+                    replay, arguments["input_root"] / "product-resume-inputs/plan/impact-plan.json", policy,
+                    repository_root=arguments["repository_root"], trusted_workflow_sha=arguments["trusted_workflow_sha"],
+                    environ=os.environ, token=os.environ.get("GITHUB_TOKEN", ""),
+                    sdk_validation_tooling=arguments.get("sdk_validation_tooling"),
+                    sdk_apple_validation_policy=arguments.get("sdk_apple_validation_policy"), **semantic))
             result = {"matrix": matrix, "capture": capture, "collect": collect}[command](**arguments, **admissions, **semantic,
                 environ=os.environ, **({"token": os.environ.get("GITHUB_TOKEN", "")} if command != "matrix" else {}))
             if paired:

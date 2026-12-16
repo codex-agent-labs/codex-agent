@@ -13,7 +13,8 @@ if __package__:
 
 import product_reuse as products
 from products.inventory import (
-    canonical_json_bytes, read_regular_file_bytes, require_array,
+    canonical_json_bytes, load_canonical_json_bytes, read_regular_file_bytes, require_array,
+    require_exact_keys, verified_zip_contents,
     require_integer, require_sha256, require_string,
 )
 from products.signing_isolation import require_no_signing_secret
@@ -25,6 +26,62 @@ ANDROID_WORKFLOW_REFERENCE = f"{REPOSITORY}/{ANDROID_WORKFLOW}@reuse-authority"
 FIREBASE_JOB = "product-validation / android-runtime-evidence / firebase-arm64-runtime"
 ATTACH_JOB = "product-validation / android-runtime-evidence / attach-evidence"
 _OID = re.compile(r"[0-9a-f]{40}")
+
+
+def completed_validation_origin(completed_frozen, record, consumer, token):
+    """Bind an eligible validation receipt to the exact original in the native extension."""
+    from reuse_qualification import CompletedFrozenReuse
+    if type(completed_frozen) is not CompletedFrozenReuse:
+        raise ValueError("Android recovery requires a concrete completed verifier")
+    envelope = completed_frozen.envelope(record)
+    if envelope is None:
+        return None
+    receipt = envelope["receipt"]
+    if tuple(receipt[key] for key in ("product", "component", "phase", "target")) != (
+            "sdk", "sdk-android", "validation", "android"):
+        raise ValueError("Android recovery requires the exact validation receipt")
+    _, artifact, _ = completed_frozen.observe_extended_sdk(record, producer=consumer, token=token)
+    original, = (row for row in completed_frozen.sdk_extension()["spec"]["originals"]
+                 if products._identity(row) == products._identity(receipt))
+    return dict(producer=receipt["producer"], workflowSha=original["workflowSha"],
+        receiptSha256=envelope["receiptSha256"], artifactId=artifact["id"], artifactSha256=artifact["digest"])
+
+
+def completed_android_authority(origin, token):
+    """Read the protected job's own binding at the validation receipt's original attempt."""
+    producer, workflow = origin["producer"], origin["workflowSha"]
+    observed = products._observe_ci_producer_jobs({"firebase": producer}, jobs_by_phase={"firebase": FIREBASE_JOB},
+        trusted_workflow_sha=workflow, token=token)[0]
+    references = [row for row in observed["run"]["referenced_workflows"]
+                  if row["path"].split("@", 1)[0] == ANDROID_WORKFLOW_REFERENCE.split("@", 1)[0]]
+    if (len(references) != 1 or references[0]["path"] != ANDROID_WORKFLOW_REFERENCE
+            or references[0]["sha"] != workflow):
+        raise ValueError("Completed Android validation lacks its protected publisher")
+    name = f"codex-agent-ci-android-firebase-{producer['commit']}"
+    uploads = products.paginated_items(
+        f"https://api.github.com/repos/{REPOSITORY}/actions/runs/{producer['runId']}/artifacts", "artifacts", token)
+    matches = [row for row in uploads if row.get("name") == name and row.get("expired") is False]
+    if len(matches) != 1:
+        raise ValueError("Completed Android protected upload is missing or ambiguous")
+    with tempfile.TemporaryDirectory(prefix="android-authority-") as temporary:
+        artifact, archive = products._download_contract_ci_upload(matches[0]["id"], matches[0]["digest"],
+            name, producer, observed["run"], token, destination=Path(temporary).resolve() / "protected.zip")
+        products._require_artifact_job_window(observed, FIREBASE_JOB, artifact)
+        _, files, identity = verified_zip_contents(archive, retained_paths=("input-binding.json",),
+            max_retained_bytes=64 * 1024, allow_empty_members=True, **products._CATALOG_ZIP_LIMITS)
+        if identity["sha256"] != artifact["digest"]:
+            raise ValueError("Protected Android upload digest changed")
+        binding = require_exact_keys(load_canonical_json_bytes(files["input-binding.json"]),
+            {"schemaVersion", "kind", "candidateCommit", "candidateTree", "trustedSourceCommit",
+             "trustedSourceTree", "files"}, "Protected Firebase binding")
+        if (require_integer(binding["schemaVersion"], "Firebase binding schema") != 1
+                or binding["kind"] != "firebase-android-input-binding"
+                or binding["candidateCommit"] != producer["commit"] or binding["candidateTree"] != producer["tree"]
+                or any(not _OID.fullmatch(require_string(binding[key], key))
+                       for key in ("trustedSourceCommit", "trustedSourceTree"))):
+            raise ValueError("Protected Firebase binding differs from completed validation")
+        return {"schemaVersion": 1, "trustedAndroidWorkflowSha": workflow,
+            "trustedSourceCommit": binding["trustedSourceCommit"], "trustedSourceTree": binding["trustedSourceTree"]}
 
 
 def retained_android_evidence_origin(build_key, consumer, *, phase="validation"):

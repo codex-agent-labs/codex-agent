@@ -112,7 +112,7 @@ jobs:
       matrix: ${{ fromJSON(needs.sdk-core-validation-plan.outputs.sdk_matrix || '{"include":[]}') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
-    steps:
+    steps: &sdk_core_validation_steps
       - id: checkout-2
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -205,8 +205,106 @@ jobs:
           sdk-apple-validation-policy: ${{ steps.tooling.outputs.apple-policy }}
           native-compiler-archive: ${{ steps.native-archive.outputs.native_compiler_archive }}
 
-  sdk-collect-13:
+  # GitHub cancels a worker it cannot give a machine; ask again for exactly those.
+  sdk-core-validation-lost-1:
     needs: [sdk-core-validation-plan, sdk-core-validation]
+    if: >-
+      always() && !cancelled() && (needs.sdk-core-validation.result == 'cancelled' || needs.sdk-core-validation.result == 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      sdk_matrix: ${{ steps.lost.outputs.sdk_matrix }}
+    steps:
+      - id: checkout-5
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-5.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-5 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-5-retry
+        if: ${{ !cancelled() && steps.checkout-5.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - id: lost
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          WORKER_MATRIX: ${{ needs.sdk-core-validation-plan.outputs.sdk_matrix }}
+          WORKER_PREFIX: 'product-validation / sdk-core-validation-wave / '
+        run: python3 -B -c 'from ci.sdk_native_continuation import request_lost_workers; request_lost_workers()'
+
+  sdk-core-validation-retry-1:
+    name: sdk-core-validation-${{ matrix.target }}
+    needs: [sdk-core-validation-plan, sdk-core-validation-lost-1]
+    if: always() && !cancelled() && needs.sdk-core-validation-lost-1.outputs.sdk_matrix != ''
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.sdk-core-validation-lost-1.outputs.sdk_matrix || '{"include":[]}') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps: *sdk_core_validation_steps
+
+  # GitHub cancels a worker it cannot give a machine; ask again for exactly those.
+  sdk-core-validation-lost-2:
+    needs: [sdk-core-validation-plan, sdk-core-validation, sdk-core-validation-retry-1]
+    if: >-
+      always() && !cancelled() && (needs.sdk-core-validation-retry-1.result == 'cancelled' || needs.sdk-core-validation-retry-1.result == 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      sdk_matrix: ${{ steps.lost.outputs.sdk_matrix }}
+    steps:
+      - id: checkout-6
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-6.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-6 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-6-retry
+        if: ${{ !cancelled() && steps.checkout-6.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - id: lost
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          WORKER_MATRIX: ${{ needs.sdk-core-validation-plan.outputs.sdk_matrix }}
+          WORKER_PREFIX: 'product-validation / sdk-core-validation-wave / '
+        run: python3 -B -c 'from ci.sdk_native_continuation import request_lost_workers; request_lost_workers()'
+
+  sdk-core-validation-retry-2:
+    name: sdk-core-validation-${{ matrix.target }}
+    needs: [sdk-core-validation-plan, sdk-core-validation-lost-2]
+    if: always() && !cancelled() && needs.sdk-core-validation-lost-2.outputs.sdk_matrix != ''
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.sdk-core-validation-lost-2.outputs.sdk_matrix || '{"include":[]}') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps: *sdk_core_validation_steps
+
+  sdk-collect-13:
+    needs: [sdk-core-validation-plan, sdk-core-validation, sdk-core-validation-retry-1, sdk-core-validation-retry-2]
     if: >-
       always() && fromJSON(inputs.planOutputs).event_authorized == 'true' &&
       fromJSON(inputs.planOutputs).remote_build_authorized == 'true' &&
@@ -291,7 +389,7 @@ jobs:
           sdk-worker-job-name: product-validation / sdk-core-validation-wave / sdk-core-validation-{target}
 
   sdk-core-validation-result:
-    needs: [sdk-core-validation-plan, sdk-core-validation, sdk-collect-13]
+    needs: [sdk-core-validation-plan, sdk-core-validation, sdk-collect-13, sdk-core-validation-retry-1, sdk-core-validation-retry-2]
     if: >-
       always() && fromJSON(inputs.planOutputs).event_authorized == 'true' &&
       fromJSON(inputs.planOutputs).remote_build_authorized == 'true' &&

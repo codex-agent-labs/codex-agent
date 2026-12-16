@@ -15,6 +15,7 @@ from products.inventory import (canonical_json_bytes, load_canonical_json_bytes,
     require_sha256, sha256_bytes)
 from products.receipt import validate_phase_receipt
 from products.signing_isolation import require_no_signing_secret
+from reuse_qualification import completed_frozen_options
 from sdk_facade_metadata_original import _context
 
 
@@ -23,7 +24,7 @@ def prepare(plan, discovery, before_state, worker_root, requests_root, destinati
         metadata_artifact_id, metadata_artifact_sha256, metadata_original_context,
         sdk_inputs_artifact_id, sdk_inputs_artifact_sha256, trusted_workflow_sha,
         sdk_validation_tooling, native_compiler_archives, keyring, keys_directory,
-        repository_root, environ, token, sdk_apple_validation_policy=None):
+        repository_root, environ, token, sdk_apple_validation_policy=None, completed_frozen_policy=None):
     """Pin the current Core receipt candidate, then rebuild independent raw policy.
 
     The downloaded tree is only a receipt candidate. The Core holder must
@@ -57,15 +58,21 @@ def prepare(plan, discovery, before_state, worker_root, requests_root, destinati
             receipt["producer"] != product_reuse._consumer(current, environ)["producer"]):
         raise ValueError("Fresh Core receipt is not from the authorized current campaign")
     before = regular_file_inventory(worker, allow_empty=True)
-    sdk_core_metadata_bootstrap.prepare(plan, discovery, before_state, requests_root,
-        destination, expected_build_key=expected_metadata_build_key,
-        sdk_inputs_artifact_id=sdk_inputs_artifact_id,
-        sdk_inputs_artifact_sha256=sdk_inputs_artifact_sha256,
-        trusted_workflow_sha=trusted_workflow_sha,
-        sdk_validation_tooling=sdk_validation_tooling,
-        native_compiler_archives=native_compiler_archives,
-        keyring=keyring, keys_directory=keys_directory, repository_root=root,
-        environ=environ, token=token, sdk_apple_validation_policy=sdk_apple_validation_policy)
+    if sdk_apple_validation_policy is not None:
+        sdk_apple_validation_policy = product_reuse._canonical_control(
+            sdk_apple_validation_policy, "Core metadata caller Apple validation policy")
+    options = dict(plan=plan, repository_root=root, completed_frozen_policy=completed_frozen_policy)
+    with completed_frozen_options(options) as semantic:
+        sdk_core_metadata_bootstrap.prepare(plan, discovery, before_state, requests_root,
+            destination, expected_build_key=expected_metadata_build_key,
+            sdk_inputs_artifact_id=sdk_inputs_artifact_id,
+            sdk_inputs_artifact_sha256=sdk_inputs_artifact_sha256,
+            trusted_workflow_sha=trusted_workflow_sha,
+            sdk_validation_tooling=sdk_validation_tooling,
+            native_compiler_archives=native_compiler_archives,
+            keyring=keyring, keys_directory=keys_directory, repository_root=root,
+            environ=environ, token=token, sdk_apple_validation_policy=sdk_apple_validation_policy,
+            **semantic)
     if (regular_file_inventory(worker, allow_empty=True) != before or
             read_regular_file_bytes(receipt_path, max_bytes=PRODUCT_JSON_LIMIT,
                                     reject_symlink_parents=True) != raw):
@@ -87,6 +94,7 @@ def main(argv=None):
         parser.add_argument("--" + name, required=True)
     for name in ("metadata-artifact-id", "sdk-inputs-artifact-id"):
         parser.add_argument("--" + name, type=int, required=True)
+    parser.add_argument("--completed-frozen-policy", type=Path)
     parser.add_argument("--sdk-apple-validation-policy", type=Path)
     parser.add_argument("--native-compiler-archive", action="append", default=[], metavar="TARGET=PATH")
     args = vars(parser.parse_args(argv))

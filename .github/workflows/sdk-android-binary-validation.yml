@@ -312,6 +312,7 @@ jobs:
           core14-metadata-receipt-sha256: ${{ fromJSON(inputs.metadataWave).outputs.metadata_receipt_sha256 }}
           core14-metadata-artifact-id: ${{ fromJSON(inputs.metadataWave).outputs.metadata_artifact_id }}
           core14-metadata-artifact-sha256: ${{ fromJSON(inputs.metadataWave).outputs.metadata_artifact_sha256 }}
+          core14-plan: ${{ steps.core14.outputs.plan-path }}
           core14-replay-policy: ${{ steps.core14.outputs.replay-policy }}
           core14-original-context: ${{ steps.core14.outputs.original-context }}
           sdk-validation-tooling: ${{ steps.tooling.outputs.tooling-policy }}
@@ -377,6 +378,7 @@ jobs:
         uses: ./.github/actions/collect-runtime-wave
         with:
           plan-directory: ${{ steps.tooling.outputs.plan-directory }}
+          core-metadata-replay: ${{ fromJSON(inputs.metadataWave).outputs.core_replay }}
           product: sdk
           sdk-family: android-binary
           plan-id: ${{ fromJSON(inputs.planOutputs).plan_id }}
