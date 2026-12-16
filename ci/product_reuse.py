@@ -1277,10 +1277,16 @@ def _matching_ci_jobs(jobs, name, *, expected_build_key=None):
         "product-validation / product-contracts",
         "product-validation / contract-validation / product-contracts",
     } else None
-    return [job for job in jobs if job.get("name") in names or (
+    matches = [job for job in jobs if job.get("name") in names or (
         matrix_name is not None and type(job.get("name")) is str
         and matrix_name.fullmatch(job["name"]) is not None
     )]
+    if len(matches) < 2:
+        return matches
+    # A request GitHub never gave a machine produced nothing and may be repeated
+    # under the same name. Any two jobs that really ran remain ambiguous.
+    from sdk_native_continuation import acquired_requests
+    return acquired_requests(matches)
 
 
 _CI_OBSERVATIONS = ContextVar("original_ci_observation_batch", default=None)

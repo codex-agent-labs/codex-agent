@@ -123,6 +123,77 @@ def forward_routing(locator, outputs):
     return state
 
 
+def never_acquired(job):
+    """True only for a completed job that no runner ever picked up."""
+    return (type(job) is dict and job.get("status") == "completed" and job.get("conclusion") == "cancelled"
+            and job.get("runner_id") in (0, None) and not job.get("runner_name") and job.get("steps") == [])
+
+
+def acquired_requests(jobs):
+    """Drop unacquired requests beside another request of the same job; keep one if all were lost."""
+    started = [job for job in jobs if not never_acquired(job)]
+    return started or jobs[-1:]
+
+
+def lost_rows(matrix, jobs, *, prefix="product-validation / "):
+    """Return the elected rows whose every request so far was never acquired."""
+    import product_reuse as products
+    rows = matrix.get("include") if type(matrix) is dict and set(matrix) == {"include"} else None
+    if type(rows) is not list or not rows or any(type(row) is not dict for row in rows):
+        raise ValueError("Lost-runner election requires its original worker matrix")
+    lost = []
+    for row in rows:
+        key = require_sha256(row.get("buildKey"), "Lost-runner worker key")
+        # Core workers live in their own child workflow, under a name without the extra "sdk-".
+        name = "{component}-{phase}-{target}" if row.get("component") == "sdk-core" else "sdk-{component}-{phase}-{target}"
+        matches = products._matching_ci_jobs(jobs, prefix + name.format(**row), expected_build_key=key)
+        if len(matches) != 1:
+            raise ValueError("Lost-runner worker is missing or ambiguous")
+        if never_acquired(matches[0]):
+            lost.append(row)
+    return {"include": lost}
+
+
+def request_lost_workers():
+    """Elect a second request for workers GitHub never gave a machine.
+
+    GitHub cancels a hosted job after about 15 minutes when none is free. This
+    routes work only; the collector still authenticates every upload.
+    """
+    import product_reuse as products
+    run = require_integer(int(os.environ["GITHUB_RUN_ID"]), "Lost-runner run", 1)
+    attempt = require_integer(int(os.environ["GITHUB_RUN_ATTEMPT"]), "Lost-runner attempt", 1)
+    jobs = products.paginated_items(
+        f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{run}/attempts/{attempt}/jobs",
+        "jobs", os.environ["GITHUB_TOKEN"])
+    lost = lost_rows(json.loads(os.environ["WORKER_MATRIX"]), jobs,
+                     prefix=os.environ.get("WORKER_PREFIX", "product-validation / "))
+    for row in lost["include"]:
+        print(f"::warning::[lost-runner] requesting {row['component']} {row['phase']} {row['target']} again on {row['runner']}")
+    github_output(Path(os.environ["GITHUB_OUTPUT"]), {
+        "sdk_matrix": canonical_json_bytes(lost).decode().strip() if lost["include"] else ""})
+
+
+def _after_lost_runners(needs, name, workers):
+    """Use the last repeated request when GitHub gave the first ones no machine.
+
+    A worker that ran and failed makes the result "failure", which no repeat can
+    replace. The collector still requires every elected upload to be complete.
+    """
+    for number in ("1", "2"):
+        repeated = needs.get(f"{name}-retry-{number}")
+        if repeated is None:
+            continue
+        repeated = _job(needs, f"{name}-retry-{number}")
+        if repeated["result"] == "skipped":
+            break
+        if workers["result"] not in ("cancelled", "failure"):
+            raise ValueError("Workers were requested again without a lost runner")
+        if workers["result"] == "cancelled":
+            workers = repeated
+    return workers
+
+
 def select_native_state(needs, *, stage):
     """Return a collected locator or the exact unchanged parent after final gates.
 
@@ -158,6 +229,7 @@ def select_native_state(needs, *, stage):
             workers = native
         elif native["result"] != "skipped":
             raise ValueError("Unexpected native iOS worker without its planned election")
+    workers = _after_lost_runners(needs, workers_name, workers)
     preparation = _job(needs, "sdk-native-prepare") if stage == "package" else None
     apple_signing = tuple(_job(needs, name) for name in
         ("sdk-apple-signing-prepare", "sdk-apple-validation-attestation")) if stage == "ios-validation" else ()
