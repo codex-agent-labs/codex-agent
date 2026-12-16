@@ -500,7 +500,7 @@ class RequalifiedFrozenReuseTest(unittest.TestCase):
         owner = frozen["request"]["pullRequest"]
         self.assertEqual({owner}, {value["pullRequest"] for value in (
             frozen["requalification"]["stateSource"]["producer"], frozen["requalification"]["signedSource"]["producer"],
-            original["receipt"]["producer"], sdk["producer"], sdk["sdkInputs"]["source"]["producer"],
+            original["receipt"]["producer"], sdk["source"]["producer"], sdk["contractControls"]["producer"],
             *(row["receipt"]["producer"] for row in frozen["requalification"]["currentOriginals"]))})
         commit, tree = "c" * 40, "d" * 40
         answers = {"commits": {"sha": commit, "tree": {"sha": tree}},

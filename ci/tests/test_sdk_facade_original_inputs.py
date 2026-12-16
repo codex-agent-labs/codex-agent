@@ -314,6 +314,13 @@ class OriginalFacadeInputsTest(unittest.TestCase):
                     stack.enter_context(patch.object(inputs, "capture_sdk_facade_validation_upload", side_effect=capture))
                     with (self.fresh_call() if fresh else self.call()):
                         pass
+            # A collected extension (schema 4) names its originals the same way.
+            for schema, selected in ((2, True), (3, True), (4, True), (1, False), (5, False)):
+                with self.subTest(schema=schema):
+                    spec["schemaVersion"] = schema
+                    origin = inputs._retained_validation_origin(raw, self.producer)
+                    self.assertEqual(123 if selected else None, origin and origin["artifact_id"])
+            spec["schemaVersion"] = 4
             spec["completedPhases"][0]["receiptSha256"] = "sha256:" + "0" * 64
             with self.assertRaisesRegex(ValueError, "exact selected receipt"):
                 inputs._retained_validation_origin(raw, self.producer)

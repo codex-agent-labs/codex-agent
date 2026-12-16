@@ -64,13 +64,22 @@ class SdkWorkflowTest(unittest.TestCase):
              "jobId": 116893614838},
             locator.RETAINED_PARITY_SOURCE)
 
-    def test_current_completion_is_a_root_that_pins_only_the_ios_binary(self):
-        """Every later SDK phase is recovered from its upload until an extension qualifies it."""
+    def test_current_completion_extends_the_root_with_campaign_100_phases(self):
+        """The four native validations campaign 100 could not finish stay unpinned and are built again."""
         spec = json.loads((Path(__file__).parent / "data/requalified-sdk-completed-resume.json").read_bytes())
-        self.assertEqual((1, "sdk-collect-3", 51), (spec["schemaVersion"], spec["sourceRole"], spec["retainedPhaseCount"]))
-        self.assertEqual(("sdk", "sdk-ios", "binary", "ios"),
-            tuple(spec["completedPhase"][field] for field in ("product", "component", "phase", "target")))
-        self.assertNotIn("completedPhases", spec)
+        self.assertEqual((4, "product-validation / sdk-collect-7", 49822953741, 17050849374, 153805530672),
+            (spec["schemaVersion"], spec["source"]["jobName"], spec["source"]["producer"]["runId"],
+             spec["source"]["artifactId"], spec["source"]["jobId"]))
+        # The iOS binary stays pinned by the parent root; it is not qualified twice.
+        self.assertEqual((16940212311, 49669224369), (spec["parent"]["artifactId"], spec["parent"]["runId"]))
+        hosts = {f"{system}-{machine}" for system in ("linux", "macos") for machine in ("arm64", "x64")} | {"windows-x64"}
+        unfinished = {("cpp", "macos-arm64"), ("cpp", "windows-x64"), ("dart", "macos-arm64"), ("rust", "macos-arm64")}
+        languages = ("cpp", "csharp", "dart", "python", "rust")
+        expected = ({(name, "package", "desktop") for name in languages} | {("csharp", "binary", "desktop"), ("sdk-ios", "package", "ios")}
+            | {("javascript", phase, "node") for phase in ("package", "validation", "metadata")}
+            | {(name, "validation", host) for name in languages for host in hosts if (name, host) not in unfinished})
+        for rows in (spec["completedPhases"], spec["originals"]):
+            self.assertEqual(sorted(expected), sorted((row["component"], row["phase"], row["target"]) for row in rows))
 
     def test_updated_raw_report_pins_preserve_authenticated_content(self):
         import sdk_apple_upload_locator as locator

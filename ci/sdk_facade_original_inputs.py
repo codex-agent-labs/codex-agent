@@ -58,7 +58,7 @@ def _retained_validation_origin(raw, consumer):
     spec = load_canonical_json_bytes(git_regular_blob_bytes(
         Path(__file__).resolve().parents[1], consumer["commit"],
         "ci/tests/data/requalified-sdk-completed-resume.json", max_bytes=16 * 1024 * 1024))
-    if spec.get("schemaVersion") not in (2, 3):
+    if spec.get("schemaVersion") not in (2, 3, 4):
         return None
     fields = ("product", "component", "phase", "target")
     matches = [row for row in spec["completedPhases"]
