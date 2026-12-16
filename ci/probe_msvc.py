@@ -19,7 +19,7 @@ project_cpp_capability_linkage(src); f=src/'tests/native_loader_fixture.cpp'; f.
 sdk=src/'native'/C; dummy=out/'placeholder.json'; dummy.write_text('{}\n')
 e={**env,'PATH':str(sdk/'bin')+os.pathsep+env.get('PATH',env.get('Path',''))}
 if not run('cmake','-S',src,'-B',out/'b','-DCMAKE_BUILD_TYPE=Release','-DCODEX_AGENT_CPP_BUILD_TESTS=ON','-DCODEX_AGENT_CPP_PACKAGE_ONLY=OFF','-DCODEX_AGENT_CPP_INSTALL_PACKAGE=OFF',f'-DCodexAgent_C_SDK_ROOT={sdk}','-DCodexAgent_NATIVE_CLASSIFIER='+C,f'-DCodexAgent_CANONICAL_API_REPORT={dummy}',f'-DCodexAgent_C_ABI_BOOTSTRAP_EVIDENCE={dummy}',e=e):
-    run('cmake','--build',out/'b','--config','Release','--','-k','0',e=e)
+    run('cmake','--build',out/'b','--config','Release',*(['--','-k','0'] if WIN else ['--parallel','3']),e=e)
     V='^'+VALUE+'$'
     for flag in ('-E','-R'): run('ctest','--test-dir',out/'b','-C','Release','--parallel','1','--output-on-failure','--no-tests=error',flag,V,'--output-junit',out/('suite'+flag+'.xml'),e=e,must=False)
     empty=[str(p) for p in (out/'b/Testing').rglob('*') if p.is_file() and not p.stat().st_size]; print('EMPTY FILES',empty,flush=True); bad+=len(empty)
