@@ -100,7 +100,8 @@ class SdkIosMetadataWorkflowTest(unittest.TestCase):
 
     def test_collection_waits_for_failed_worker_and_preserves_exact_wave(self):
         job = self.job('sdk-collect-10')
-        self.assertEqual({'plan', 'sdk-plan', PARENT, 'sdk-checkpoint-9', 'sdk-ios-metadata-plan', 'sdk-ios-metadata'}, self.needs(job))
+        self.assertEqual({'plan', 'sdk-plan', PARENT, 'sdk-checkpoint-9', 'sdk-ios-metadata-plan', 'sdk-ios-metadata',
+                          'sdk-ios-metadata-retry-1', 'sdk-ios-metadata-retry-2'}, self.needs(job))
         condition = self.condition(job)
         self.assertIn('always()', condition)
         self.assertIn("needs.sdk-ios-metadata-plan.outputs.sdk_workers_required == 'true'", condition)
@@ -112,7 +113,8 @@ class SdkIosMetadataWorkflowTest(unittest.TestCase):
 
     def test_saved_terminal_executes_real_selector_and_never_publishes_failure(self):
         job = self.job('sdk-ios-metadata-result')
-        names = {'plan', PARENT, 'sdk-ios-metadata-plan', 'sdk-ios-metadata', 'sdk-collect-10'}
+        names = {'plan', PARENT, 'sdk-ios-metadata-plan', 'sdk-ios-metadata', 'sdk-collect-10',
+                 'sdk-ios-metadata-retry-1', 'sdk-ios-metadata-retry-2'}
         self.assertEqual(names, self.needs(job))
         self.assertNotIn('sdk_workers_required', self.condition(job))
         match = re.search(r"(?ms)^          python3 - <<'PY'\n(.*?)^          PY$", job)
