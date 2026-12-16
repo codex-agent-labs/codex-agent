@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 QUOTA_HEADROOM_MINUTES = 65
 JOBS = {
+    'product-validation.yml': {'sdk-apple-validation-attestation': 95, 'android-sdk-apk': 125},
     'desktop-runtime-evidence.yml': {'retained-native-source': 95},  # 9.5.1 retired the linux-arm64 lane jobs
     'contract-validation.yml': {'contract-continuation': 125},
     'approved-reuse.yml': {'frozen': 125},

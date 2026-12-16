@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "ci"))
 
 import product_reuse as products
 from impact import evaluate_remote_build_authorization, require_oid
+from producer_scope import OWNER_PULL_REQUESTS
 from products.inventory import (
     canonical_json_bytes, git_regular_blob_bytes, load_json_bytes,
     read_regular_file_bytes, run_git,
@@ -131,13 +132,13 @@ CONTROL_FILES = CORRECTED_FILES | PRODUCT_CORRECTION_FILES | NEW_FILES | {
 CONTROL_FILES |= REUSE_FIXED_FILES | SDK_CONTROL_FILES | REFERENCE_TRANSPORT_FILES
 CONTROL_FILES |= CACHE_FIXED_FILES
 
-# Current signed Runtime closure from 39745656910/1: this source ancestor has
-# the exact c8400811 producer tree and is present in fresh full branch checkouts.
-# Original receipt/signature gates retain c8400811; no full-head acceptance.
-SDK_FROZEN_REVISION = "ca7dd6d02193df66c1bcba9867255321e74a1fe6"
+# Current signed Runtime closure from 49450360981/5 (D39 re-pin): this source ancestor has
+# the exact 80e6ddd8 producer tree and is present in fresh full branch checkouts.
+# Original receipt/signature gates retain 80e6ddd8; no full-head acceptance.
+SDK_FROZEN_REVISION = "748466a65d5aa538a634f7c57242a8f1210d0c6a"
 SDK_REGISTRY = "ci/products/registry.py"
 # Reviewed SDK package selector; non-SDK inventories remain frozen.
-SDK_SELECTION_REVISION = "65c8300ee0b85f8fcc48860c522ef44d057a091c"
+SDK_SELECTION_REVISION = "cd63929460f6ea5fdcaef76a54d5e11955cd4386"
 SDK_SELECTOR = "ci/products/selection.py"
 # Exact reviewed caller syntax only; actual PR authorization remains below.
 SDK_RECOVERY_CALLER = (
@@ -314,11 +315,14 @@ def verify_recovery_acceptance(repository_root, trusted_workflow_sha, *, token, 
         max_bytes=16 * 1024 * 1024, reject_symlink_parents=True))
     request = payload["pull_request"]
     base, head = request["base"]["sha"], request["head"]["sha"]
+    number = payload.get("number")
+    if type(number) is not int or number not in OWNER_PULL_REQUESTS:
+        raise ValueError("Recovery pull request is not a reviewed owner")
     if run_git(candidate, "rev-list", "--parents", "-n", "1", "HEAD").split() != [commit, base, head]:
         raise ValueError("Recovery tested merge does not bind the actual event base/head")
     authorized, _, _ = evaluate_remote_build_authorization(
         event="pull_request", event_payload=payload, repository=BASELINE_PRODUCER["repository"],
-        pull_request=31, base_commit=base, head_commit=head, validation_commit=commit,
+        pull_request=number, base_commit=base, head_commit=head, validation_commit=commit,
         validation_tree=run_git(candidate, "rev-parse", "HEAD^{tree}").strip(),
         github_ref=environ.get("GITHUB_REF"), github_sha=commit, dispatch_approved=False,
     )

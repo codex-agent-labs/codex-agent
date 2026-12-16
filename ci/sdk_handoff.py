@@ -125,7 +125,7 @@ def _owner_pinned_sdk_sources(completed_frozen, source, runtime_source, current)
     if current['event'] not in producer_scope.CONSUMER_EVENTS or any(
             not isinstance(value['producer'], dict)
             or value['producer'].get('event') != 'pull_request'
-            or value['producer'].get('pullRequest') != producer_scope.PINNED_PULL_REQUEST
+            or value['producer'].get('pullRequest') not in producer_scope.OWNER_PULL_REQUESTS
             for value in (source, runtime_source)):
         return False
     from sdk_workflow import retained_sdk_input_source

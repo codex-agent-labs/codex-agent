@@ -13,6 +13,7 @@ from products.inventory import (
     canonical_json_bytes, load_canonical_json_bytes, load_json_bytes, require_exact_keys,
     require_relative_path, require_sha256, sha256_bytes, validate_file_record,
 )
+from producer_scope import OWNER_PULL_REQUESTS
 from products.receipt import validate_phase_receipt, validate_producer
 from products.registry import PHASE_INSTANCE_IDS, PhaseInstanceId
 from sdk_phase import CHECKPOINT_ROUTES, SDK_FAMILY_INSTANCES
@@ -236,7 +237,7 @@ def observe_original(original, receipt, token, *, native_locator=None, _fresh_ob
     receipt = validate_phase_receipt(receipt)
     producer = validate_producer(receipt["producer"])
     if (producer["repository"] != "codex-agent-labs/codex-agent" or producer["event"] != "pull_request"
-            or producer["pullRequest"] != 31 or producer["workflowPath"] != ".github/workflows/ci.yml"):
+            or producer["pullRequest"] not in OWNER_PULL_REQUESTS or producer["workflowPath"] != ".github/workflows/ci.yml"):
         raise ValueError("Incremental original changes its approved repository or PR scope")
     instance = _identity(receipt)
     if instance.product != "sdk" or instance not in PHASE_INSTANCE_IDS:
@@ -280,7 +281,7 @@ def observe_source(source, token, *, contract=False, native_locator=None, _fresh
     import reuse_qualification as native
     producer = validate_producer(source["producer"])
     if (producer["repository"] != native.REPOSITORY or producer["event"] != "pull_request"
-            or producer["pullRequest"] != 31 or producer["workflowPath"] != ".github/workflows/ci.yml"):
+            or producer["pullRequest"] not in OWNER_PULL_REQUESTS or producer["workflowPath"] != ".github/workflows/ci.yml"):
         raise ValueError("Incremental source changes its approved producer scope")
     if contract:
         job, prefix = ("product-validation / contract-validation / contract-attestation",
@@ -2209,7 +2210,7 @@ def discover_historical_checkpoint(history, current_policy, *, root, consumer, t
     require_exact_keys(consumer, {"kind", "producer"}, "Historical discovery consumer")
     producer = validate_producer(consumer["producer"])
     if (consumer["kind"] != "ci" or producer["repository"] != native.REPOSITORY
-            or producer["event"] != "pull_request" or producer["pullRequest"] != 31
+            or producer["event"] != "pull_request" or producer["pullRequest"] not in OWNER_PULL_REQUESTS
             or producer["workflowPath"] != ".github/workflows/ci.yml"
             or history["consumerCommit"] != current_policy["consumerCommit"]
             or history["currentOwner"]["bootstrap"] != current_policy.get("sdkCompletion")):
@@ -2509,7 +2510,7 @@ def _collector_control_source(source):
         "artifactSha256", "artifactBytes", "inventoryCommit", "referenceControlSha256"}, "Collector control source")
     producer = validate_producer(source["producer"])
     if (producer["repository"] != native.REPOSITORY or producer["event"] != "pull_request"
-            or producer["pullRequest"] != 31 or producer["workflowPath"] != ".github/workflows/ci.yml"
+            or producer["pullRequest"] not in OWNER_PULL_REQUESTS or producer["workflowPath"] != ".github/workflows/ci.yml"
             or type(source["jobName"]) is not str or source["jobName"] not in _COLLECTED_WAVES
             or source["inventoryCommit"] != producer["commit"]):
         raise ValueError("Collector controls require their exact registered source")

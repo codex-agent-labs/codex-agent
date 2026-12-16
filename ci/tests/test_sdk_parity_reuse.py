@@ -409,6 +409,53 @@ class DiscoveryTest(unittest.TestCase):
                     completion._completed_parity(Path(temporary), "e" * 40, {"phases": ROWS}, path, None, "t",
                                                  admitted_scope=scope)
 
+    def test_owner_pinned_originals_come_only_from_reviewed_pull_requests(self):
+        import sdk_android_evidence_capture as capture
+        from ci import sdk_candidate_catalog as catalog
+        sha, pin = "sha256:" + "7" * 64, {"artifactId": 1, "artifactSha256": "sha256:" + "7" * 64, "runId": 2,
+            "runAttempt": 1, "signerCommit": "a" * 40, "sourceCommit": "a" * 40}
+
+        def producer(number):
+            return {"repository": REPO, "workflowPath": producer_scope.CI_WORKFLOW, "commit": COMMIT, "tree": TREE,
+                    "event": "pull_request", "pullRequest": number, "runId": RUN, "runAttempt": 1}
+
+        def row(number):
+            return {"producer": producer(number), "workflowSha": PUBLISHER, "jobId": 90, "artifactId": 71,
+                    "artifactSha256": sha, "planSha256": sha}
+
+        def parity(number):
+            policy = {"schemaVersion": 1, "kind": "completed-sdk-parity", "producer": producer(number),
+                      "workflowSha": PUBLISHER, "jobId": 90, "artifactId": 71, "artifactSha256": sha}
+            with tempfile.TemporaryDirectory() as temporary:
+                path = Path(temporary).resolve() / "policy.json"
+                path.write_bytes(canonical_json_bytes(policy))
+                with patch.object(completion.products, "_observe_ci_producer_jobs", side_effect=LookupError("admitted")):
+                    try:
+                        completion._completed_parity(Path(temporary), "e" * 40, {"phases": ROWS}, path, None, "t")
+                    except LookupError:
+                        pass
+
+        checks = {
+            "parity": parity,
+            "catalog": lambda number: catalog._parity_selection({"schemaVersion": 1, "producer": producer(number),
+                "trustedWorkflowSha": PUBLISHER, "jobId": 90, "artifactId": 71, "artifactSha256": sha,
+                "artifactBytes": 1, "phaseIdentitiesSha256": sha}),
+            "installed": lambda number: capture.validate_installed_consumer_policy(canonical_json_bytes({
+                "schemaVersion": 1, "kind": "completed-installed-consumers", "sdkCompletion": pin,
+                "originals": {sorted(capture._INSTALLED)[0]: row(number)}})),
+            "source": lambda number: capture.validate_source_validation_policy(canonical_json_bytes({
+                "schemaVersion": 1, "kind": "completed-source-validations", "sdkCompletion": pin,
+                "runtimeCompletion": pin, "originals": {sorted(capture._SOURCE_WORKFLOWS)[0]: row(number)}})),
+        }
+        for name, check in checks.items():
+            for number in (31, 40, 41):
+                with self.subTest(check=name, number=number):
+                    if number in producer_scope.OWNER_PULL_REQUESTS:
+                        check(number)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "scope|approved PR"):
+                            check(number)
+
 
 class GitControlTreeTest(unittest.TestCase):
     def git(self, root, *args):

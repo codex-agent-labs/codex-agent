@@ -36,6 +36,7 @@ from products.sdk_android_observation import SUBMISSION_FILES
 from products.sdk_compatibility import load_sdk_compatibility_request
 from products.sdk_maven import MAVEN_GROUPS
 from impact import validate_remote_build_authorization
+from producer_scope import OWNER_PULL_REQUESTS
 from receipt import INPUT_NAMES, create_receipt, validate_receipt, write_json
 from reuse import download_artifact
 
@@ -1220,7 +1221,7 @@ def validate_installed_consumer_policy(raw):
         producer = products.validate_producer(row["producer"])
         if (producer["repository"] != "codex-agent-labs/codex-agent"
                 or producer["workflowPath"] != ".github/workflows/ci.yml"
-                or producer["event"] != "pull_request" or producer["pullRequest"] != 31):
+                or producer["event"] != "pull_request" or producer["pullRequest"] not in OWNER_PULL_REQUESTS):
             raise ValueError("Installed consumer original changes the approved PR scope")
         if type(row["workflowSha"]) is not str or products._OID.fullmatch(row["workflowSha"]) is None:
             raise ValueError("Installed consumer workflow must be immutable")
@@ -1402,7 +1403,7 @@ def validate_source_validation_policy(raw):
         producer = products.validate_producer(row["producer"])
         if (producer["repository"] != "codex-agent-labs/codex-agent"
                 or producer["workflowPath"] != ".github/workflows/ci.yml"
-                or producer["event"] != "pull_request" or producer["pullRequest"] != 31
+                or producer["event"] != "pull_request" or producer["pullRequest"] not in OWNER_PULL_REQUESTS
                 or type(row["workflowSha"]) is not str or products._OID.fullmatch(row["workflowSha"]) is None):
             raise ValueError("Source validation original changes its approved producer/workflow scope")
         for field in ("jobId", "artifactId"):

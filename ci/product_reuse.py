@@ -1179,7 +1179,9 @@ def _runtime_prior_workflow_sha(run, current_sha):
                              # S95, PR 40 originals from runs 49324359246 through 49450360981.
                              "7d380a87d16f84c738110b61d720e1ee929ee14e",
                              # S98, PR 40 originals from run 49711424296.
-                             "b35a5fb7b9ac25a3e9d0f44f9973ab652f7567f2")):
+                             "b35a5fb7b9ac25a3e9d0f44f9973ab652f7567f2",
+                             # S99, PR 40 originals from run 49750082908.
+                             "b01bfb3afac818ce8332479a88ab711bdb63a74d")):
         try:
             _require_ci_workflow_reference(run,
                 f"codex-agent-labs/codex-agent/.github/workflows/product-validation.yml@{sha}", sha)
@@ -1386,11 +1388,11 @@ def _fresh_ci_observation(producer, token):
     """One invocation's independent reads; callers retain their own role gates."""
     from products.restore import bounded_verify
     producer = load_canonical_json_bytes(canonical_json_bytes(validate_producer(producer)))
-    # PR-31 originals are owner-pinned identities; otherwise only the executing
+    # Reviewed owner PRs supply pinned identities; otherwise only the executing
     # run's own PR scope may be observed (same-run checkpoints of a new PR).
     if ((producer["repository"], producer["workflowPath"], producer["event"]) != (
             "codex-agent-labs/codex-agent", ".github/workflows/ci.yml", "pull_request")
-            or producer["pullRequest"] not in {31, producer_scope.current_pull_request(os.environ)}):
+            or producer["pullRequest"] not in {*producer_scope.OWNER_PULL_REQUESTS, producer_scope.current_pull_request(os.environ)}):
         raise ValueError("Fresh checkpoint observation requires its exact CI producer")
     base = f"https://api.github.com/repos/{producer['repository']}"
     attempt = f"{base}/actions/runs/{producer['runId']}/attempts/{producer['runAttempt']}"
@@ -1477,7 +1479,7 @@ def _observe_ci_producer_jobs(
     attempts: dict[tuple[int, int], dict[str, Any]] = {}
     for phase in jobs_by_phase:
         producer = validate_producer(producers[phase], f"Contract {phase} producer")
-        if native_job_id is not None and (producer["event"] != "pull_request" or producer["pullRequest"] != 31):
+        if native_job_id is not None and (producer["event"] != "pull_request" or producer["pullRequest"] not in producer_scope.OWNER_PULL_REQUESTS):
             raise ValueError("Native original lookup changes its authenticated PR scope")
         if (producer["repository"] != repository
                 or producer["workflowPath"] != ".github/workflows/ci.yml"
@@ -8902,7 +8904,7 @@ def _authenticate_runtime_original_reference_source(plan, producer, source, *,
         from reuse_qualification import CompletedFrozenReuse
         import producer_scope
         owner_pinned = (type(pinned) is CompletedFrozenReuse and original["event"] == "pull_request"
-                        and original["pullRequest"] == producer_scope.PINNED_PULL_REQUEST
+                        and original["pullRequest"] in producer_scope.OWNER_PULL_REQUESTS
                         and plan["event"] in producer_scope.CONSUMER_EVENTS and pinned.pins_original(source))
     if owner_pinned:
         # The consumer and its plan are the capability's admitted scope N (PR N
@@ -9785,7 +9787,7 @@ def capture_runtime_aggregate_release_upload(plan_path, destination, *, artifact
                             and _identity(original_receipt) == PhaseInstanceId(
                                 "runtime", "runtime-aggregate", "metadata", "aggregate")
                             and producer["event"] == "pull_request"
-                            and producer["pullRequest"] == producer_scope.PINNED_PULL_REQUEST
+                            and producer["pullRequest"] in producer_scope.OWNER_PULL_REQUESTS
                             and current["event"] in producer_scope.CONSUMER_EVENTS
                             and completed_frozen.pins_receipt(original_receipt))
         if owner_pinned:
@@ -10304,9 +10306,22 @@ def _prepare_qualified_core_metadata_workspace(root, environ, state, completed_f
         raise ValueError("Core metadata capacity requires hosted sdk-collect-14 with native predecessors")
     predecessors = [PhaseInstanceId("sdk", "sdk-core", "package", "common"),
         *(PhaseInstanceId("sdk", "sdk-core", "validation", target) for target in SDK_FACADE_TARGETS)]
-    if not all(identity in state.prior_by_instance and
-            state.prior_by_instance[identity]["state"] == "retained" and
-            completed_frozen.envelope(state.prior_by_instance[identity]) is not None for identity in predecessors):
+    def retained(identity):
+        row = state.prior_by_instance.get(identity)
+        if row is None or row["state"] != "retained":
+            return False
+        if completed_frozen.envelope(row) is not None:
+            return True
+        # With Runtime and iOS pins only, waves 12 and 13 supplied real objects.
+        # Check their exact current-attempt identities for the disk reservation.
+        # held_collection_admission still requires the full original replay.
+        source = getattr(state, "sources", {}).get(identity)
+        if source is None or identity in completed_frozen.completed_phases():
+            return False
+        receipt = verify_object(source, build_key=row["buildKey"],
+            receipt_sha256=row["receiptSha256"], object_sha256=row["objectSha256"])["receipt"]
+        return _identity(receipt) == identity and receipt["producer"] == state.producer
+    if not all(retained(identity) for identity in predecessors):
         raise ValueError("Core metadata capacity requires exact native package and eleven validation originals")
     session = _VERIFICATION_SESSION.get()
     if session is None:

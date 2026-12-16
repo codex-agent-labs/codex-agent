@@ -23,11 +23,9 @@ SPEC.loader.exec_module(recovery)
 SELECTOR = "ci/products/selection.py"
 
 
-# D39 (9.5.1): the first reviewed Runtime input change since the 2026-10 recovery. Until the re-pin rotation
-# moves RUNTIME_POSIX_CORRECTION, SDK_FROZEN_REVISION and the ci.yml handoff to the new signed aggregate,
-# these are the ONLY non-SDK phase inputs allowed to differ from the frozen revisions, and the set must be
-# exact (every listed path differs). The SDK recovery route fails closed meanwhile: recovery_acceptance.py
-# raises "SDK recovery changes frozen product inputs" for any such difference.
+# D39 (9.5.1): reviewed inputs changed since the 2026-10 POSIX correction. The SDK recovery route is re-pinned
+# to the signed aggregate that already contains them, so it admits no difference at all; only the historical
+# RUNTIME_POSIX_CORRECTION comparison still uses this list.
 REVIEWED_RUNTIME_CHANGES = frozenset({
     "codex-agent-runtime-desktop/build.gradle.kts",
     "runtime/build-logic/build.gradle.kts",
@@ -83,17 +81,6 @@ REVIEWED_RUNTIME_CHANGES = frozenset({
     # their profiles re-captured byte-identical.
     "ci/products/toolchain.py",
 })
-# D2 (9.5.4 batch): the only reviewed difference from the pinned SDK selector bytes is the cache-warm.yml
-# registration, which selects no phase. The selector pin admits exactly this line until the D39 re-pin.
-REVIEWED_SELECTOR_ADDITIONS = (
-    b'    "ci/in_run_package_completion.py",  # Same-attempt iOS package completion; admission control only.\n',
-    b'        ".github/workflows/cache-warm.yml": set(),  # Strict-verified dependency cache only, never product bytes.\n',
-    # S49: the wasmJsNodeTest tooling lock selects node-wasm only.
-    b'    if _is_prefix(path, "runtime/gradle/kotlin-js-store/wasm-tooling/"):\n'
-    b'        return _runtime(("node-wasm",))  # wasmJsNodeTest tooling lock\n',
-)
-
-
 def _changed_paths(before, after):
     changed = set()
     for instance in before.keys() | after.keys():
@@ -141,13 +128,10 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
 
     def test_sdk_selector_pin_matches_reviewed_candidate_control_bytes(self):
         root = HELPER.parents[3]
-        self.assertEqual("65c8300ee0b85f8fcc48860c522ef44d057a091c", recovery.SDK_SELECTION_REVISION)
-        current = (root / recovery.SDK_SELECTOR).read_bytes()
-        pinned = current
-        for addition in REVIEWED_SELECTOR_ADDITIONS:
-            self.assertEqual(1, current.count(addition))
-            pinned = pinned.replace(addition, b"")
-        self.assertEqual(recovery._blob(root, recovery.SDK_SELECTION_REVISION, recovery.SDK_SELECTOR), pinned)
+        self.assertEqual("cd63929460f6ea5fdcaef76a54d5e11955cd4386", recovery.SDK_SELECTION_REVISION)
+        self.git(root, "merge-base", "--is-ancestor", recovery.SDK_SELECTION_REVISION, "HEAD")
+        self.assertEqual(recovery._blob(root, recovery.SDK_SELECTION_REVISION, recovery.SDK_SELECTOR),
+                         (root / recovery.SDK_SELECTOR).read_bytes())
 
     def test_runtime_posix_pin_matches_the_four_current_binary_inputs(self):
         root = HELPER.parents[3]
@@ -212,7 +196,7 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         self.assertEqual('sha256:ce7e6ff30dadd2f984f1721c4e31a6ce177825217a224a4b7baf259dfa683011',
                          locator['artifactSha256'])
         self.assertEqual('7d380a87d16f84c738110b61d720e1ee929ee14e', locator['trustedWorkflowSha'])
-        self.assertEqual('ca7dd6d02193df66c1bcba9867255321e74a1fe6', recovery.SDK_FROZEN_REVISION)
+        self.assertEqual('748466a65d5aa538a634f7c57242a8f1210d0c6a', recovery.SDK_FROZEN_REVISION)
         self.assertEqual('80e6ddd8c4167e11cdd5314e56c6473c5a6618cb', locator['originalProducer']['commit'])
         self.git(root, 'merge-base', '--is-ancestor', recovery.SDK_FROZEN_REVISION, 'HEAD')
         # The signed Runtime was built by the tested merge of this ancestor, with the same tree.
@@ -224,9 +208,8 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         frozen = recovery._phase_git_inventories(root, recovery.SDK_FROZEN_REVISION, instances)
         current = recovery._phase_git_inventories(root, self.git(root, 'rev-parse', 'HEAD').strip(), instances)
         self.assertEqual(recovery._phase_git_inventories(root, signed_head, instances), current)
-        # Exact: every reviewed path differs and nothing else does (D39).
-        self.assertEqual(REVIEWED_RUNTIME_CHANGES, _changed_paths(frozen, current))
-        self.assertEqual(_without_reviewed(frozen), _without_reviewed(current))
+        self.assertEqual(signed_head, recovery.SDK_FROZEN_REVISION)
+        self.assertEqual(frozen, current)
 
     def test_runtime_recovery_skips_all_sdk_jobs_even_with_successful_runtime(self):
         source = (HELPER.parents[3] / '.github/workflows/product-validation.yml').read_text()
@@ -599,6 +582,18 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         self.assertTrue(result["recovery_control_admitted"])
         self.assertFalse(result["full_acceptance_current"])
         self.assertEqual(self.producer, result["historical_acceptance_producer"])
+
+    def test_only_reviewed_owner_pull_requests_may_continue(self):
+        self.sdk_mode()
+        for number, accepted in ((40, True), (41, False), (True, False), (None, False)):
+            event = copy.deepcopy(self.event)
+            event["number"] = event["pull_request"]["number"] = number
+            environment = dict(self.environment, GITHUB_REF=f"refs/pull/{number}/merge")
+            if accepted:
+                self.assertTrue(self.verify(event=event, environment=environment)["recovery_control_admitted"])
+            else:
+                with self.subTest(number=number), self.assertRaisesRegex(ValueError, "not a reviewed owner"):
+                    self.verify(event=event, environment=environment)
 
     def test_sdk_control_tree_mismatch_and_unauthorized_event_are_rejected(self):
         self.sdk_mode()

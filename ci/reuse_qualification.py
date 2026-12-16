@@ -1168,7 +1168,7 @@ class CompletedFrozenReuse:
         except TypeError:
             return False
         return (expected is not None and producer.get("event") == "pull_request"
-                and producer.get("pullRequest") == producer_scope.PINNED_PULL_REQUEST
+                and producer.get("pullRequest") in producer_scope.OWNER_PULL_REQUESTS
                 and sha256_bytes(canonical_json_bytes(receipt)) == expected["receiptSha256"])
 
     def pinned_sdk_input_pairs(self):
