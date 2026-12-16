@@ -194,7 +194,7 @@ class RuntimeLibraryAuthorizationsWorkflowTest(unittest.TestCase):
             digest = sha256_file(original)
             artifact_id, run_id = 17, 23
             commit, tree = "a" * 40, "b" * 40
-            name = f"codex-agent-ci-plan-{tree}"
+            name = f"codex-agent-ci-plan-control-{tree}"
             url = f"https://api.github.com/repos/codex-agent-labs/codex-agent/actions/artifacts/{artifact_id}"
             detail = {"id": artifact_id, "digest": digest, "expired": False,
                       "name": name, "archive_download_url": url + "/zip",
@@ -218,18 +218,19 @@ class RuntimeLibraryAuthorizationsWorkflowTest(unittest.TestCase):
         run = {'id': 23, 'run_attempt': 1, 'event': 'pull_request', 'head_sha': head,
                'pull_requests': [{'number': 31, 'base': {'sha': base}, 'head': {'sha': 'e' * 40}}]}
         commit = {'sha': merge, 'tree': {'sha': tree}, 'parents': [{'sha': base}, {'sha': head}]}
-        for fault in (None, 'run-attempt', 'artifact-head', 'merge-parent'):
+        for fault in (None, 'run-attempt', 'artifact-head', 'merge-parent', 'full-plan-upload'):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temporary, chdir(temporary):
                 original = Path(temporary) / 'original.zip'
                 with zipfile.ZipFile(original, 'w') as archive:
                     archive.writestr('impact-plan.json', b'approved plan bytes')
                 url = 'https://api.github.com/repos/codex-agent-labs/codex-agent/actions/artifacts/17'
                 detail = {'id': 17, 'digest': sha256_file(original), 'expired': False,
-                    'name': 'codex-agent-ci-plan-' + tree, 'archive_download_url': url + '/zip',
+                    'name': 'codex-agent-ci-plan-control-' + tree, 'archive_download_url': url + '/zip',
                     'workflow_run': {'id': 23, 'head_sha': head}, 'size_in_bytes': original.stat().st_size}
                 observed, tested = deepcopy(run), deepcopy(commit)
                 if fault == 'run-attempt': observed['run_attempt'] = 2
                 if fault == 'artifact-head': detail['workflow_run']['head_sha'] = merge
+                if fault == 'full-plan-upload': detail['name'] = 'codex-agent-ci-plan-' + tree
                 if fault == 'merge-parent': tested['parents'][1]['sha'] = merge
                 def api(address, _token):
                     if address.endswith('/runs/23/attempts/1'): return observed
