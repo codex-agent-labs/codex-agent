@@ -1,53 +1,48 @@
-name: probe-msvc
+name: probe-cmake
 on:
   push:
-    branches: [probe/msvc]
+    branches: [probe/cmake]
 permissions: {contents: read, actions: read}
 jobs:
   cpp:
-    name: ${{ matrix.mode }}
-    strategy: {fail-fast: false, matrix: {mode: [real]}}
-    runs-on: windows-2025
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: windows-x64, runner: windows-2025}
+          - {target: linux-x64, runner: ubuntu-24.04}
+          - {target: linux-arm64, runner: ubuntu-24.04-arm}
+          - {target: macos-arm64, runner: macos-26}
+          - {target: macos-x64, runner: macos-26-intel}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
-    env: {GIT_CONFIG_COUNT: 1, GIT_CONFIG_KEY_0: core.autocrlf, GIT_CONFIG_VALUE_0: 'false', MODE: '${{ matrix.mode }}'}
+    env: {GIT_CONFIG_COUNT: 1, GIT_CONFIG_KEY_0: core.autocrlf, GIT_CONFIG_VALUE_0: 'false'}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - name: Extract the worker's exact script
+      - name: Extract the worker's exact scripts
         shell: bash
         run: |
-          python - <<'PY'
-          import os, textwrap
-          t = open('.github/actions/sdk-native-validation-worker/action.yml', encoding='utf-8').read()
-          own = t.split("    - if: inputs.component == 'cpp' && runner.os == 'Windows'\n", 1)[1].split("\n    - ", 1)[0]
-          open(os.environ['RUNNER_TEMP'] + '/worker.ps1', 'w', encoding='utf-8').write(textwrap.dedent(own.split("      run: |\n", 1)[1]))
-          PY
-      - name: Run it
+          A=.github/actions/sdk-native-validation-worker/action.yml
+          python3 ci/probe_extract.py "$A" "Select the reviewed MSVC toolset for C++ validation" > "$RUNNER_TEMP/worker.ps1"
+          python3 ci/probe_extract.py "$A" "Select the reviewed CMake for C++ validation" > "$RUNNER_TEMP/cmake.sh"
+          echo "IMAGE ${ImageOS:-} ${ImageVersion:-}"; cmake --version | head -1
+      - name: MSVC
+        if: runner.os == 'Windows'
         shell: pwsh
         run: '& "$env:RUNNER_TEMP/worker.ps1"'
-      - name: What the image has
-        shell: pwsh
-        run: |
-          Write-Output "IMAGE $env:ImageOS $env:ImageVersion TOOLS $env:VCToolsVersion SDK $env:WindowsSDKVersion"
-          Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\MSVC" | ForEach-Object { Write-Output "TOOLSET $($_.FullName)" }
-          clang-cl --version; (Get-FileHash (Get-Command clang-cl).Source).Hash
+      - name: CMake
+        shell: bash
+        run: bash "$RUNNER_TEMP/cmake.sh"
       - name: Real prepared C++ sources from campaign 99
-        if: always()
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          artifact-ids: 16995035440
-          run-id: 49750082908
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/prepared
+        with: {artifact-ids: 16995035440, run-id: 49750082908, github-token: '${{ github.token }}', path: '${{ runner.temp }}/prepared'}
       - name: Real C++ package from campaign 98
-        if: always()
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          artifact-ids: 16974297571
-          run-id: 49711424296
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/package
-      - name: Build and run the real suite and compile the installed consumer
-        if: always()
-        shell: pwsh
-        run: python -B ci/probe_msvc.py "$env:RUNNER_TEMP/prepared" "$env:RUNNER_TEMP/package" "$env:RUNNER_TEMP/real"
+        with: {artifact-ids: 16974297571, run-id: 49711424296, github-token: '${{ github.token }}', path: '${{ runner.temp }}/package'}
+      - name: Build and run the real suite
+        shell: bash
+        run: |
+          cmake --version | head -1; ctest --version | head -1; echo "GENERATOR ${CMAKE_GENERATOR:-default}"
+          python3 -B ci/probe_msvc.py "$RUNNER_TEMP/prepared" "$RUNNER_TEMP/package" "$RUNNER_TEMP/real" ${{ matrix.target }}
