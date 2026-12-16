@@ -1181,7 +1181,9 @@ def _runtime_prior_workflow_sha(run, current_sha):
                              # S98, PR 40 originals from run 49711424296.
                              "b35a5fb7b9ac25a3e9d0f44f9973ab652f7567f2",
                              # S99, PR 40 originals from run 49750082908.
-                             "b01bfb3afac818ce8332479a88ab711bdb63a74d")):
+                             "b01bfb3afac818ce8332479a88ab711bdb63a74d",
+                             # S100, PR 40 originals from run 49822953741.
+                             "b66964032dc094a19dc59083e26a6ac58d55dc5a")):
         try:
             _require_ci_workflow_reference(run,
                 f"codex-agent-labs/codex-agent/.github/workflows/product-validation.yml@{sha}", sha)
