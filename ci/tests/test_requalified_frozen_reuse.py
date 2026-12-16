@@ -791,7 +791,13 @@ class CollectedRootTest(unittest.TestCase):
             fetch("wrong-owner")
         self.owner = 40
         consumer = dict(self.producer, runId=10)
+        # PR 40's own pinned original passes the same admitted-scope gate as PR 31's.
         with patch.object(issuer.CompletedFrozenReuse, "check_consumer"), \
+                patch.object(issuer.CompletedFrozenReuse, "admitted_pull_request", return_value=41), \
+                self.assertRaisesRegex(ValueError, "admitted scope"):
+            cap.observe_sdk(plan=self.producer, producer=consumer, token="fixture")
+        with patch.object(issuer.CompletedFrozenReuse, "check_consumer"), \
+                patch.object(issuer.CompletedFrozenReuse, "admitted_pull_request", return_value=40), \
                 patch.dict(self.jobs[self.original["artifactId"]], run_attempt=2), \
                 self.assertRaisesRegex(ValueError, "another attempt"):
             cap.observe_sdk(plan=self.producer, producer=consumer, token="fixture")
