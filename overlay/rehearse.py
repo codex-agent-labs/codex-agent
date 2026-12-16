@@ -1,26 +1,24 @@
-"""Run the unchanged CLI as attempt 2 of a finished run, which GitHub does not know.
+"""Run ci/product_reuse.py itself, unmodified, as attempt 2 of a finished run, which GitHub does not know.
 
-A campaign that resumes can list its own attempt's jobs; none has finished its package gate yet.
-Only that one listing is answered here; every other request goes to GitHub.
+One helper lists its own attempt's jobs to learn whether an earlier job already gated the iOS package. In a
+campaign none has at this point, and it returns (); here the listing would be a 404. Only that answer is given.
 """
 import os
+import runpy
 import sys
 
 sys.path.insert(0, os.path.abspath("ci"))
-import product_reuse  # noqa: E402
+import in_run_package_completion as in_run  # noqa: E402
 
-OWN_JOBS = ("https://api.github.com/repos/codex-agent-labs/codex-agent/actions/runs/"
-            f"{os.environ['GITHUB_RUN_ID']}/attempts/2/jobs")
-listed = product_reuse.paginated_items
+owner, = [value for value in vars(in_run).values() if isinstance(value, type) and "_observe" in vars(value)]
 
 
-def paginated_items(url, key, *arguments, **options):
-    if url == OWN_JOBS and key == "jobs":
-        print("REHEARSAL-OWN-JOBS answered with no finished job", file=sys.stderr, flush=True)
-        return []
-    return listed(url, key, *arguments, **options)
+def observe(self):
+    print("REHEARSAL-OWN-JOBS no job of this attempt gated the package", file=sys.stderr, flush=True)
+    return ()
 
 
-product_reuse.paginated_items = paginated_items
-assert sys.argv[1] == "ci/product_reuse.py"
-raise SystemExit(product_reuse.main(sys.argv[2:]))
+owner._observe = observe
+del sys.argv[0]
+assert sys.argv[0] == "ci/product_reuse.py" and "product_reuse" not in sys.modules
+runpy.run_path(sys.argv[0], run_name="__main__")
