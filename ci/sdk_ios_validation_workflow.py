@@ -15,6 +15,7 @@ if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import product_reuse
+from in_run_package_completion import in_run_package_completion
 from runtime_reference_transport import measured
 from sdk_metadata_policy import add_metadata_admission_arguments, metadata_admission_options
 from products.inventory import (
@@ -144,10 +145,12 @@ def execute(plan, discovery, state, destination, *, target, expected_build_key,
             raise ValueError("SDK iOS validation lacks its selected original package")
         record = verified.prior_carrier_phases[package]
         original = None if completed_frozen is None else completed_frozen.envelope(record)
-        native_package = original is not None
+        package_authority = None if original is None else completed_frozen
         if original is None:
             original = verify_object(verified.sources[package], build_key=record["buildKey"],
                 receipt_sha256=record["receiptSha256"], object_sha256=record["objectSha256"])
+            package_authority = in_run_package_completion(original["receiptBytes"], record["objectSha256"])
+        native_package = package_authority is not None
         version = verified.expected_fixed["versions"]["sdk"]
         if (tuple(original["receipt"][name] for name in ("product", "component", "phase", "target")) !=
                 ("sdk", "sdk-ios", "package", "ios") or original["receipt"]["productVersion"] != version):
@@ -242,7 +245,7 @@ def execute(plan, discovery, state, destination, *, target, expected_build_key,
                         tooling_keys_directory=tooling_keys_directory, repository_root=root,
                         retained_sdk_inputs_source=retained_sdk_inputs_source))
                 package_context = (verified_completed_ios_package(plan, selected_receipt,
-                    completed_frozen=completed_frozen, repository_root=root, environ=environ, token=token,
+                    completed_frozen=package_authority, repository_root=root, environ=environ, token=token,
                     trusted_workflow_sha=trusted_workflow_sha) if native_package else
                     nullcontext(held) if held is not None else
                     verified_original_ios_package(plan, selected_receipt,

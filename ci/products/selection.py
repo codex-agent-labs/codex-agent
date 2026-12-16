@@ -242,6 +242,7 @@ _CONTROL_ONLY_FILES = frozenset({
     "ci/producer_scope.py",  # Durable reuse scope (T1-T6); admission control, never a payload producer.
     "ci/sdk_parity_reuse.py",  # Exact-input parity reuse discovery; proposes, never admits.
     "ci/completed_sdk_reuse.py",
+    "ci/in_run_package_completion.py",  # Same-attempt iOS package completion; admission control only.
     ".github/workflows/approved-reuse.yml",
     ".github/workflows/reuse-qualification.yml",
     ".github/actions/resolve-product-publication/action.yml",

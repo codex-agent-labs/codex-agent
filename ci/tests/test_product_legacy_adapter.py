@@ -6,7 +6,7 @@ from pathlib import Path
 import unittest
 
 from ci.legacy_lanes import LANES
-from ci.product_legacy import project_legacy_lanes
+from ci.product_legacy import RETIRED_LANES, project_legacy_lanes
 from ci.products.registry import NATIVE_BINDINGS, NATIVE_TARGETS, PHASE_INSTANCE_IDS, PhaseInstanceId
 from ci.products.reuse import _dependency_closure
 
@@ -76,25 +76,28 @@ class ProductLegacyAdapterTest(unittest.TestCase):
     def test_native_runtime_is_target_exact_and_metadata_falls_back(self) -> None:
         for target in NATIVE_TARGETS:
             binary = project_legacy_lanes((phase("runtime", target, "binary", target),))
-            self.assertEqual(((f"desktop-{target}", "build"),), binary.actions)
+            # 9.5.1: the desktop lanes are retired; their downstream triggers are projected directly.
+            self.assertEqual({("consumer-desktop", "build"), ("ios-swift-tests", "test")}, set(binary.actions))
             self.assertFalse(binary.full)
             metadata = project_legacy_lanes((phase("runtime", target, "metadata", target),))
             self.assertTrue(metadata.full)
             self.assertEqual((), metadata.actions)
 
-    def test_runtime_adapters_use_the_actual_legacy_producers(self) -> None:
-        self.assertEqual((("portable", "build"),), project_legacy_lanes((
-            phase("runtime", "jvm", "binary", "jvm"),
-        )).actions)
-        self.assertEqual((("node-js", "test"),), project_legacy_lanes((
-            phase("runtime", "node-js", "validation", "node-js-binding"),
-        )).actions)
-        self.assertEqual((("desktop-linux-x64", "test"),), project_legacy_lanes((
-            phase("runtime", "node-js", "validation", "linux-x64"),
-        )).actions)
-        self.assertEqual((("portable", "build"),), project_legacy_lanes((
-            phase("runtime", "node-wasm", "package", "node-wasm"),
-        )).actions)
+    def test_runtime_adapters_never_select_a_retired_lane(self) -> None:
+        # 9.5.1: portable/node-js/node-wasm/desktop-* are retired; the phase pipeline runs their duties.
+        for instance, consumer in (
+            (phase("runtime", "jvm", "binary", "jvm"), "consumer-desktop"),
+            (phase("runtime", "node-js", "validation", "node-js-binding"), "consumer-node-js"),
+            (phase("runtime", "node-js", "validation", "linux-x64"), "consumer-node-js"),
+            (phase("runtime", "node-wasm", "package", "node-wasm"), "consumer-node-wasm"),
+        ):
+            with self.subTest(instance=instance):
+                self.assertEqual({(consumer, "build"), ("ios-swift-tests", "test")},
+                                 set(project_legacy_lanes((instance,)).actions))
+        every = project_legacy_lanes(PHASE_INSTANCE_IDS)
+        self.assertFalse(any(lane in RETIRED_LANES for lane, _ in every.actions))
+        self.assertEqual(frozenset(("portable", "node-js", "node-wasm", "desktop-macos-arm64", "desktop-macos-x64",
+                                    "desktop-linux-arm64", "desktop-linux-x64", "desktop-windows-x64")), RETIRED_LANES)
 
     def test_ios_phases_map_only_to_the_existing_exact_execution_seams(self) -> None:
         binary = project_legacy_lanes((phase("sdk", "sdk-ios", "binary", "ios"),))
@@ -123,15 +126,15 @@ class ProductLegacyAdapterTest(unittest.TestCase):
         )).actions)
 
     def test_binding_broadening_is_explicit_and_javascript_stays_node_only(self) -> None:
-        expected = {(f"desktop-{target}", action) for target in NATIVE_TARGETS for action in ("build", "test")}
+        expected = {("consumer-desktop", "build"), ("ios-swift-tests", "test")}
         for language in NATIVE_BINDINGS:
             with self.subTest(language=language):
                 projection = project_legacy_lanes((phase("sdk", language, "package", "desktop"),))
                 self.assertEqual(expected, set(projection.actions))
                 self.assertFalse(projection.full)
-        self.assertEqual((("node-js", "build"),), project_legacy_lanes((
+        self.assertEqual({("consumer-node-js", "build"), ("ios-swift-tests", "test")}, set(project_legacy_lanes((
             phase("sdk", "javascript", "package", "node"),
-        )).actions)
+        )).actions))
         self.assertTrue(project_legacy_lanes((
             phase("sdk", "javascript", "metadata", "node"),
         )).full)

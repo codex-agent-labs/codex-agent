@@ -15,6 +15,11 @@ _ALL_INSTANCES = frozenset(PHASE_INSTANCE_IDS)
 _ACTION_ORDER = {action: index for index, action in enumerate(("build", "test", "metadata"))}
 _LANE_ORDER = {lane: index for index, lane in enumerate(LANES)}
 _DESKTOP_LANES = tuple(f"desktop-{target}" for target in NATIVE_TARGETS)
+# 9.5.1: the Runtime lanes are retired. Their duties run in the Runtime phase pipeline (JVM/JS/Wasm/native source
+# suites gate the phase stages) and SDK native bindings/JavaScript run in their SDK phase jobs. The lanes stay in
+# LANES as schema placeholders that are never selected. Their downstream triggers are projected directly instead.
+RETIRED_LANES = frozenset(("portable", "node-js", "node-wasm", *_DESKTOP_LANES))
+_M8 = ("ios-swift-tests", "test")
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,36 +56,14 @@ def project_legacy_lanes(unresolved: Iterable[PhaseInstanceId]) -> LegacyLanePro
         )
         if product == "contract":
             actions.add(("contracts", {"binary": "build", "package": "build", "validation": "test", "metadata": "metadata"}[phase]))
-        elif product == "runtime" and component in NATIVE_TARGETS:
+        elif product == "runtime" and component in (*NATIVE_TARGETS, "jvm", "node-js", "node-wasm"):
             if phase == "metadata":
                 if not predecessor_selected(instance):
                     fallback.append(instance)
             else:
-                actions.add((f"desktop-{component}", "test" if phase == "validation" else "build"))
-        elif product == "runtime" and component == "jvm":
-            if phase == "metadata":
-                if not predecessor_selected(instance):
-                    fallback.append(instance)
-            elif phase == "validation":
-                actions.add((f"desktop-{target}", "test"))
-            else:
-                actions.add(("portable", "build"))
-        elif product == "runtime" and component == "node-js":
-            if phase == "metadata":
-                if not predecessor_selected(instance):
-                    fallback.append(instance)
-            elif phase == "validation":
-                actions.add(("node-js", "test") if target == "node-js-binding" else (f"desktop-{target}", "test"))
-            else:
-                actions.add(("node-js", "build"))
-        elif product == "runtime" and component == "node-wasm":
-            if phase == "metadata":
-                if not predecessor_selected(instance):
-                    fallback.append(instance)
-            elif phase == "validation":
-                actions.add((f"desktop-{target}", "test"))
-            else:
-                actions.add(("portable", "build"))
+                # Formerly desktop-*/portable/node-* lanes, whose builds triggered these consumers and M8.
+                consumer = {"node-js": "consumer-node-js", "node-wasm": "consumer-node-wasm"}.get(component, "consumer-desktop")
+                actions.update(((consumer, "build"), _M8))
         elif product == "runtime" and component == "runtime-aggregate":
             if not any(
                 candidate.product == "runtime" and candidate.component != "runtime-aggregate"
@@ -120,16 +103,18 @@ def project_legacy_lanes(unresolved: Iterable[PhaseInstanceId]) -> LegacyLanePro
                 if not predecessor_selected(instance):
                     fallback.append(instance)
             else:
-                actions.update((lane, action) for lane in _DESKTOP_LANES for action in ("build", "test"))
+                actions.update((("consumer-desktop", "build"), _M8))
         elif product == "sdk" and component == "javascript":
             if phase == "metadata":
                 if not predecessor_selected(instance):
                     fallback.append(instance)
             else:
-                actions.add(("node-js", "build" if phase == "package" else "test"))
+                actions.update((("consumer-node-js", "build"), _M8))
         else:
             raise ValueError(f"Product phase has no legacy projection: {instance}")
 
+    if any(lane in RETIRED_LANES for lane, _ in actions):
+        raise ValueError("Legacy projection selected a retired Runtime lane")
     ordered_actions = tuple(sorted(
         actions,
         key=lambda value: (_LANE_ORDER[value[0]], _ACTION_ORDER[value[1]]),

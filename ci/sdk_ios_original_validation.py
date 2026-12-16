@@ -618,8 +618,13 @@ def _verified_ios_validation(plan, validation_receipt_path, *, validation_captur
             reference = (original / "originals/package" / PACKAGE_REFERENCE_NAME).exists()
             if reference and (compact or recovery or validation_capture is None):
                 raise ValueError("Reference-only Apple package requires an ordinary retained validation carrier")
-            if compact and completed_frozen is None:
-                raise ValueError("Compact Apple validation requires independently authenticated native completion")
+            authority = completed_frozen
+            if compact:
+                from in_run_package_completion import package_authority
+                authority = package_authority(completed_frozen, read_regular_file_bytes(
+                    original / "originals/completed/package-receipt.json", max_bytes=_LIMIT, reject_symlink_parents=True))
+                if authority is None:
+                    raise ValueError("Compact Apple validation requires independently authenticated native completion")
             if recovery and not compact:
                 raise ValueError("Recovered Apple validation requires its native predecessor closure")
             layouts = {
@@ -688,7 +693,7 @@ def _verified_ios_validation(plan, validation_receipt_path, *, validation_captur
                     package_path = original / "originals/completed/package-receipt.json"
                     package_bytes = read_regular_file_bytes(package_path, max_bytes=_LIMIT, reject_symlink_parents=True)
                     package = stack.enter_context(verified_completed_ios_package(plan, package_path,
-                        completed_frozen=completed_frozen, repository_root=root,
+                        completed_frozen=authority, repository_root=root,
                         environ=os.environ if environ is None else environ,
                         token=os.environ.get("GITHUB_TOKEN", "") if token is None else token,
                         trusted_workflow_sha=trusted_workflow_sha, retained=original / "originals/completed"))

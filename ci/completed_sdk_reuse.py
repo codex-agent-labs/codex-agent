@@ -1330,6 +1330,8 @@ def validate_checkpoint_owner(policy):
             require_integer(pins[name], "Checkpoint " + field + " " + name, 1)
         require_sha256(pins["artifact_sha256"], "Checkpoint " + field + " upload")
         require_sha256(policy[field + "ProofSha256"], "Checkpoint " + field + " subject")
+    if policy["parent"] == policy["bootstrap"] and policy["parentProofSha256"] != policy["bootstrapProofSha256"]:
+        raise ValueError("One checkpoint root cannot name different parent and bootstrap subjects")
     collectors = policy["collectors"]
     if (type(collectors) is not list or not collectors or len(collectors) > len(_COLLECTED_WAVES)
             or any(type(job) is not str or job not in _COLLECTED_WAVES for job in collectors)

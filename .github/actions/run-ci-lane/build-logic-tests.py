@@ -573,26 +573,11 @@ def _run_with_resolution_retry(command: list[str], cwd: Path, *, sleep=time.slee
                              delays=delays, deadline=deadline)
 
 
-# 9.5.1: the Runtime suite's genuine-Contract isolation case needs an externally provided Contract execution closure
-# (CODEX_AGENT_RUNTIME_TEST_CONTRACT_INPUT) that no hosted job supplies yet (deferred D38). Only that one named case
-# is excluded, and only from the suite this script runs: the exclusion lives here, so the Runtime build logic, whose
-# bytes key every Runtime product, stays untouched, and a plain `gradlew -p runtime/build-logic test` still runs it.
-_RUNTIME_SUITE_EXCLUDED_TEST = ("RuntimeIsolationFixtureTest", "standalone Runtime authenticates genuine Contract and "
-                                "requires artifact-only Runtime predecessors")
-_RUNTIME_SUITE_INIT = f"""// Written by build-logic-tests.py for the hosted Runtime build-logic suite.
-gradle.projectsEvaluated {{
-    gradle.rootProject.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {{ test ->
-        test.filter.excludeTestsMatching('{".".join(_RUNTIME_SUITE_EXCLUDED_TEST)}')
-    }}
-}}
-"""
-
-
-def _runtime_command(repository: Path, events: Path, hosted: Path, isolation: list[str]) -> list[str]:
+def _runtime_command(repository: Path, events: Path, isolation: list[str]) -> list[str]:
     # Same memory bounds as the Contract suite, so Gradle reuses its bounded daemon (D16).
     return [str(repository / "gradlew"), "-p", "runtime/build-logic", "test", _STRICT,
             "-Pkotlin.daemon.jvmargs=-Xmx2g", _GRADLE_JVM_ARGS, _MAX_WORKERS, "--no-build-cache",
-            "--init-script", str(events), "--init-script", str(hosted), *isolation]
+            "-PcodexAgent.hostedRuntimeBuildLogicSuite=true", "--init-script", str(events), *isolation]
 
 
 # S49: an exact-key miss on the main dependency cache (any *.gradle.kts change) sends every fetch to Maven
@@ -629,7 +614,8 @@ def prefetch(*, repository_root: Path, sleep=time.sleep, clock=time.monotonic) -
         started = clock()
         for command in ([gradlew, "-p", "gradle/build-logic", "testClasses", "-x", "releaseToolingJar", *common,
                          *isolation["gradle/build-logic"]],
-                        [gradlew, "-p", "runtime/build-logic", "testClasses", *common,
+                        [gradlew, "-p", "runtime/build-logic", "testClasses",
+                         "-PcodexAgent.hostedRuntimeBuildLogicSuite=true", *common,
                          *isolation["runtime/build-logic"]]):
             code = _run_with_resolution_retry(command, repository, sleep=sleep, clock=clock,
                                               delays=_PREFETCH_DELAYS_SECONDS,
@@ -680,9 +666,7 @@ def run(*, repository_root: Path, tooling_policy: Path, policy_revision: str, te
             if not tests:
                 # 9.5.1: the Runtime build logic (phase source-suite verifiers, evidence
                 # executors) is tested on every full run. It needs no tooling jar.
-                hosted = Path(temporary) / "runtime-suite.init.gradle"
-                hosted.write_text(_RUNTIME_SUITE_INIT, encoding="utf-8")
-                commands.append(_runtime_command(repository, events, hosted, isolation["runtime/build-logic"]))
+                commands.append(_runtime_command(repository, events, isolation["runtime/build-logic"]))
             exits = []
             try:
                 if os.environ.get("GITHUB_ACTIONS") == "true":

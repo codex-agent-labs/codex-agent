@@ -88,21 +88,24 @@ class AppleValidationAdmission:
             if isinstance(value, Path) and name != "repository_root"}
         repository = self._arguments["repository_root"].resolve(strict=True)
         completed = self._completed_frozen
-        completion = None
+        completion, pinned = None, {}
         if completed is not None:
             from reuse_qualification import CompletedFrozenReuse
             if type(completed) is not CompletedFrozenReuse:
                 raise TypeError("Apple collection reuse requires concrete completed authority")
-            completed._values()  # Recheck concrete authority, including its eligible phase set.
+            pinned = completed._values()[1]  # Recheck concrete authority, including its eligible phase set.
             # Snapshot every private control field, including locators and eligibility.
             # These strings are only an in-process comparison, never exported proof.
             completion = {name: repr(getattr(completed, name)) for name in CompletedFrozenReuse.__slots__}
+        from in_run_package_completion import PACKAGE, in_run_package_identity
+        in_run = None if PACKAGE in pinned else in_run_package_identity()
         return completed, sha256_bytes(canonical_json_bytes(dict(
             evidence=_input_inventory(evidence, allow_empty=True),
             envelope={name: envelope[name] for name in ("receipt", "receiptSha256", "objectSha256")},
             repository=str(repository), revision=self._arguments["policy_revision"],
             policy=self._policy, authority=authority,
-            verifierSources=_input_inventory(repository / "ci", allow_empty=True), completion=completion)))
+            verifierSources=_input_inventory(repository / "ci", allow_empty=True), completion=completion,
+            inRunPackage=in_run)))
 
     def verify_metadata(self, envelope, validation_envelopes):
         """Verify exact joined bytes after lookup has authenticated the phase object."""

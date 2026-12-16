@@ -631,7 +631,7 @@ class CodexAgentCSuspendConversationOperationsTest {
         try {
             memScoped {
                 val operation = emptySuspendConversationHandle()
-                val observer = SuspendConversationOperationObserver(operation.ptr)
+                val observer = SuspendConversationOperationObserver(operation.ptr, holdCallback = true)
                 assertEquals(
                     CODEX_AGENT_STATUS_OK,
                     codexAgentConversationsList(
@@ -654,16 +654,21 @@ class CodexAgentCSuspendConversationOperationsTest {
                     ),
                 )
                 val published = operation.value
-                assertEquals(
-                    CODEX_AGENT_STATUS_BUSY,
-                    codexAgentOperationDestroy(cancellationGraph.context, operation.ptr),
-                )
-                assertEquals(published, operation.value)
-                assertEquals(
-                    CODEX_AGENT_STATUS_OK,
-                    codexAgentOperationCancel(cancellationGraph.context, operation.value),
-                )
-                observer.receive(cancellationGraph.context, operation.value)
+                try {
+                    // Destroy requests cancellation; the held callback keeps the operation from quiescing.
+                    assertEquals(
+                        CODEX_AGENT_STATUS_BUSY,
+                        codexAgentOperationDestroy(cancellationGraph.context, operation.ptr),
+                    )
+                    assertEquals(published, operation.value)
+                    assertEquals(
+                        CODEX_AGENT_STATUS_OK,
+                        codexAgentOperationCancel(cancellationGraph.context, operation.value),
+                    )
+                    observer.receive(cancellationGraph.context, operation.value)
+                } finally {
+                    observer.releaseCallback()
+                }
                 assertEquals(
                     CODEX_AGENT_STATUS_CANCELLED,
                     awaitSuspendConversationOperation(cancellationGraph.context, operation.value),
@@ -792,9 +797,15 @@ private data class SuspendConversationOperationEvent(
 
 private class SuspendConversationOperationObserver(
     private val output: CPointer<COpaquePointerVar>,
+    holdCallback: Boolean = false,
 ) {
     val events = Channel<SuspendConversationOperationEvent>(Channel.UNLIMITED)
     val callbacks = AtomicInt(0)
+
+    /** See OperationObserver.callbackHeld: a held callback keeps the operation from quiescing. */
+    val callbackHeld = AtomicInt(if (holdCallback) 1 else 0)
+
+    fun releaseCallback() = callbackHeld.store(0)
     private val reference = StableRef.create(this)
     val userData: COpaquePointer = reference.asCPointer()
 
@@ -814,6 +825,7 @@ private class SuspendConversationOperationObserver(
     fun publish(context: COpaquePointer?, operation: COpaquePointer?, userData: COpaquePointer?) {
         callbacks.addAndFetch(1)
         events.trySend(SuspendConversationOperationEvent(context, operation, userData, output.pointed.value))
+        holdOperationCallback(callbackHeld)
     }
 }
 
