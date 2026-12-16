@@ -16,10 +16,14 @@ from ci.tests import test_completed_sdk_reuse as fixtures
 
 
 class PrepareSdkCompletionTest(unittest.TestCase):
+    pull_request = 31
+
     def setUp(self):
         fixture = fixtures.CompletedSdkControlsTest()
         fixture.setUp()
         fixture.enable_planned_context()
+        if self.pull_request != fixture.receipt['producer']['pullRequest']:
+            self.own(fixture)
         self.base = fixture.base
         self.controls = {path.replace('product-resume-state/', 'runtime-state/'): value
                          for path, value in fixture.controls.items()}
@@ -61,6 +65,20 @@ class PrepareSdkCompletionTest(unittest.TestCase):
         self.originals = [{**fixed['originals'][0], **{key: phase[key] for key in completed.IDENTITY}}
                           for phase in (old, row)]
         self.bind()
+
+    def own(self, fixture):
+        """Move one whole original campaign to another owner PR, with every receipt digest it implies."""
+        before = sha256_bytes(canonical_json_bytes(fixture.receipt)).removeprefix('sha256:')
+        old = deepcopy(fixture.receipt)
+        fixture.receipt['producer']['pullRequest'] = self.pull_request
+        after = sha256_bytes(canonical_json_bytes(fixture.receipt)).removeprefix('sha256:')
+        fixture.controls['product-resume-state/producer.json'] = {
+            **fixture.controls['product-resume-state/producer.json'], 'pullRequest': self.pull_request}
+        for path, value in fixture.controls.items():
+            if value is not fixture.receipt and not isinstance(value, (bytes, str)):
+                fixture.controls[path] = (fixture.receipt if value == old else
+                                          json.loads(json.dumps(value).replace(before, after)))
+        fixture.spec['completedPhases'] = json.loads(json.dumps(fixture.spec['completedPhases']).replace(before, after))
 
     def bind(self):
         inventory = [{'relativePath': path, 'bytes': len(fixtures.control_bytes(path, value)),

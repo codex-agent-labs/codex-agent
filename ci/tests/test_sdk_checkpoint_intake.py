@@ -18,11 +18,14 @@ from products.registry import PhaseInstanceId
 
 
 class SdkCheckpointIntakeTest(unittest.TestCase):
+    pull_request = 31
+
     def setUp(self):
         # Keep this collector fixture independent of the current planned recipe.
         # Existing synthetic preparation supplies the schema4 source-context shape.
         from ci.tests.test_prepare_sdk_completion import PrepareSdkCompletionTest
         fixture = PrepareSdkCompletionTest()
+        fixture.pull_request = self.pull_request
         fixture.setUp()
         fixture.producer['workflowPath'] = '.github/workflows/ci.yml'
         fixture.bind()
@@ -140,6 +143,38 @@ class SdkCheckpointIntakeTest(unittest.TestCase):
         self.assertEqual(1, self.urls.count(attempt))
         self.assertEqual(1, self.urls.count(base + '/git/commits/' + self.producer['commit']))
         self.assertEqual(1, sum(url.startswith(attempt + '/jobs?') for url in self.urls))
+
+    def test_checkpoint_of_another_owner_pull_request_is_read_under_its_own_number(self):
+        """Campaigns of PR 40 issue checkpoints too; the reader must not assume PR 31."""
+        f = SdkCheckpointIntakeTest()
+        f.pull_request = 40
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        self.assertEqual(40, f.source['producer']['pullRequest'])
+        repository = f.run['repository']
+        live = {'number': 40, 'base': {'sha': '1' * 40, 'ref': 'main', 'repo': repository},
+                'head': {'sha': 'f' * 40, 'ref': 'candidate', 'repo': repository}}
+        f.run.update(head_branch='candidate', pull_requests=[live])
+        for job in f.jobs:
+            job['run_attempt'] = f.producer['runAttempt']
+        original = f.api
+
+        def api(url, token):
+            if url.endswith('/pulls/40'):
+                return json.dumps({**live, 'state': 'open', 'merged': False}).encode()
+            if '/compare/' in url:
+                oid = url.split('/compare/')[1][:40]
+                return json.dumps({'base_commit': {'sha': oid}, 'merge_base_commit': {'sha': oid},
+                                   'behind_by': 0, 'status': 'identical'}).encode()
+            return original(url, token)
+        f.api = api
+        self.assertFalse(f.fetch()['semanticAuthority'])
+        self.assertEqual([990], f.downloads)
+        # The collected producer names the PR, and the live run still has to prove it.
+        live['number'] = 31
+        with self.assertRaises(ValueError):
+            f.fetch()
+        self.assertEqual([990], f.downloads)
 
     def test_fresh_observation_is_private_exact_immutable_and_closes_on_exit(self):
         with patch.object(reuse, 'api_request', side_effect=self.api):

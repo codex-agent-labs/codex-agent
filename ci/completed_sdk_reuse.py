@@ -1389,6 +1389,7 @@ def _fetch_checkpoint_envelope(policy, source, arguments, identity, work, token,
     from products.inventory import require_integer
     report, captured = native._fetch_qualification_archive(work, **arguments, token=token,
         _completed_sdk=True, _checkpoint=(policy, source), _fresh_observation=observation,
+        owner_pull_request=source["producer"]["pullRequest"],
         **({"_archive_bytes": _archive_bytes} if _archive_bytes is not None else {}))
     # No recipe, policy or predecessor identity is accepted from JSON until the
     # entire artifact and this exact subject pass the existing native verifier.
