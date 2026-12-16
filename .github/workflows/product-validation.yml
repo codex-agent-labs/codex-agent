@@ -7262,7 +7262,8 @@ jobs:
   sdk-native-validation-lost-1:
     needs: [plan, sdk-ios-packages, sdk-native-validation]
     if: >-
-      always() && !cancelled() && (needs.sdk-native-validation.result == 'cancelled' || needs.sdk-native-validation.result == 'failure')
+      !inputs.fullReuseAcceptanceOnly && (
+       always() && !cancelled() && (needs.sdk-native-validation.result == 'cancelled' || needs.sdk-native-validation.result == 'failure'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -7299,7 +7300,9 @@ jobs:
     name: sdk-${{ matrix.component }}-validation-${{ matrix.target }}
     environment: product-read
     needs: [plan, sdk-plan, sdk-ios-packages, sdk-native-prepare, sdk-inputs, sdk-native-validation-lost-1]
-    if: always() && !cancelled() && needs.sdk-native-validation-lost-1.outputs.sdk_matrix != ''
+    if: >-
+      !inputs.fullReuseAcceptanceOnly && (
+       always() && !cancelled() && needs.sdk-native-validation-lost-1.result == 'success' && needs.sdk-native-validation-lost-1.outputs.sdk_matrix != '')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.sdk-native-validation-lost-1.outputs.sdk_matrix || '{"include":[]}') }}
@@ -7316,7 +7319,8 @@ jobs:
   sdk-native-validation-lost-2:
     needs: [plan, sdk-ios-packages, sdk-native-validation, sdk-native-validation-retry-1]
     if: >-
-      always() && !cancelled() && (needs.sdk-native-validation-retry-1.result == 'cancelled' || needs.sdk-native-validation-retry-1.result == 'failure')
+      !inputs.fullReuseAcceptanceOnly && (
+       always() && !cancelled() && (needs.sdk-native-validation-retry-1.result == 'cancelled' || needs.sdk-native-validation-retry-1.result == 'failure'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -7353,7 +7357,9 @@ jobs:
     name: sdk-${{ matrix.component }}-validation-${{ matrix.target }}
     environment: product-read
     needs: [plan, sdk-plan, sdk-ios-packages, sdk-native-prepare, sdk-inputs, sdk-native-validation-lost-2]
-    if: always() && !cancelled() && needs.sdk-native-validation-lost-2.outputs.sdk_matrix != ''
+    if: >-
+      !inputs.fullReuseAcceptanceOnly && (
+       always() && !cancelled() && needs.sdk-native-validation-lost-2.result == 'success' && needs.sdk-native-validation-lost-2.outputs.sdk_matrix != '')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.sdk-native-validation-lost-2.outputs.sdk_matrix || '{"include":[]}') }}
@@ -7925,7 +7931,8 @@ jobs:
   sdk-ios-validation-lost-1:
     needs: [plan, sdk-native-result, sdk-ios-validation]
     if: >-
-      always() && !cancelled() && (needs.sdk-ios-validation.result == 'cancelled' || needs.sdk-ios-validation.result == 'failure')
+      !inputs.fullReuseAcceptanceOnly && (
+       always() && !cancelled() && (needs.sdk-ios-validation.result == 'cancelled' || needs.sdk-ios-validation.result == 'failure'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -7961,7 +7968,9 @@ jobs:
   sdk-ios-validation-retry-1:
     name: ${{ needs.plan.outputs.native_ios_worker_ready == 'true' && 'sdk-ios-validation-ordinary-inactive' || format('sdk-sdk-ios-validation-{0}', matrix.target) }}
     needs: [plan, sdk-plan, sdk-native-result, sdk-ios-validation-lost-1]
-    if: always() && !cancelled() && needs.sdk-ios-validation-lost-1.outputs.sdk_matrix != ''
+    if: >-
+      !inputs.fullReuseAcceptanceOnly && (
+       always() && !cancelled() && needs.sdk-ios-validation-lost-1.result == 'success' && needs.sdk-ios-validation-lost-1.outputs.sdk_matrix != '')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.sdk-ios-validation-lost-1.outputs.sdk_matrix || '{"include":[]}') }}
@@ -7982,7 +7991,8 @@ jobs:
   sdk-ios-validation-lost-2:
     needs: [plan, sdk-native-result, sdk-ios-validation, sdk-ios-validation-retry-1]
     if: >-
-      always() && !cancelled() && (needs.sdk-ios-validation-retry-1.result == 'cancelled' || needs.sdk-ios-validation-retry-1.result == 'failure')
+      !inputs.fullReuseAcceptanceOnly && (
+       always() && !cancelled() && (needs.sdk-ios-validation-retry-1.result == 'cancelled' || needs.sdk-ios-validation-retry-1.result == 'failure'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -8018,7 +8028,9 @@ jobs:
   sdk-ios-validation-retry-2:
     name: ${{ needs.plan.outputs.native_ios_worker_ready == 'true' && 'sdk-ios-validation-ordinary-inactive' || format('sdk-sdk-ios-validation-{0}', matrix.target) }}
     needs: [plan, sdk-plan, sdk-native-result, sdk-ios-validation-lost-2]
-    if: always() && !cancelled() && needs.sdk-ios-validation-lost-2.outputs.sdk_matrix != ''
+    if: >-
+      !inputs.fullReuseAcceptanceOnly && (
+       always() && !cancelled() && needs.sdk-ios-validation-lost-2.result == 'success' && needs.sdk-ios-validation-lost-2.outputs.sdk_matrix != '')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.sdk-ios-validation-lost-2.outputs.sdk_matrix || '{"include":[]}') }}
@@ -8606,7 +8618,8 @@ jobs:
   sdk-ios-metadata-lost-1:
     needs: [plan, sdk-ios-metadata-plan, sdk-ios-metadata]
     if: >-
-      always() && !cancelled() && (needs.sdk-ios-metadata.result == 'cancelled' || needs.sdk-ios-metadata.result == 'failure')
+      !inputs.fullReuseAcceptanceOnly && (
+       always() && !cancelled() && (needs.sdk-ios-metadata.result == 'cancelled' || needs.sdk-ios-metadata.result == 'failure'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -8642,7 +8655,9 @@ jobs:
   sdk-ios-metadata-retry-1:
     name: sdk-sdk-ios-metadata-${{ matrix.target }}
     needs: [plan, sdk-plan, sdk-ios-validation-result, sdk-ios-metadata-plan, sdk-checkpoint-9, sdk-ios-metadata-lost-1]
-    if: always() && !cancelled() && needs.sdk-ios-metadata-lost-1.outputs.sdk_matrix != ''
+    if: >-
+      !inputs.fullReuseAcceptanceOnly && (
+       always() && !cancelled() && needs.sdk-ios-metadata-lost-1.result == 'success' && needs.sdk-ios-metadata-lost-1.outputs.sdk_matrix != '')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.sdk-ios-metadata-lost-1.outputs.sdk_matrix || '{"include":[]}') }}
@@ -8657,7 +8672,8 @@ jobs:
   sdk-ios-metadata-lost-2:
     needs: [plan, sdk-ios-metadata-plan, sdk-ios-metadata, sdk-ios-metadata-retry-1]
     if: >-
-      always() && !cancelled() && (needs.sdk-ios-metadata-retry-1.result == 'cancelled' || needs.sdk-ios-metadata-retry-1.result == 'failure')
+      !inputs.fullReuseAcceptanceOnly && (
+       always() && !cancelled() && (needs.sdk-ios-metadata-retry-1.result == 'cancelled' || needs.sdk-ios-metadata-retry-1.result == 'failure'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -8693,7 +8709,9 @@ jobs:
   sdk-ios-metadata-retry-2:
     name: sdk-sdk-ios-metadata-${{ matrix.target }}
     needs: [plan, sdk-plan, sdk-ios-validation-result, sdk-ios-metadata-plan, sdk-checkpoint-9, sdk-ios-metadata-lost-2]
-    if: always() && !cancelled() && needs.sdk-ios-metadata-lost-2.outputs.sdk_matrix != ''
+    if: >-
+      !inputs.fullReuseAcceptanceOnly && (
+       always() && !cancelled() && needs.sdk-ios-metadata-lost-2.result == 'success' && needs.sdk-ios-metadata-lost-2.outputs.sdk_matrix != '')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.sdk-ios-metadata-lost-2.outputs.sdk_matrix || '{"include":[]}') }}
@@ -9644,7 +9662,8 @@ jobs:
             if [ -n "$SDK_STATE_WAVE" ]; then
               tooling+=(--sdk-state-wave "$SDK_STATE_WAVE")
             fi
-            if [ -n "${CORE_METADATA_REPLAY:-}" ]; then
+            # A signed checkpoint already carries Core metadata as completed; admission rejects one that does not.
+            if [ -n "${CORE_METADATA_REPLAY:-}" ] && [ -z "${SDK_CHECKPOINT:-}" ]; then
               tooling+=(--core-metadata-replay "$CORE_METADATA_REPLAY")
             fi
             python3 -B -m ci.sdk_completion capture --plan "$PLAN_DIRECTORY/impact-plan.json" \

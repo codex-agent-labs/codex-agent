@@ -88,12 +88,15 @@ class CheckpointCollectorTest(unittest.TestCase):
             try:other.prepare(nested=True,new=new);other.check_collection()
             finally:other.doCleanups()
 
+    def change(self,raw,old,new):
+        self.assertEqual(1,raw.count(old));return raw.replace(old,new)
+
     def test_wrong_current_collector_edge_or_selector_does_not_grant_capability(self):
         self.prepare();saved=deepcopy((self.parent,self.current))
         for case in ('needs','selector','duplicate-selector','role','failed','early'):
             with self.subTest(case=case):
                 self.parent,current=deepcopy(saved);self.current.clear();self.current.update(current)
-                if case=='needs':self.parent=self.parent.replace(b'[plan, sdk-plan, sdk-ios-validation-result, sdk-ios-metadata-plan, sdk-ios-metadata, sdk-checkpoint-9]',b'[plan, sdk-plan, sdk-ios-validation-result, sdk-ios-metadata-plan, sdk-ios-metadata]')
+                if case=='needs':self.parent=self.parent.replace(b'[plan, sdk-plan, sdk-ios-validation-result, sdk-ios-metadata-plan, sdk-ios-metadata, sdk-checkpoint-9, sdk-ios-metadata-retry-1, sdk-ios-metadata-retry-2]',b'[plan, sdk-plan, sdk-ios-validation-result, sdk-ios-metadata-plan, sdk-ios-metadata]')
                 elif case=='selector':self.parent=self.parent.replace(b'CODEX_AGENT_SDK_CHECKPOINT: ${{ needs.sdk-checkpoint-9.outputs.checkpoint }}',b'CODEX_AGENT_SDK_CHECKPOINT: wrong')
                 elif case=='duplicate-selector':self.parent=self.parent.replace(b'      CODEX_AGENT_SDK_CHECKPOINT: ${{ needs.sdk-checkpoint-9.outputs.checkpoint }}',b'      CODEX_AGENT_SDK_CHECKPOINT: wrong\n      CODEX_AGENT_SDK_CHECKPOINT: ${{ needs.sdk-checkpoint-9.outputs.checkpoint }}')
                 elif case=='role':self.current['name']='unrelated'
@@ -105,12 +108,18 @@ class CheckpointCollectorTest(unittest.TestCase):
     def test_child_collector_requires_exact_local_role_selector_and_worker_edges(self):
         self.prepare(nested=True,new=False)
         saved=deepcopy((self.child,self.f.run,self.current))
-        for case in ('missing-child','missing-job','wrong-needs','selector','duplicate-selector','skipped'):
+        for case in ('missing-child','missing-job','wrong-needs','repeat-selector','repeat-needs','repeat-name','selector','duplicate-selector','skipped'):
             with self.subTest(case=case):
                 self.child,self.f.run,current=deepcopy(saved);self.current.clear();self.current.update(current)
                 if case=='missing-child':self.f.run['referenced_workflows'].pop()
                 elif case=='missing-job':self.child=self.child.replace(b'\n  sdk-collect-11:\n',b'\n  unrelated-collector:\n')
-                elif case=='wrong-needs':self.child=self.child.replace(b'needs: [sdk-core-binary-plan, sdk-core-binary]',b'needs: [sdk-core-binary-plan]')
+                elif case=='wrong-needs':self.child=self.change(self.child,b'needs: [sdk-core-binary-plan, sdk-core-binary, sdk-core-binary-retry-1, sdk-core-binary-retry-2]\n',b'needs: [sdk-core-binary-plan, sdk-core-binary]\n')
+                elif case.startswith('repeat-'):
+                    # A repeated worker is held to the wiring of the request it replaces.
+                    before,repeat=self.child.split(b'\n  sdk-core-binary-retry-2:\n');repeat,after=repeat.split(b'\n  sdk-collect-11:\n')
+                    old,new={'repeat-selector':(b'CODEX_AGENT_SDK_CHECKPOINT: ${{ inputs.sdkCheckpoint }}',b'CODEX_AGENT_SDK_CHECKPOINT: wrong'),
+                        'repeat-needs':(b', sdk-core-binary-lost-2]',b']'),'repeat-name':(b'name: sdk-core-binary-common',b'name: unrelated')}[case]
+                    self.child=before+b'\n  sdk-core-binary-retry-2:\n'+self.change(repeat,old,new)+b'\n  sdk-collect-11:\n'+after
                 elif case=='selector':self.child=self.child.replace(b'CODEX_AGENT_SDK_CHECKPOINT: ${{ inputs.sdkCheckpoint }}',b'CODEX_AGENT_SDK_CHECKPOINT: wrong')
                 elif case=='duplicate-selector':self.child=self.child.replace(b'      CODEX_AGENT_SDK_CHECKPOINT: ${{ inputs.sdkCheckpoint }}',b'      CODEX_AGENT_SDK_CHECKPOINT: wrong\n      CODEX_AGENT_SDK_CHECKPOINT: ${{ inputs.sdkCheckpoint }}')
                 else:self.current.update(status='completed',conclusion='skipped')

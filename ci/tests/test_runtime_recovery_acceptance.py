@@ -216,7 +216,8 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         jobs = re.findall(r'^  (sdk-[a-z0-9-]+):\n(.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)',
                           source, re.MULTILINE | re.DOTALL)
         # Native validation election now runs in sdk-ios-packages.
-        self.assertEqual(69, len(jobs))
+        # D70 added 3 workers x 2 repeats x (selector, worker).
+        self.assertEqual(81, len(jobs))
         self.assertTrue({"sdk-checkpoint-4", "sdk-checkpoint-6", "sdk-checkpoint-7",
                          "sdk-checkpoint-8", "sdk-checkpoint-9", "sdk-checkpoint-10"}
                         <= {name for name, _ in jobs})

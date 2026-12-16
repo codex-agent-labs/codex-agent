@@ -173,7 +173,8 @@ runs:
             test "$PRODUCT" = sdk
             state+=(--sdk-facade-metadata-policy "$SDK_FACADE_METADATA_POLICY")
           fi
-          if [ -n "${CORE_METADATA_REPLAY:-}" ]; then
+          # A signed checkpoint already carries Core metadata as completed; admission rejects one that does not.
+          if [ -n "${CORE_METADATA_REPLAY:-}" ] && [ -z "${CODEX_AGENT_SDK_CHECKPOINT:-}" ]; then
             test "$PRODUCT" = sdk
             state+=(--core-metadata-replay "$CORE_METADATA_REPLAY")
           fi

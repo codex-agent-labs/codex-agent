@@ -1612,6 +1612,29 @@ def _checkpoint_workflow_edges(raw, collector, issuer, consumer, *, next_collect
     return sha256_bytes(raw)
 
 
+# A request GitHub never gave a machine is repeated at most twice, by name and in this order.
+_CORE_BINARY_REPEATS = {"sdk-core-binary-retry-1": "sdk-core-binary-lost-1",
+                        "sdk-core-binary-retry-2": "sdk-core-binary-lost-2"}
+
+# GitHub reports a recovered child as "cancelled"; only its own uploaded result makes it a success.
+_CORE_BINARY_WAVE = (
+    "${{ needs.sdk-core-binary-wave.result == 'cancelled' && needs.sdk-core-binary-wave.outputs.artifact_id != '' && "
+    "format('{{\"result\":\"success\",\"outputs\":{0}}}', toJSON(needs.sdk-core-binary-wave.outputs)) || "
+    "toJSON(needs.sdk-core-binary-wave) }}")
+
+
+def _checkpoint_core_binary_workers(child):
+    """Require the worker and both repeats to share one job name, plan and checkpoint selector."""
+    for worker, needs in (("sdk-core-binary", ["sdk-core-binary-plan"]),
+            *((name, ["sdk-core-binary-plan", selector]) for name, selector in _CORE_BINARY_REPEATS.items())):
+        if (child.get(worker, {}).get("name") != "sdk-core-binary-common"
+                or _checkpoint_needs(child, worker) != needs
+                or any(name not in child for name in needs)
+                or type(child[worker].get("env")) is not dict
+                or child[worker]["env"].get("CODEX_AGENT_SDK_CHECKPOINT") != "${{ inputs.sdkCheckpoint }}"):
+            raise ValueError("Core checkpoint changes its exact child selector path")
+
+
 def _checkpoint_core_workflow_edges(raw, child_raw, collector, issuer, *, consumer="sdk-core-binary"):
     jobs, child = _checkpoint_workflow_jobs(raw), _checkpoint_workflow_jobs(child_raw)
     caller = "sdk-core-binary-wave"
@@ -1624,16 +1647,13 @@ def _checkpoint_core_workflow_edges(raw, child_raw, collector, issuer, *, consum
             or type(jobs[caller].get("with")) is not dict
             or jobs[caller]["with"].get("sdkCheckpoint") != "${{ needs.sdk-checkpoint-10.outputs.checkpoint }}"):
         raise ValueError("Core checkpoint changes its exact caller selector path")
+    _checkpoint_core_binary_workers(child)
     if consumer == "sdk-core-binary":
-        if (child.get("sdk-core-binary", {}).get("name") != "sdk-core-binary-common"
-            or child["sdk-core-binary"].get("needs") != "[sdk-core-binary-plan]"
-            or "sdk-core-binary-plan" not in child
-            or type(child["sdk-core-binary"].get("env")) is not dict
-            or child["sdk-core-binary"]["env"].get("CODEX_AGENT_SDK_CHECKPOINT") != "${{ inputs.sdkCheckpoint }}"):
-            raise ValueError("Core checkpoint changes its exact child selector path")
+        pass  # Its complete wiring is the worker check above.
     elif consumer == "sdk-collect-11":
         if (consumer not in child or child[consumer].get("name", consumer) != consumer
-                or _checkpoint_needs(child, consumer) != ["sdk-core-binary-plan", "sdk-core-binary"]
+                or _checkpoint_needs(child, consumer) != [
+                    "sdk-core-binary-plan", "sdk-core-binary", *_CORE_BINARY_REPEATS]
                 or type(child[consumer].get("env")) is not dict
                 or child[consumer]["env"].get("CODEX_AGENT_SDK_CHECKPOINT") != "${{ inputs.sdkCheckpoint }}"):
             raise ValueError("Core collector changes its exact child selector or worker needs")
@@ -1643,7 +1663,7 @@ def _checkpoint_core_workflow_edges(raw, child_raw, collector, issuer, *, consum
                 or child[consumer]["with"].get("sdk-preceding-checkpoint") != "${{ inputs.sdkCheckpoint }}"
                 or child[consumer]["with"].get("sdk-checkpoint") != "${{ needs.sdk-collect-11.outputs.checkpoint_inputs || '{}' }}"
                 or _checkpoint_needs(child, "sdk-core-binary-result") !=
-                   ["sdk-core-binary-plan", "sdk-core-binary", "sdk-collect-11", "sdk-checkpoint-11"]):
+                   ["sdk-core-binary-plan", "sdk-core-binary", "sdk-collect-11", "sdk-checkpoint-11", *_CORE_BINARY_REPEATS]):
             raise ValueError("Nested checkpoint changes its exact collector or preceding selector")
     else:
         raise ValueError("Unregistered Core checkpoint consumer")
@@ -1665,7 +1685,7 @@ def _checkpoint_core_package_edges(raw, binary_raw, package_raw, source_job, *, 
     if (caller not in jobs or "sdk-core-binary-wave" not in _checkpoint_needs(jobs, caller)
             or jobs[caller].get("uses") != "./.github/workflows/sdk-core-package-validation.yml"
             or type(jobs[caller].get("with")) is not dict
-            or jobs[caller]["with"].get("binaryWave") != "${{ toJSON(needs.sdk-core-binary-wave) }}"
+            or jobs[caller]["with"].get("binaryWave") != _CORE_BINARY_WAVE
             or outputs.get("checkpoint", {}).get("value") != "${{ jobs.sdk-core-binary-result.outputs.checkpoint }}"
             or type(binary[result].get("outputs")) is not dict
             or binary[result]["outputs"].get("checkpoint") != "${{ steps.result.outputs.checkpoint }}"

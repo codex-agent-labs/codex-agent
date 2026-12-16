@@ -714,7 +714,8 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
                    'plan', 'contract-validation',
                    'product-resume', 'sdk-completion-full-reuse', 'sdk-parity', 'merge-gate'}
         jobs = re.findall(r'(?m)^  ([a-z][a-z0-9-]*):$', self.source.split('\njobs:\n', 1)[1])
-        self.assertEqual(114, len(jobs))  # 9.5.1 retired the product and desktop jobs
+        # 9.5.1 retired the product and desktop jobs; D70 added 3 workers x 2 repeats x (selector, worker).
+        self.assertEqual(126, len(jobs))
         for name in jobs:
             condition = self.job(name).split('    if:', 1)[1].split('\n    ', 1)[0]
             # The leading conjunction short-circuits even an always() producer.
@@ -1230,10 +1231,15 @@ class FinalCheckpointWorkflowTest(unittest.TestCase):
                 'RETAINED_APPLE_REVIEWED':'false','TRUSTED_WORKFLOW_SHA':'b'*40,
                 'GITHUB_WORKSPACE':'/candidate checkout','GITHUB_OUTPUT':str(root/'output'),
                 'ARGV_CAPTURE':str(args),'SDK_CHECKPOINT':'{"kind":"sdk-checkpoint","spaces":"kept exact"}',
-                'CODEX_AGENT_CHECKPOINT_OWNER_POLICY':'/private owner/policy.json'}
+                'CODEX_AGENT_CHECKPOINT_OWNER_POLICY':'/private owner/policy.json','CORE_METADATA_REPLAY':'{"kind":"core"}'}
             result = subprocess.run(['bash','-c',script],env=env,capture_output=True,text=True)
             self.assertEqual(0,result.returncode,result.stderr)
             actual=json.loads(args.read_text());at=actual.index('--sdk-checkpoint-owner')
             self.assertEqual(['--sdk-checkpoint-owner',env['CODEX_AGENT_CHECKPOINT_OWNER_POLICY'],
                               '--sdk-checkpoint',env['SDK_CHECKPOINT']],actual[at:at+4])
             self.assertFalse((root/'output').exists())
+            self.assertNotIn('--core-metadata-replay', actual)
+            result = subprocess.run(['bash','-c',script],env={**env,'SDK_CHECKPOINT':''},capture_output=True,text=True)
+            self.assertEqual(0,result.returncode,result.stderr)
+            actual=json.loads(args.read_text());at=actual.index('--core-metadata-replay')
+            self.assertEqual(env['CORE_METADATA_REPLAY'],actual[at+1])

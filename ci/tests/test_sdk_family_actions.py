@@ -114,7 +114,7 @@ class SdkFamilyActionsTest(unittest.TestCase):
         capture = {**worker, "GITHUB_JOB": "sdk-collect-18", "PREFLIGHT_WAVE": "18"}
         collect = {"PRODUCT": "sdk", "SDK_FAMILY": "android-metadata", "WAVE": "18",
                    "SDK_STATE_WAVE": "17", "GITHUB_JOB": "sdk-collect-18",
-                   "CHECKPOINT_CONTROLS": "true"}
+                   "CHECKPOINT_CONTROLS": "true", "CORE_METADATA_REPLAY": '{"kind":"core"}'}
         for name, selected in (("capture", worker), ("capture", capture), ("collect", collect),
                                ("collect", {**collect, "CAPTURE_DEFERRED": "true"})):
             with self.subTest(action=name, selected=selected):
@@ -130,6 +130,8 @@ class SdkFamilyActionsTest(unittest.TestCase):
                 self.assertNotIn("--token", args)
                 if name == "collect":
                     self.assertIn("--checkpoint-controls", args)
+                    # The signed checkpoint carries Core metadata; a second replay would compete with it.
+                    self.assertNotIn("--core-metadata-replay", args)
                     self.assertEqual(2, len(self.invocations))
                     if selected.get("CAPTURE_DEFERRED") == "true":
                         self.assertNotIn("--input-root", args)
