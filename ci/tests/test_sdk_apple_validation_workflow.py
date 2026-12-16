@@ -226,7 +226,9 @@ class SdkAppleValidationWorkflowTest(unittest.TestCase):
 
     def test_terminal_executes_selector_after_all_matrices_and_never_fabricates_output(self):
         job = self.job("sdk-ios-validation-result")
-        expected_jobs = {"plan", "sdk-native-result", "sdk-ios-validation-native", "sdk-ios-validation-outcome", *MATRICES, "sdk-collect-9"}
+        expected_jobs = {"plan", "sdk-native-result", "sdk-ios-validation-native", "sdk-ios-validation-outcome", *MATRICES, "sdk-collect-9",
+                         # The selector waits for both repeats of a worker GitHub never gave a machine.
+                         "sdk-ios-validation-retry-1", "sdk-ios-validation-retry-2"}
         self.assertEqual(expected_jobs, self.needs(job))
         self.assertNotIn("sdk_workers_required", self.condition(job))
         for name in ("artifact_id", "artifact_digest", "state_wave", "sdk_state_wave"):
