@@ -21,4 +21,4 @@ def observe(self):
 owner._observe = observe
 del sys.argv[0]
 assert sys.argv[0] == "ci/product_reuse.py" and "product_reuse" not in sys.modules
-runpy.run_path(sys.argv[0], run_name="__main__")
+runpy.run_path(os.path.abspath(sys.argv[0]), run_name="__main__")
