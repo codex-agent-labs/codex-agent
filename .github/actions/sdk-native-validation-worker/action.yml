@@ -273,8 +273,6 @@ runs:
         if [ "$RUNNER_OS" = Windows ]; then
           suffix=.exe
           tools=$(cygpath -w "$tools")
-          # Keep the generator that uses the reviewed MSVC toolset selected above.
-          echo 'CMAKE_GENERATOR=Ninja Multi-Config' >> "$GITHUB_ENV"
         fi
         for tool in cmake ctest; do
           observed=$("$tools/$tool$suffix" --version)

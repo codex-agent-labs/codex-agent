@@ -78,6 +78,7 @@ class SdkNativeValidationWorkerActionTest(unittest.TestCase):
         self.assertLess(self.action.index(marker), self.action.index('    - id: execute\n'))
         step = self.action.split(marker, 1)[1].split('\n    - ', 1)[0]
         script = textwrap.dedent(step.split('      run: |\n', 1)[1])
+        self.assertNotIn('GITHUB_ENV', script)  # the Windows policy rejects an injected generator
         for system, observed, accepted in (('Linux', '4.4.5', True), ('Linux', '4.5.0', False)):
             with self.subTest(system=system, observed=observed):
                 root = self.root / observed; tools = root / 'tools'; tools.mkdir(parents=True)
