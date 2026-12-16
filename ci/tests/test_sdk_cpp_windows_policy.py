@@ -100,6 +100,22 @@ add_custom_target(codex_agent_native_loader_test)
                     self.assertRaisesRegex(ValueError, "elected Git input"):
                 policy.prepare(root, "unit-revision", destination, environment)
 
+    def test_only_proven_toolsets_reach_the_compiler_lookup(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            source = root / policy.POLICY
+            source.parent.mkdir()
+            source.write_bytes(b"unit policy source")
+            with patch.object(policy, "git_regular_blob_bytes", return_value=source.read_bytes()), \
+                    patch.object(policy.shutil, "which", return_value=None):
+                for version in policy.MSVC_TOOLSETS:
+                    with self.assertRaisesRegex(ValueError, "installed clang-cl"):
+                        policy.prepare(root, "unit-revision", root, {"VCToolsVersion": version + "\\"})
+                for environment in ({}, {"VCToolsVersion": "14.52.1"}, {"VCToolsVersion": "14.53.37025"},
+                                    {"VCToolsVersion": "14.51.36231", "VCTOOLSVERSION": "14.52.37025"}):
+                    with self.assertRaisesRegex(ValueError, "requires MSVC"):
+                        policy.prepare(root, "unit-revision", root, environment)
+
     def test_cmake_paths_reject_delimiter_injection(self):
         for invalid in ("relative/compiler", "/bad]]/compiler", "/bad\n/compiler"):
             with self.assertRaises(ValueError):
