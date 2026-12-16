@@ -368,9 +368,8 @@ def csharp_security_probe(scratch):
 
 def cpp_failure_probe(check, scratch):
     """Observe the two Windows failures without fetching or rebuilding products."""
-    from sdk_cpp_windows_policy import MSVC_TOOLSETS
-    if os.environ.get("VCToolsVersion", "").rstrip("/\\") not in MSVC_TOOLSETS:
-        raise ValueError("Diagnostic requires an admitted worker MSVC")
+    if os.environ.get("VCToolsVersion", "").rstrip("/\\") != "14.51.36231":
+        raise ValueError("Diagnostic requires the failing worker's MSVC 14.51.36231")
     environment = dict(os.environ, CL="/Zc:preprocessor")
     for name in ("GITHUB_TOKEN", "GH_TOKEN"):
         environment.pop(name, None)

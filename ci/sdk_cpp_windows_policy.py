@@ -10,8 +10,6 @@ from products.inventory import git_regular_blob_bytes, read_regular_file_bytes, 
 # job 118349260547, original 12226972961. This is not a downloaded-file trust pin.
 CLANG_SHA256 = "sha256:57e32b1ea2456f12f97bf802453171bbff12d56b2c486b4eca0c75343c0cda2c"
 POLICY = "ci/sdk_cpp_windows_policy.py"
-# The hosted windows-2025 image replaces its MSVC; only versions proven on it are admitted.
-MSVC_TOOLSETS = frozenset({"14.51.36231", "14.52.37025"})
 
 
 def cmake_policy(clang, msvc):
@@ -71,9 +69,8 @@ def prepare(root, revision, destination, environment):
     if raw != git_regular_blob_bytes(root, revision, POLICY, max_bytes=64 * 1024):
         raise ValueError("Windows C++ compiler policy differs from the elected Git input")
     toolsets = {value.rstrip("/\\") for name, value in environment.items() if name.upper() == "VCTOOLSVERSION"}
-    if len(toolsets) != 1 or not toolsets <= MSVC_TOOLSETS:
-        raise ValueError(f"Windows C++ validation requires MSVC {' or '.join(sorted(MSVC_TOOLSETS))} "
-                         f"headers and libraries, not {sorted(toolsets)}")
+    if toolsets != {"14.51.36231"}:
+        raise ValueError("Windows C++ validation requires MSVC 14.51.36231 headers and libraries")
     for name in ("CL", "_CL_", "CC", "CXX", "CMAKE_TOOLCHAIN_FILE", "CMAKE_GENERATOR",
                  "CMAKE_GENERATOR_PLATFORM", "CMAKE_GENERATOR_TOOLSET"):
         if environment.get(name):
