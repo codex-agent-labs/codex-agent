@@ -1,6 +1,6 @@
 """In-run iOS package completion (9.5.7): real readers and digests over a synthetic GitHub run."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import io
 import json
 import os
@@ -376,6 +376,57 @@ class InRunPackageCompletionTest(unittest.TestCase):
                 revision=self.producer["commit"])
             self.assertIs(type(in_run.package_authority(uncovered, self.raw)), in_run.InRunPackageCompletion)
             self.assertIs(type(in_run.package_authority(None, self.raw)), in_run.InRunPackageCompletion)
+
+    def test_a_pinned_contract_is_read_from_its_pinned_original(self):
+        # S98 (run 49711424296): the pins already retained the Contract, so the resume upload held its receipts only.
+        contracts = list(in_run._CONTRACTS.values())
+        body = "product-resume-inputs/plan/product-reuse/carrier/" + object_relative_path(
+            *(self.records[self.contract][key] for key in ("buildKey", "receiptSha256")))
+        def pins(identities):
+            return native.CompletedFrozenReuse(
+                {"expectedResult": {"phases": [self.records[identity] for identity in identities]}},
+                [self.receipts[identity] for identity in identities], native._COMPLETED_FROZEN,
+                revision=self.producer["commit"])
+        read = []
+        def capture(cap, record, destination, **values):
+            read.append((products._identity(record), values["trusted_workflow_sha"]))
+            Path(destination).write_bytes(self.objects[self.contract].read_bytes())
+        self.uploads, self.jobs = {}, {}
+        self.build(resume={body: None})
+        with patch.object(native.CompletedFrozenReuse, "capture_object", capture):
+            with self.live():
+                in_run.attach_pinned_completion(pins(contracts))
+                with self.inputs(in_run.in_run_package_completion(self.raw)) as selected:
+                    self.assertEqual(self.raw, selected["receiptBytes"])
+            self.assertEqual([(self.contract, WORKFLOW)], read)
+            # Pins that do not cover the Contract change nothing: the upload stays the only source.
+            with self.live(), self.assertRaisesRegex(ValueError, "lacks its original Contract object"):
+                in_run.attach_pinned_completion(pins([in_run.BINARY]))
+                with self.inputs(in_run.in_run_package_completion(self.raw)):
+                    self.fail("an absent Contract object was consumed")
+            self.assertEqual(1, len(read))
+            # Pins for another Contract never stand in for the admitted one.
+            changed = {**self.records[self.contract], "objectSha256": sha256_bytes(b"another object")}
+            with self.live(), patch.dict(self.records, {self.contract: changed}):
+                other = pins(contracts)
+            with self.live(), self.assertRaisesRegex(ValueError, "exact proved identity"):
+                in_run.attach_pinned_completion(other)
+                with self.inputs(in_run.in_run_package_completion(self.raw)):
+                    self.fail("another pinned Contract was consumed")
+            self.assertEqual(1, len(read))
+        with self.live(), self.assertRaisesRegex(TypeError, "concrete pinned completion"):
+            in_run.attach_pinned_completion(object())
+        in_run.attach_pinned_completion(pins(contracts))  # Outside an invocation there is nothing to attach to.
+
+    def test_the_invocation_hands_its_pinned_completion_to_the_scope(self):
+        arguments = {"repository_root": self.root, "plan": self.plan, "sdk_original_workflow_sha": WORKFLOW}
+        for options, expected in (({"completed_frozen": self.cap}, self.cap), ({}, None),
+                                  ({"completed_frozen_future": object()}, None)):
+            with self.subTest(options=sorted(options)), self.environment(), patch.object(
+                    native, "_completed_frozen_options", return_value=nullcontext(options)), \
+                    native.completed_frozen_options(arguments) as given:
+                self.assertIs(options, given)
+                self.assertIs(expected, in_run._SCOPE.get().pinned)
 
     # --- wiring ---------------------------------------------------------------------------------------------
 

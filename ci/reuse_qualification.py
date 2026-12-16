@@ -2059,10 +2059,12 @@ def completed_frozen_options(arguments, *, defer=False, _artifact_listing=None):
     The same invocation may later ask its own run attempt whether the iOS package it consumes already passed its
     complete gate there (in_run_package_completion); entering that scope reads nothing and contacts nobody.
     """
-    from in_run_package_completion import in_run_package_scope
+    from in_run_package_completion import attach_pinned_completion, in_run_package_scope
     values = dict(arguments if isinstance(arguments, dict) else vars(arguments))
     with in_run_package_scope(values), _completed_frozen_options(arguments, defer=defer,
             _artifact_listing=_artifact_listing) as options:
+        # A deferred completion serves the planner and the resume, which run before any package is admitted.
+        attach_pinned_completion(options.get("completed_frozen"))
         yield options
 
 
