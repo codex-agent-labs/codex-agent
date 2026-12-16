@@ -415,7 +415,10 @@ class ProductResumeWorkflowTest(unittest.TestCase):
         job = workflow_job(self.workflow, "sdk-completion")
         step = job.split("      - id: parent\n", 1)[1].split("      - name:", 1)[0]
         self.assertNotIn("toJSON(needs)", step)
-        bindings = re.findall(r"([A-Z_0-9]+): \$\{\{ toJSON\(needs\.([a-z0-9-]+)\) }}", job)
+        # A child whose worker was lost and then recovered reports "cancelled" with its result intact.
+        plain = re.sub(r"needs\.([a-z0-9-]+)\.result == 'cancelled' && needs\.\1\.outputs\.artifact_id != '' && "
+                       r"format\('\{\{\"result\":\"success\",\"outputs\":\{0\}\}\}', toJSON\(needs\.\1\.outputs\)\) \|\| ", "", job)
+        bindings = re.findall(r"([A-Z_0-9]+): \$\{\{ toJSON\(needs\.([a-z0-9-]+)\) }}", plain)
         self.assertEqual(set(_JOBS), {name for _, name in bindings})
         self.assertEqual(len(_JOBS), len(bindings))
         values = direct_handoff()
