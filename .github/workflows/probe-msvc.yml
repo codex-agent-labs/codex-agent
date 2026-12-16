@@ -1,0 +1,42 @@
+name: probe-msvc
+on:
+  push:
+    branches: [probe/msvc]
+permissions: {contents: read, actions: read}
+jobs:
+  cpp:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/setup-msvc
+      - name: What the image has
+        shell: pwsh
+        run: |
+          Write-Output "IMAGE $env:ImageOS $env:ImageVersion TOOLS $env:VCToolsVersion SDK $env:WindowsSDKVersion"
+          Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\MSVC" | ForEach-Object { Write-Output "TOOLSET $($_.FullName)" }
+          clang-cl --version; (Get-FileHash (Get-Command clang-cl).Source).Hash
+      - name: Exact compiler policy with its linkage, leaf and consumer checks
+        run: python -B ci/tests/native_windows_diagnostic.py cpp-policy-cmake "$env:RUNNER_TEMP/diag/policy"
+        shell: pwsh
+      - name: Real prepared C++ sources from campaign 99
+        if: always()
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: 16995035440
+          run-id: 49750082908
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/prepared
+      - name: Real C++ package from campaign 98
+        if: always()
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: 16974297571
+          run-id: 49711424296
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/package
+      - name: Build and run the real suite and compile the installed consumer
+        if: always()
+        shell: pwsh
+        run: python -B ci/probe_msvc.py "$env:RUNNER_TEMP/prepared" "$env:RUNNER_TEMP/package" "$env:RUNNER_TEMP/real"
