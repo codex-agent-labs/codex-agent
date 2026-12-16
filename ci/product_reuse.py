@@ -1177,7 +1177,9 @@ def _runtime_prior_workflow_sha(run, current_sha):
                              # Publisher of run 44833963449 (new iOS package d1de146e).
                              "6b9843249ac85b1c2746e18e324357686b761cd5",
                              # S95, PR 40 originals from runs 49324359246 through 49450360981.
-                             "7d380a87d16f84c738110b61d720e1ee929ee14e")):
+                             "7d380a87d16f84c738110b61d720e1ee929ee14e",
+                             # S98, PR 40 originals from run 49711424296.
+                             "b35a5fb7b9ac25a3e9d0f44f9973ab652f7567f2")):
         try:
             _require_ci_workflow_reference(run,
                 f"codex-agent-labs/codex-agent/.github/workflows/product-validation.yml@{sha}", sha)

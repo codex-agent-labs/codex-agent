@@ -144,7 +144,13 @@ class InRunPackageCompletion:
         if identity not in (PACKAGE, CONTRACT) or self.envelope(record) is None:
             raise ValueError("In-run package completion does not carry this object")
         if identity == CONTRACT:
-            self._scope.copy_contract_object(self._values()[1][CONTRACT], Path(destination))
+            row = self._values()[1][CONTRACT]
+            pinned = self._scope.pinned_contract(row, self._receipts[CONTRACT])
+            if pinned is None:
+                self._scope.copy_contract_object(row, Path(destination))
+            else:
+                pinned.capture_object(row, destination, plan=plan, producer=producer,
+                                      trusted_workflow_sha=trusted_workflow_sha, token=token)
             return
         member = load_canonical_json_bytes(self._member)
         if hydrated_evidence.copy(member, destination):
@@ -166,7 +172,7 @@ class _Scope:
         self._token, self._workflow = os.environ.get("GITHUB_TOKEN", ""), trusted_workflow_sha
         self._lock, self._open = threading.RLock(), True
         self._admitted, self._completions, self._resume = None, {}, None
-        self.producer, self.gates = None, set()
+        self.producer, self.gates, self.pinned = None, set(), None
 
     def close(self):
         self._open = False
@@ -273,6 +279,22 @@ class _Scope:
                     raise ValueError(f"In-run iOS package lacks its original Contract {phase} receipt")
         return receipts
 
+    def pinned_contract(self, row, receipt_bytes):
+        """The pinned completion when it proves exactly this Contract, else None.
+
+        A Contract resumed under the pins travels as receipts only: the resume upload of S98 (run 49711424296) held
+        no Contract object, and every iOS validation would have failed here. Its body then comes from the pinned
+        original, through the completion's own authentication.
+        """
+        from reuse_qualification import CompletedFrozenReuse
+        if self.pinned is not None and type(self.pinned) is not CompletedFrozenReuse:
+            raise TypeError("Only a concrete pinned completion can supply the in-run Contract")
+        if self.pinned is None or CONTRACT not in self.pinned._values()[1]:
+            return None
+        if self.pinned.envelope(row, receipt_bytes) is None:
+            raise ValueError("Pinned Contract lacks its exact admitted receipt")
+        return self.pinned
+
     def copy_contract_object(self, row, destination):
         from runtime_reference_archive import copy_reference_member
         suffix = "/" + object_relative_path(row["buildKey"], row["receiptSha256"])
@@ -361,6 +383,13 @@ def in_run_package_scope(values):
         finally:
             _SCOPE.reset(marker)
             scope.close()
+
+
+def attach_pinned_completion(completed_frozen):
+    """Give the current invocation's scope the pinned completion that the same invocation authenticated."""
+    scope = _SCOPE.get()
+    if scope is not None and completed_frozen is not None:
+        scope.pinned = completed_frozen  # Its concrete type is required where the Contract is read.
 
 
 def in_run_package_admitted(envelope):
