@@ -4,6 +4,7 @@ from copy import deepcopy
 from contextlib import ExitStack
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -69,6 +70,18 @@ class SdkNativeValidationWorkerActionTest(unittest.TestCase):
 
     def block(self, step):
         return self.action.split('    - id: ' + step + '\n', 1)[1].split('\n    - ', 1)[0]
+
+    def test_windows_cpp_selects_exactly_the_reviewed_compiler(self):
+        from ci import sdk_cpp_windows_policy
+        shared = "    - if: inputs.component != 'cpp' || runner.os != 'Windows'\n      uses: ./.github/actions/setup-msvc\n"
+        self.assertEqual(1, self.action.count("uses: ./.github/actions/setup-msvc\n"))
+        self.assertIn(shared, self.action)
+        own = self.action.split("    - if: inputs.component == 'cpp' && runner.os == 'Windows'\n", 1)[1].split("\n    - ", 1)[0]
+        version = re.search(r'\$version = "([0-9.]+)"', own)[1]
+        self.assertIn('{"' + version + '"}', Path(sdk_cpp_windows_policy.__file__).read_text())
+        self.assertIn("Microsoft.VisualStudio.Component.VC." + version.rsplit(".", 1)[0] + ".x86.x64", own)
+        self.assertIn("-vcvars_ver=$version", own)
+        self.assertLess(self.action.index(own), self.action.index("    - id: execute\n"))
 
     def execute(self, step):
         code = self.block(step).split("python3 -B - <<'PY'\n", 1)[1].rsplit('PY', 1)[0]
