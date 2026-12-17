@@ -129,7 +129,11 @@ def _fresh_policy_sources(policy):
 @contextmanager
 def held_fresh_facade_metadata_policy(plan, discovery, state, **arguments):
     """Hold verified fresh inputs, with no metadata reuse authority."""
-    with verification_session(), _held_captured_facade_metadata_policy(plan, discovery, state, **arguments) as captured:
+    # Android replays the descriptor's actual captures even if this election
+    # can verify the same inputs using the qualified original locators.
+    qualified = {}
+    with verification_session(), _held_captured_facade_metadata_policy(
+            plan, discovery, state, replay_locators=qualified, **arguments) as captured:
         descriptor, predecessors, elected = captured
         policy = load_canonical_json_bytes(read_regular_file_bytes(
             descriptor, reject_symlink_parents=True))["policy"]
@@ -138,7 +142,7 @@ def held_fresh_facade_metadata_policy(plan, discovery, state, **arguments):
         trusted_workflow_sha = arguments["trusted_workflow_sha"]
         completed_frozen = arguments.get("completed_frozen")
         arguments = fresh_metadata_arguments(policy)
-        with verified_facade_metadata_inputs(plan=Path(plan).absolute(), validations=arguments["validations"],
+        with verified_facade_metadata_inputs(plan=Path(plan).absolute(), validations=qualified or arguments["validations"],
                 contract_digest=arguments["contract_digest"], component_digests=arguments["component_digests"],
                 repository_root=root, environ=environ, token=token,
                 trusted_workflow_sha=trusted_workflow_sha, tooling_evidence=arguments["tooling_evidence"],
@@ -159,7 +163,9 @@ def held_fresh_facade_metadata_policy(plan, discovery, state, **arguments):
                 if (read_regular_file_bytes(selected / "phase-receipt.json", reject_symlink_parents=True) !=
                         record["receiptBytes"] or _inventory(selected / "stage") != _inventory(record["stage"])):
                     raise ValueError("Fresh Core original validation differs from elected predecessor")
-            yield descriptor
+        # The descriptor references the outer captures. Close the private comparison
+        # snapshots cleanly before the consumer opens its own eleven snapshots.
+        yield descriptor
 
 
 @contextmanager
@@ -177,7 +183,8 @@ def held_captured_facade_metadata_policy(plan, discovery, state, **arguments):
 @contextmanager
 def _held_captured_facade_metadata_policy(plan, discovery, state, *, expected_build_key,
         replay_policy, trusted_workflow_sha, repository_root, environ, token,
-        sdk_apple_validation_policy=None, sdk_android_metadata_admission=None, completed_frozen=None):
+        sdk_apple_validation_policy=None, sdk_android_metadata_admission=None, completed_frozen=None,
+        replay_locators=None):
     """Acquire exact elected originals and hold caller inputs through consumption."""
     require_no_signing_secret(environ)
     root = Path(repository_root).resolve(strict=True)
@@ -259,13 +266,19 @@ def _held_captured_facade_metadata_policy(plan, discovery, state, *, expected_bu
                     raise ValueError("Fresh Core selected validation differs from native authority")
                 _, artifact, _ = completed_frozen.observe_extended_sdk(elected.prior_by_instance[identity],
                     producer=elected.consumer["producer"], token=token)
-                policy["validations"][target].update(artifactId=artifact["id"], artifactSha256=artifact["digest"])
-                continue
+                pins = dict(artifactId=artifact["id"], artifactSha256=artifact["digest"])
+                if replay_locators is None:
+                    policy["validations"][target].update(pins)
+                    continue
+                replay_locators[target] = {**policy["validations"][target], **pins}
             origin = _retained_validation_origin(receipts[target], elected.producer)
             workflow = trusted_workflow_sha if origin is None else origin["workflow_sha"]
             locator = locate_original_facade_upload(path, expected_receipt_sha256=sha256_bytes(receipts[target]),
                 trusted_workflow_sha=workflow, token=token)
             _require_retained_upload(locator, origin)
+            if native is not None and (locator["artifact_id"] != artifact["id"]
+                                       or locator["artifact_sha256"] != artifact["digest"]):
+                raise ValueError("Fresh Core capture differs from its qualified original")
             unchanged()
             capture = captures / target
             capture_sdk_facade_validation_upload(plan, capture, validation_receipt_path=path,

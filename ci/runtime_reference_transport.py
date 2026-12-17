@@ -372,7 +372,8 @@ _IOS_COLLECTOR_TOOLCHAINS = ("/usr/local/lib/android", "/usr/share/dotnet")
 # 49245182804 (macos-26, 102.6e9 B free at start) measured what they never use: .NET 7.62e9 B (7 s), then six
 # Xcodes besides the pinned 26.6, about 4.7e9 B and 50 s each. The Android SDK (14.7e9 B) stays: these jobs run
 # the root Gradle build, whose codex-agent-core and codex-agent-sdk projects configure Android targets.
-_MACOS_IOS_JOBS = frozenset({"sdk-ios-package", "sdk-ios-validation", "sdk-ios-metadata"})
+_MACOS_IOS_JOBS = frozenset({"sdk-ios-package", *(job + repeat for job in ("sdk-ios-validation", "sdk-ios-metadata")
+                                                  for repeat in ("", "-retry-1", "-retry-2"))})
 _MACOS_APPLICATIONS = Path("/Applications")
 _UNUSED_HOSTED_MACOS_IOS_TOOLCHAINS = ("/Users/runner/.dotnet",)
 _IOS_COLLECTORS = {"sdk-collect-5": "ios-package", "sdk-collect-9": "ios-validation",

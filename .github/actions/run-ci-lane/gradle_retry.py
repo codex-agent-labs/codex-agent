@@ -19,8 +19,11 @@ Verification pins every artifact and metadata file by sha256 either way, so only
 changes. A host that reports a pinned module missing ("Could not find", S92: Central's edge answered 404 to one
 runner for ~10 min) is treated the same way, once per host: a module both hosts report missing is a real failure.
 Unverified commands never switch repositories and run exactly as given. A healthy build runs once.
+With --prefetch-on-refusal (D85) a refused unverified root build is followed by the strictly verified, mirrored
+root prefetch (root-dependency-prefetch.sh) and repeated --offline on what it cached, so Central refusing this
+runner for longer than the retry window no longer fails it. If that cannot serve the build, the online repeats go on.
 
-Usage: python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew <arguments...>
+Usage: python3 -B .github/actions/run-ci-lane/gradle_retry.py [--prefetch-on-refusal] ./gradlew <arguments...>
 """
 from __future__ import annotations
 
@@ -38,6 +41,8 @@ DELAYS_SECONDS = (60, 120, 240, 300, 300, 300, 300)
 RETRY_DEADLINE_SECONDS = 30 * 60
 OUTPUT_TAIL_BYTES = 1024 * 1024
 STRICT = "--dependency-verification=strict"
+PREFETCH_ON_REFUSAL = "--prefetch-on-refusal"
+_LANE = ".github/actions/run-ci-lane"
 _REFUSED_FETCH = re.compile(r"Could not (?:GET|HEAD) 'https://[^'\s]+'\. Received status code (?:429|5[0-9][0-9])")
 CENTRAL_HOST = "repo.maven.apache.org"
 MIRROR_HOST = "maven-central.storage-download.googleapis.com"
@@ -54,7 +59,7 @@ def _host_refused(host: str) -> re.Pattern[str]:
 _CENTRAL_REFUSED = _host_refused(CENTRAL_HOST)
 _MIRROR_REFUSED = _host_refused(MIRROR_HOST)
 _UNRESOLVED_PLUGIN = re.compile(
-    r"Plugin \[id: '[^']+', version: '[^']+'\] was not found in any of the following sources:"
+    r"Plugin \[id: '[^']+', version: '[^']+'(?:, apply: false)?\] was not found in any of the following sources:"
     r"[\s\S]{0,2000}?\(could not resolve plugin artifact '[^']+'\)")
 # Lost name resolution in every runner wording: Java, macOS (S82 job 147679678260), glibc, Windows.
 NAME_RESOLUTION_FAILURES = ("UnknownHostException", "nodename nor servname provided",
@@ -81,12 +86,16 @@ def _searched_locations(text: str) -> list[str]:
     return urls
 
 
+def _failed_check(text: str) -> bool:
+    return ("Dependency verification failed" in text or "verification-metadata" in text
+            or re.search(r"There were failing tests|tests completed, [0-9]+ failed", text) is not None)
+
+
 def missing_at(text: str, host: str) -> bool:
     """True when a failed resolution reported a module missing after searching this host's Maven repository."""
     if "FAILURE: Build failed" not in text or "Could not find " not in text:
         return False
-    if ("Dependency verification failed" in text or "verification-metadata" in text
-            or re.search(r"There were failing tests|tests completed, [0-9]+ failed", text)):
+    if _failed_check(text):
         return False
     return any(url.startswith(f"https://{host}/maven2/") for url in _searched_locations(text))
 
@@ -96,8 +105,7 @@ def transient_resolution_failure(text: str) -> bool:
     not resolve a pinned plugin artifact at all (Gradle hides that cause)."""
     if "FAILURE: Build failed" not in text:
         return False
-    if ("Dependency verification failed" in text or "verification-metadata" in text
-            or re.search(r"There were failing tests|tests completed, [0-9]+ failed", text)):
+    if _failed_check(text):
         return False
     if _UNRESOLVED_PLUGIN.search(text):
         return True
@@ -155,10 +163,36 @@ def _mirrored(command: list[str], directory: str) -> list[str]:
     return _with_maven_central_mirror(command, directory)
 
 
+def prefetch_root() -> int:
+    """Cache every root dependency, strictly verified and mirrored, from the current repository checkout."""
+    return subprocess.run(["bash", f"{_LANE}/root-dependency-prefetch.sh", "android-aapt2-prefetch.init.gradle"],
+                          stdin=subprocess.DEVNULL).returncode
+
+
+def offline_command(command: list[str]) -> list[str]:
+    """The same command reading only what the prefetch cached."""
+    return [command[0], "--offline", "--init-script",
+            str(Path(__file__).resolve().with_name("maven-central-mirror-offline.init.gradle")), *command[1:]]
+
+
+def served_from_cache(code: int, text: str) -> bool:
+    """False when an offline build failed only because something it needs was never cached."""
+    if code == 0 or _failed_check(text):
+        return True
+    # The plugin resolver hides the cache miss. Require its pinned artifact error,
+    # never an echoed --offline flag or a generic offline-mode note.
+    if "FAILURE: Build failed" in text and _UNRESOLVED_PLUGIN.search(text):
+        return False
+    return not re.search(
+        r"No cached (?:version|resource)\b|Could not download [^\n]*offline mode", text)
+
+
 def run(command: list[str], *, runner=run_once, sleep=time.sleep, clock=time.monotonic,
-        delays=DELAYS_SECONDS, deadline=RETRY_DEADLINE_SECONDS, mirror=_mirrored) -> int:
+        delays=DELAYS_SECONDS, deadline=RETRY_DEADLINE_SECONDS, mirror=_mirrored, prefetch=None) -> int:
     if not command or not Path(command[0]).name.startswith("gradlew"):
         raise ValueError("gradle_retry runs exactly one Gradle wrapper command")
+    if prefetch is not None and (STRICT in command or "--offline" in command):
+        raise ValueError("Only an unverified online root build has a strict prefetch to fall back to")
     started = clock()
     strict = STRICT in command
     missing_hosts = set()
@@ -174,6 +208,15 @@ def run(command: list[str], *, runner=run_once, sleep=time.sleep, clock=time.mon
             if (code == 0 or delay is None or not (transient_failure(text) or missing)
                     or len(missing_hosts) == 2 or clock() - started + delay > deadline):
                 return code
+            if prefetch is not None and transient_resolution_failure(text):
+                print("gradle-retry: a repository refused this unverified build; fetching the reviewed root pins"
+                      " strictly through the mirror, then repeating it offline", flush=True)
+                fetch, prefetch = prefetch, None
+                if fetch() == 0:
+                    code, text = runner(offline_command(command))
+                    if served_from_cache(code, text):
+                        return code
+                print("gradle-retry: the strict prefetch could not serve this build; repeating it online", flush=True)
             if strict and (missing or (mirror_refused(text) if mirrored else maven_central_refused(text))):
                 mirrored = not mirrored
                 reason = "reported a pinned module missing" if missing else "refused this runner"
@@ -188,7 +231,10 @@ def run(command: list[str], *, runner=run_once, sleep=time.sleep, clock=time.mon
 
 
 def main(argv=None) -> int:
-    return run(list(sys.argv[1:] if argv is None else argv))
+    command = list(sys.argv[1:] if argv is None else argv)
+    if command[:1] == [PREFETCH_ON_REFUSAL]:
+        return run(command[1:], prefetch=prefetch_root)
+    return run(command)
 
 
 if __name__ == "__main__":

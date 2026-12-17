@@ -81,11 +81,13 @@ jobs:
           [[ "$GITHUB_EVENT_NAME" = pull_request || "$GITHUB_EVENT_NAME" = merge_group || "$GITHUB_EVENT_NAME" = workflow_dispatch ]]
           [[ "$GITHUB_EVENT_NAME" = merge_group || "$GITHUB_EVENT_NAME" = workflow_dispatch || "$PR_REMOTE_FINAL" = true ]]
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            environment=$(curl --fail --silent --show-error \
+            response=$(mktemp)
+            trap 'rm -f "$response"' EXIT
+            curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-max-time 600 --max-time 60 --output "$response" \
               --header 'Accept: application/vnd.github+json' \
               --header "Authorization: Bearer $GH_TOKEN" \
               --header 'X-GitHub-Api-Version: 2022-11-28' \
-              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/product-attestation")
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/product-attestation"
             jq -e '
               .name == "product-attestation" and
               .can_admins_bypass == false and
@@ -95,14 +97,14 @@ jobs:
               } and
               any(.protection_rules[]?; .type == "required_reviewers" and (.reviewers | length) > 0) and
               any(.protection_rules[]?; .type == "branch_policy")
-            ' <<<"$environment" >/dev/null
-            policies=$(curl --fail --silent --show-error \
+            ' "$response" >/dev/null
+            curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-max-time 600 --max-time 60 --output "$response" \
               --header 'Accept: application/vnd.github+json' \
               --header "Authorization: Bearer $GH_TOKEN" \
               --header 'X-GitHub-Api-Version: 2022-11-28' \
-              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/product-attestation/deployment-branch-policies")
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/product-attestation/deployment-branch-policies"
             jq -e '.total_count > 0 and (.branch_policies | length) == .total_count' \
-              <<<"$policies" >/dev/null
+              "$response" >/dev/null
           fi
           test -n "$GOOGLE_CLOUD_PROJECT"
           test -n "$WORKLOAD_IDENTITY_PROVIDER"
@@ -132,12 +134,14 @@ jobs:
           test "$PUBLISHER_SHA" = "$NATIVE_SHA"
           commit="$PUBLISHED_SOURCE"
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-          object=$(curl --fail --silent --show-error \
+          response=$(mktemp)
+          trap 'rm -f "$response"' EXIT
+          curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-max-time 600 --max-time 60 --output "$response" \
             --header 'Accept: application/vnd.github+json' \
             --header "Authorization: Bearer $GH_TOKEN" \
             --header 'X-GitHub-Api-Version: 2022-11-28' \
-            "$GITHUB_API_URL/repos/codex-agent-labs/codex-agent/git/commits/$commit")
-          tree=$(jq -er --arg commit "$commit" 'select(.sha == $commit) | .tree.sha' <<<"$object")
+            "$GITHUB_API_URL/repos/codex-agent-labs/codex-agent/git/commits/$commit"
+          tree=$(jq -er --arg commit "$commit" 'select(.sha == $commit) | .tree.sha' "$response")
           [[ "$tree" =~ ^[0-9a-f]{40}$ ]]
           printf 'commit=%s\ntree=%s\n' "$commit" "$tree" >> "$GITHUB_OUTPUT"
       - id: authority
@@ -276,20 +280,31 @@ jobs:
           import json
           import os
           import sys
-          from http.client import HTTPSConnection
+          import time
+          from http.client import HTTPSConnection, IncompleteRead
           from pathlib import Path
+          from socket import gaierror
           from urllib.parse import quote, urlsplit
 
           path = f"/v1/projects/{quote(sys.argv[3], safe='')}/testMatrices/{quote(sys.argv[2], safe='')}"
-          connection = HTTPSConnection("testing.googleapis.com", timeout=30)
-          try:
-              connection.request("GET", path, headers={"Authorization": f"Bearer {os.environ['FIREBASE_ACCESS_TOKEN']}"})
-              response = connection.getresponse()
-              raw = response.read()
-              if response.status != 200:
-                  raise SystemExit(f"Testing API returned HTTP {response.status}")
-          finally:
-              connection.close()
+          # Repeat only the read of the submitted matrix, never the device test.
+          for delay in (5, 30, None):
+              connection = HTTPSConnection("testing.googleapis.com", timeout=30)
+              try:
+                  connection.request("GET", path, headers={"Authorization": f"Bearer {os.environ['FIREBASE_ACCESS_TOKEN']}"})
+                  response = connection.getresponse()
+                  if response.status != 200:
+                      if delay is None or response.status not in (429, 500, 502, 503, 504):
+                          raise SystemExit(f"Testing API returned HTTP {response.status}")
+                  else:
+                      raw = response.read()
+                      break
+              except (gaierror, ConnectionError, TimeoutError, IncompleteRead):
+                  if delay is None:
+                      raise
+              finally:
+                  connection.close()
+              time.sleep(delay)
           Path(sys.argv[1]).write_bytes(raw)
           matrix = json.loads(raw)
           if matrix.get("testMatrixId") != sys.argv[2] or matrix.get("projectId") != sys.argv[3]:
@@ -417,7 +432,7 @@ jobs:
           packages: platform-tools
       - name: Record evidence against the exact Android lane bytes
         run: >-
-          python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew :tooling:android-runtime-evidence:recordFirebaseAndroidRuntimeEvidence
+          python3 -B .github/actions/run-ci-lane/gradle_retry.py --prefetch-on-refusal ./gradlew :tooling:android-runtime-evidence:recordFirebaseAndroidRuntimeEvidence
           -PcodexAgent.candidateCommit=${{ inputs.candidateCommit }}
           -PcodexAgent.firebaseMatrixFile="$PWD/build/ci/firebase/matrix.json"
           -PcodexAgent.firebaseResultsDirectory="$PWD/build/ci/firebase/results"

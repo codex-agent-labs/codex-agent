@@ -8,11 +8,17 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+import time
 
 REPOSITORY = "codex-agent-labs/codex-agent"
 BRANCH = "reuse-authority"
 OWNER = ("ciurlaro", 19213191)
 LIMIT = 2 * 1024 * 1024
+# S70: one lost read stopped a campaign in its first step. Only an unanswered read is repeated; the
+# answer itself is checked exactly as before, and a refusal (401, 403, 404) still fails at once.
+READ_DELAYS = (1, 2, 4, 8, 16, 30, 30, 60, 120, 180, 300)
+TRANSIENT_STATUS = {b"429", b"500", b"502", b"503", b"504"}
 
 
 def unique(pairs):
@@ -86,11 +92,24 @@ def api(path):
         raise ValueError("Hosted authority resolution needs REUSE_AUTHORITY_READ_TOKEN")
     if credential:
         environment["GH_TOKEN"] = credential
-    result = subprocess.run(["gh", "api", "--hostname", "github.com", "--method", "GET",
-                             f"repos/{REPOSITORY}/{path}"], env=environment,
-                            capture_output=True, timeout=30)
-    if result.returncode:
-        raise ValueError("Cannot freshly read the independent approval source")
+    for delay in (*READ_DELAYS, None):
+        try:
+            result = subprocess.run(["gh", "api", "--hostname", "github.com", "--method", "GET",
+                                     f"repos/{REPOSITORY}/{path}"], env=environment,
+                                    capture_output=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            reason = "timeout"
+        else:
+            if result.returncode == 0:
+                break
+            status = re.search(rb"\(HTTP ([0-9]{3})\)", result.stderr)
+            reason = "HTTP " + status[1].decode() if status else "no HTTP answer"
+            if status and status[1] not in TRANSIENT_STATUS:
+                delay = None
+        if delay is None:
+            raise ValueError(f"Cannot freshly read the independent approval source: {reason}")
+        print(f"approval-source: {reason}; reading again in {delay}s", file=sys.stderr, flush=True)
+        time.sleep(delay)
     return decode(result.stdout)
 
 

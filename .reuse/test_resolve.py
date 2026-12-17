@@ -136,6 +136,29 @@ class AuthorityTests(unittest.TestCase):
         with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}, clear=True), self.assertRaises(ValueError):
             authority.api("branches/reuse-authority/protection")
 
+    def test_only_an_unanswered_read_is_repeated(self):
+        def reply(code, error=b"", out=b'{"a": 1}'):
+            return authority.subprocess.CompletedProcess([], code, out, error)
+        lost = (reply(1, b"error connecting to api.github.com"), reply(1, b"gh: Bad Gateway (HTTP 502)"),
+                authority.subprocess.TimeoutExpired("gh", 30))
+        for first in lost:
+            with patch.object(authority.subprocess, "run", side_effect=[first, reply(0)]) as run, \
+                    patch.object(authority.time, "sleep") as sleep, patch.object(authority.sys, "stderr"):
+                self.assertEqual({"a": 1}, authority.api("branches/reuse-authority"))
+                self.assertEqual(2, run.call_count)
+                sleep.assert_called_once_with(1)
+        for code in (401, 403, 404):
+            with patch.object(authority.subprocess, "run", return_value=reply(1, b"gh: no (HTTP %d)" % code)) as run, \
+                    patch.object(authority.time, "sleep") as sleep, self.assertRaisesRegex(ValueError, str(code)):
+                authority.api("branches/reuse-authority")
+            run.assert_called_once()
+            sleep.assert_not_called()
+        with patch.object(authority.subprocess, "run", return_value=lost[1]) as run, \
+                patch.object(authority.time, "sleep"), patch.object(authority.sys, "stderr"), \
+                self.assertRaisesRegex(ValueError, "HTTP 502"):
+            authority.api("branches/reuse-authority")
+        self.assertEqual(len(authority.READ_DELAYS) + 1, run.call_count)
+
     def test_publication_binds_native_publisher_and_approved_source(self):
         publisher, source = "c" * 40, self.manifest["activeVerifier"]
         entry, child = ".github/workflows/product-validation.yml", ".github/workflows/child.yml"

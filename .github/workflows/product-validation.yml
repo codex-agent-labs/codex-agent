@@ -7265,7 +7265,7 @@ jobs:
       !inputs.fullReuseAcceptanceOnly && (
        always() && !cancelled() && (needs.sdk-native-validation.result == 'cancelled' || needs.sdk-native-validation.result == 'failure'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: read
@@ -7322,7 +7322,7 @@ jobs:
       !inputs.fullReuseAcceptanceOnly && (
        always() && !cancelled() && (needs.sdk-native-validation-retry-1.result == 'cancelled' || needs.sdk-native-validation-retry-1.result == 'failure'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: read
@@ -7934,7 +7934,7 @@ jobs:
       !inputs.fullReuseAcceptanceOnly && (
        always() && !cancelled() && (needs.sdk-ios-validation.result == 'cancelled' || needs.sdk-ios-validation.result == 'failure'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: read
@@ -7994,7 +7994,7 @@ jobs:
       !inputs.fullReuseAcceptanceOnly && (
        always() && !cancelled() && (needs.sdk-ios-validation-retry-1.result == 'cancelled' || needs.sdk-ios-validation-retry-1.result == 'failure'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: read
@@ -8621,7 +8621,7 @@ jobs:
       !inputs.fullReuseAcceptanceOnly && (
        always() && !cancelled() && (needs.sdk-ios-metadata.result == 'cancelled' || needs.sdk-ios-metadata.result == 'failure'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: read
@@ -8675,7 +8675,7 @@ jobs:
       !inputs.fullReuseAcceptanceOnly && (
        always() && !cancelled() && (needs.sdk-ios-metadata-retry-1.result == 'cancelled' || needs.sdk-ios-metadata-retry-1.result == 'failure'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: read
@@ -9485,6 +9485,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs: &sdk_completion_outputs
       checkpoint: ${{ steps.parent.outputs.checkpoint }}
+      recovered_workers: ${{ steps.recovery.outcome == 'success' && steps.recovery.outputs.recovered == 'true' }}
       complete: ${{ steps.completion.outputs.complete }}
       phase_count: ${{ steps.completion.outputs.phaseCount }}
       full_reuse: ${{ steps.completion.outputs.fullReuse }}
@@ -9672,6 +9673,25 @@ jobs:
               --state-wave "$STATE_WAVE" --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" \
               --repository-root "$GITHUB_WORKSPACE" --github-output "$GITHUB_OUTPUT" \
               ${tooling[@]+"${tooling[@]}"}
+
+      # Only a positive observation can authorize parity after a cancellation.
+      # A missing observation leaves the normal cancellation veto in force.
+      - id: recovery
+        if: >-
+          inputs.sdkRecoveryOnly && inputs.sdkCheckpoints && steps.parent.outputs.checkpoint != '' &&
+          steps.completion.outputs.complete == 'true' && steps.completion.outputs.phaseCount == '62'
+        continue-on-error: true
+        timeout-minutes: 30
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          from ci.sdk_native_continuation import recovered_workers
+          from reuse import github_output
+          github_output(Path(os.environ["GITHUB_OUTPUT"]), {"recovered": recovered_workers()})
+          PY
 
       - id: validation-contributions
         if: needs.plan.outputs.retained_android == 'true' || needs.plan.outputs.retained_node_js == 'true' || needs.plan.outputs.retained_consumers == 'true'
@@ -10165,7 +10185,11 @@ jobs:
       (needs.plan.outputs.lane_ios_swift_tests_test == 'true' ||
        needs.plan.outputs.native_wrappers == 'true' || needs.plan.outputs.retained_node_js == 'true') &&
       !contains(needs.*.result, 'failure') &&
-      !contains(needs.*.result, 'cancelled')
+      (!contains(needs.*.result, 'cancelled') ||
+       (inputs.sdkRecoveryOnly && inputs.sdkCheckpoints && !inputs.fullReuseAcceptanceOnly && !cancelled() &&
+        needs.sdk-completion.outputs.checkpoint != '' && needs.sdk-completion.outputs.recovered_workers == 'true' &&
+        needs.sdk-native-wrappers.result == 'skipped' && needs.consumers.result == 'skipped' &&
+        needs.sdk-completion-full-reuse.result == 'skipped'))
     needs: [workflow-lint, plan, contract-validation, product-resume, runtime-linux-arm64-supervisor, runtime-workers-1, runtime-collect-1, runtime-workers-2, runtime-collect-2, runtime-workers-3, runtime-collect-3, runtime-workers-4, runtime-collect-4, runtime-continuation, runtime-signing-prepare-native, runtime-native-attestation, runtime-aggregate, runtime-collect-5, runtime-aggregate-continuation, runtime-signing-prepare-aggregate, runtime-aggregate-attestation, sdk-inputs, sdk-ios-binary-plan, sdk-ios-binary, sdk-collect-3, android, android-runtime-evidence, sdk-native-wrappers, apple, consumers, sdk-javascript, sdk-native-packages, sdk-ios-packages, sdk-javascript-metadata-result, sdk-native-result, sdk-android-binary-result, sdk-android-package-result, sdk-android-validation-result, sdk-android-metadata-result, sdk-completion, sdk-completion-full-reuse]
     uses: ./.github/workflows/sdk-binding-parity.yml
     with:

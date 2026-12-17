@@ -27,7 +27,7 @@ from products.inventory import (
 from products.sdk_package import _require_capability_output_separate
 from products.signing_isolation import require_no_signing_secret
 from receipt import INPUT_NAMES, LANE_RECEIPT_SCHEMA_VERSION
-from reuse import download_artifact
+from product_reuse import download_artifact
 
 
 _OID = re.compile(r"[0-9a-f]{40}")

@@ -98,10 +98,11 @@ def _ensure_pinned_git_commit(repository, commit, tree, token):
             ('x-access-token:' + token).encode()).decode()}
     try:
         if present.returncode != 0:
-            subprocess.run([*command, 'fetch', '--no-tags', '--no-write-fetch-head',
+            product_reuse._fetch_pinned_commit(lambda: subprocess.run([
+                *command, 'fetch', '--no-tags', '--no-write-fetch-head',
                 '--no-recurse-submodules', '--no-auto-maintenance',
                 'https://github.com/codex-agent-labs/codex-agent.git', commit],
-                env=environment, check=True, capture_output=True, timeout=120)
+                env=environment, check=True, capture_output=True, timeout=120))
         if (oid(commit + '^{commit}') != commit or oid(commit + '^{tree}') != tree
                 or oid('HEAD') != head):
             raise ValueError('Original SDK source identity or caller HEAD changed')

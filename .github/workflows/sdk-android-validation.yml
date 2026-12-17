@@ -85,7 +85,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(fromJSON(inputs.validationPlan).outputs.sdk_matrix || '{"include":[]}') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 300
     outputs:
       validation_receipt_sha256: ${{ steps.validation.outputs.validation-receipt-sha256 }}
       validation_artifact_id: ${{ steps.validation.outputs.validation-artifact-id }}

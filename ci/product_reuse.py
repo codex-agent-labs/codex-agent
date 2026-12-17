@@ -470,10 +470,13 @@ def _retry_github_get(operation, *, retry_delays=(1, 2, 4)):
     return retry
 
 
+# S59: a GitHub outage outlasted 2 minutes of retries; S82/S86: runners lost DNS for minutes. About 12.5 minutes.
+_TRANSIENT_GET_DELAYS = (1, 2, 4, 8, 16, 30, 30, 60, 120, 180, 300)
+
 # Retry only the failing metadata GET, not earlier pages or expensive product work.
-api_json = _retry_github_get(api_json, retry_delays=(1, 2, 4, 8, 16, 30, 30))
+api_json = _retry_github_get(api_json, retry_delays=_TRANSIENT_GET_DELAYS)
 paginated_items = partial(paginated_items, request_json=api_json)
-download_artifact = _retry_github_get(download_artifact)
+download_artifact = _retry_github_get(download_artifact, retry_delays=_TRANSIENT_GET_DELAYS)
 
 
 def _api_json_array(url, token):
@@ -484,8 +487,8 @@ def _api_json_array(url, token):
     return json.loads(api_request(url, token_for(url, token)))
 
 
-_api_json_array = _retry_github_get(_api_json_array, retry_delays=(1, 2, 4, 8, 16, 30, 30))
-download_artifact_to_file = _retry_github_get(download_artifact_to_file)
+_api_json_array = _retry_github_get(_api_json_array, retry_delays=_TRANSIENT_GET_DELAYS)
+download_artifact_to_file = _retry_github_get(download_artifact_to_file, retry_delays=_TRANSIENT_GET_DELAYS)
 from products.aggregate import RUNTIME_EVIDENCE_TARGETS, RUNTIME_TARGETS, validate_product_index
 from products.contract_attestation import (
     validate_contract_attestation, verify_contract_attestation, verify_contract_execution_closure,
@@ -1186,7 +1189,9 @@ def _runtime_prior_workflow_sha(run, current_sha):
                              "b66964032dc094a19dc59083e26a6ac58d55dc5a",
                              # S101 and S102, PR 40 originals from runs 49932645495 and 49944882544.
                              "5c52f2cb1e7feff2e85f2cd5f59878be63035db4",
-                             "042e1f7db14654f7b88646efe05c97a3c52a1f94")):
+                             "042e1f7db14654f7b88646efe05c97a3c52a1f94",
+                             # S104, PR 40 originals from run 49972354481.
+                             "4ade5f1cf6ee2233962f10d2f24a5d46dbeca16a")):
         try:
             _require_ci_workflow_reference(run,
                 f"codex-agent-labs/codex-agent/.github/workflows/product-validation.yml@{sha}", sha)
