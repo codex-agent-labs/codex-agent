@@ -1,0 +1,96 @@
+name: child
+on:
+  workflow_call:
+    inputs:
+      lose: {type: boolean, required: true}
+    outputs:
+      ok:
+        value: ${{ jobs.result.outputs.ok }}
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      m: ${{ steps.a.outputs.m }}
+    steps:
+      - id: a
+        run: |
+          echo 'm={"include":[{"target":"common"}]}' >> "$GITHUB_OUTPUT"
+  worker:
+    runs-on: ubuntu-24.04
+    name: core-binary-common
+    needs: [plan]
+    timeout-minutes: 1
+    strategy:
+      matrix: ${{ fromJSON(needs.plan.outputs.m) }}
+    steps:
+      - id: a
+        run: |
+          if ${{ inputs.lose }}; then sleep 200; fi
+  lost-1:
+    runs-on: ubuntu-24.04
+    needs: [plan, worker]
+    if: always() && !cancelled() && (needs.worker.result == 'cancelled' || needs.worker.result == 'failure')
+    outputs:
+      m: ${{ steps.a.outputs.m }}
+    steps:
+      - id: a
+        run: |
+          echo 'm={"include":[{"target":"common"}]}' >> "$GITHUB_OUTPUT"
+  retry-1:
+    runs-on: ubuntu-24.04
+    name: core-binary-${{ matrix.target }}
+    needs: [plan, lost-1]
+    if: always() && !cancelled() && needs.lost-1.outputs.m != ''
+    strategy:
+      matrix: ${{ fromJSON(needs.lost-1.outputs.m) }}
+    steps:
+      - id: a
+        run: |
+          true
+  retry-literal:
+    runs-on: ubuntu-24.04
+    name: core-binary-literal
+    needs: [plan, lost-1]
+    if: always() && !cancelled() && needs.lost-1.outputs.m != ''
+    strategy:
+      matrix: ${{ fromJSON(needs.lost-1.outputs.m) }}
+    steps:
+      - id: a
+        run: |
+          true
+  collect:
+    runs-on: ubuntu-24.04
+    needs: [plan, worker, lost-1, retry-1]
+    if: always() && !cancelled()
+    outputs:
+      wave_failed: "false"
+    steps:
+      - id: a
+        run: |
+          true
+  checkpoint-old:
+    runs-on: ubuntu-24.04
+    needs: [collect]
+    if: needs.collect.result == 'success'
+    steps:
+      - id: a
+        run: |
+          true
+  checkpoint-new:
+    runs-on: ubuntu-24.04
+    needs: [collect]
+    if: always() && !cancelled() && needs.collect.result == 'success' && needs.collect.outputs.wave_failed == 'false'
+    steps:
+      - id: a
+        run: |
+          true
+  result:
+    runs-on: ubuntu-24.04
+    needs: [checkpoint-new]
+    if: always() && needs.checkpoint-new.result == 'success'
+    outputs:
+      ok: "yes"
+    steps:
+      - id: a
+        run: |
+          true

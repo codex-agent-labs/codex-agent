@@ -1,0 +1,66 @@
+name: probe-status-semantics
+on:
+  push:
+    branches: [probe/status-semantics]
+permissions: {}
+jobs:
+  clean:
+    uses: ./.github/workflows/probe-child.yml
+    with:
+      lose: false
+  clean-completion:
+    runs-on: ubuntu-24.04
+    needs: [clean]
+    if: always() && !cancelled() && needs.clean.outputs.ok == 'yes'
+    outputs:
+      recovered: "true"
+    steps:
+      - id: a
+        run: |
+          true
+  clean-parity-old:
+    runs-on: ubuntu-24.04
+    needs: [clean-completion]
+    if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    steps:
+      - id: a
+        run: |
+          true
+  clean-parity-new:
+    runs-on: ubuntu-24.04
+    needs: [clean-completion]
+    if: always() && !contains(needs.*.result, 'failure') && (!contains(needs.*.result, 'cancelled') || (!cancelled() && needs.clean-completion.outputs.recovered == 'true'))
+    steps:
+      - id: a
+        run: |
+          true
+  lossy:
+    uses: ./.github/workflows/probe-child.yml
+    with:
+      lose: true
+  lossy-completion:
+    runs-on: ubuntu-24.04
+    needs: [lossy]
+    if: always() && !cancelled() && needs.lossy.outputs.ok == 'yes'
+    outputs:
+      recovered: "true"
+    steps:
+      - id: a
+        run: |
+          true
+  lossy-parity-old:
+    runs-on: ubuntu-24.04
+    needs: [lossy-completion]
+    if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    steps:
+      - id: a
+        run: |
+          true
+  lossy-parity-new:
+    runs-on: ubuntu-24.04
+    needs: [lossy-completion]
+    if: always() && !contains(needs.*.result, 'failure') && (!contains(needs.*.result, 'cancelled') || (!cancelled() && needs.lossy-completion.outputs.recovered == 'true'))
+    steps:
+      - id: a
+        run: |
+          true
