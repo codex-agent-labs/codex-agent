@@ -422,10 +422,16 @@ class _CentralMirrorProxy:
         if len(line) != 3 or line[0] not in ("GET", "HEAD") or not line[1].startswith("/maven2/"):
             tls.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             return
-        try:
-            response = self._opener(urllib.request.Request(self._mirror + line[1], method=line[0]), timeout=120)
-        except urllib.error.HTTPError as error:
-            tls.sendall(b"HTTP/1.1 %d Mirror\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" % error.code)
+        response, status = None, 502
+        # A file the mirror lacks is asked of Central itself, so "missing" is only ever Central's own answer.
+        for origin in (self._mirror, f"https://{_CENTRAL_HOST}"):
+            try:
+                response = self._opener(urllib.request.Request(origin + line[1], method=line[0]), timeout=120)
+                break
+            except urllib.error.HTTPError as error:
+                status = error.code
+        if response is None:
+            tls.sendall(b"HTTP/1.1 %d Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" % status)
             return
         with response:
             head = [f"HTTP/1.1 {response.status} OK", "Connection: close"]
@@ -530,7 +536,8 @@ def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path
         with open(log_path, "rb") as handle:
             handle.seek(max(0, log_path.stat().st_size - _SEED_LOG_SCAN_BYTES))
             text = handle.read().decode("utf-8", "replace")
-        refused = _seed_refused_fetch(text)
+        # Only Central itself can give a final answer: any failure on the mirror route goes back to it.
+        refused = mirrored or _seed_refused_fetch(text)
         schedule = _SEED_REFUSAL_DELAYS if refused else _SDK_SEED_RETRY_DELAYS
         if retries >= len(schedule) or (refused and time.monotonic() - started + schedule[retries]
                                         > _SEED_REFUSAL_DEADLINE_SECONDS):

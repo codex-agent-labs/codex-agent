@@ -574,6 +574,17 @@ class StrictOnlineSeedTest(unittest.TestCase):
         self.assertIn("  | FAILURE: Build failed", stderr)
         self.assertNotIn("\n::", stderr)
 
+    def test_a_failure_on_the_mirror_route_is_never_final(self):
+        missing = CENTRAL_429.replace('Could not GET', 'Could not find')
+        missing = missing.split('   > ')[0] + '   > Could not find a:b:1.\n'
+        self.assertFalse(bootstrap._seed_refused_fetch(missing))
+        for other in (missing, VERIFICATION):
+            outputs = [CENTRAL_429, other] * 4 + ['ok']
+            calls, _, delays, error, _, _ = self.run_seed(outputs)
+            self.assertIsNone(error)
+            self.assertEqual([5, 120, 5, 300, 5, 300, 5, 300], delays)
+            self.assertEqual(calls[0], calls[-1])
+
     def test_a_route_that_cannot_start_still_asks_central(self):
         class Broken:
             def __init__(self, java_home): pass
@@ -591,8 +602,11 @@ class StrictOnlineSeedTest(unittest.TestCase):
 
         def opener(request, timeout):
             asked.append((request.get_method(), request.full_url))
-            if request.full_url.endswith('missing.pom'):
+            mirror = 'storage-download' in request.full_url
+            if request.full_url.endswith('missing.pom') or mirror and request.full_url.endswith(('only.pom', 'refused.pom')):
                 raise urllib.error.HTTPError(request.full_url, 404, 'missing', Message(), None)
+            if request.full_url.endswith('refused.pom'):
+                raise urllib.error.HTTPError(request.full_url, 429, 'refused', Message(), None)
             response = io.BytesIO(b'pinned bytes')
             response.status, response.headers = 200, {'Content-Length': '12'}
             return response
@@ -623,14 +637,18 @@ class StrictOnlineSeedTest(unittest.TestCase):
 
                 self.assertTrue(fetch(b'/maven2/a/b.pom').endswith(b'\r\n\r\npinned bytes'))
                 self.assertIn(b' 404 ', fetch(b'/maven2/a/missing.pom'))
+                self.assertTrue(fetch(b'/maven2/a/only.pom').endswith(b'\r\n\r\npinned bytes'))
+                self.assertIn(b' 429 ', fetch(b'/maven2/a/refused.pom'))
                 self.assertIn(b' 400 ', fetch(b'/elsewhere'))
                 with socket.create_connection(('127.0.0.1', port), timeout=20) as raw:
                     raw.sendall(b'GET http://repo.maven.apache.org/maven2/a HTTP/1.1\r\n\r\n')
                     self.assertIn(b' 405 ', raw.recv(4096))
-            self.assertEqual(1, proxy.served)
+            self.assertEqual(2, proxy.served)
             self.assertFalse(work.exists())
         base = 'https://maven-central.storage-download.googleapis.com/maven2/a/'
-        self.assertEqual([('GET', base + 'b.pom'), ('GET', base + 'missing.pom')], asked)
+        central = 'https://repo.maven.apache.org/maven2/a/'
+        self.assertEqual([('GET', base + 'b.pom')] + [('GET', origin + name) for name in
+            ('missing.pom', 'only.pom', 'refused.pom') for origin in (base, central)], asked)
 
     def test_verification_and_other_failures_keep_two_short_repeats(self):
         calls, _, delays, error, _, _ = self.run_seed([VERIFICATION] * 3)
