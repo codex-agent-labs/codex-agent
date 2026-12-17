@@ -4,6 +4,7 @@ from pathlib import Path, PureWindowsPath
 import subprocess
 import json
 import os
+import shutil
 import tempfile
 import sys
 import unittest
@@ -510,7 +511,7 @@ VERIFICATION = ("FAILURE: Build failed with an exception.\n> Could not resolve a
 class StrictOnlineSeedTest(unittest.TestCase):
     """The shared mirror-first runner every online dependency seed uses (9.5.8, S73)."""
 
-    def run_seed(self, outputs, command=None, clock=None):
+    def run_seed(self, outputs, command=None, clock=None, route=None):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         destination = Path(temporary.name).resolve() / 'seed'
@@ -525,8 +526,16 @@ class StrictOnlineSeedTest(unittest.TestCase):
             stdout.write(outputs[len(calls) - 1].encode())
             return subprocess.CompletedProcess(argv, 0 if outputs[len(calls) - 1] == 'ok' else 1)
 
+        class Route:
+            served = 3
+            def __init__(self, java_home): pass
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            def arguments(self): return ['-Dhttps.proxyHost=127.0.0.1']
+
         stderr = __import__('io').StringIO()
         with patch.object(bootstrap.subprocess, 'run', side_effect=fake_run), \
+                patch.object(bootstrap, '_CentralMirrorProxy', route or Route), \
                 patch.object(bootstrap.time, 'sleep') as sleep, patch('sys.stderr', stderr), \
                 patch.object(bootstrap.time, 'monotonic', side_effect=clock or (lambda: 0.0)):
             try:
@@ -546,11 +555,12 @@ class StrictOnlineSeedTest(unittest.TestCase):
         self.assertNotIn('storage-download.googleapis.com', Path(bootstrap.__file__).read_text().split(
             'def run_strict_online_seed')[1].split('def _run_online_seed')[0])
 
-    def test_refusals_repeat_on_the_long_schedule_with_the_same_command(self):
+    def test_a_refused_seed_alternates_between_the_mirror_route_and_central(self):
         calls, _, delays, error, _, destination = self.run_seed([CENTRAL_429, MIRROR_503, 'ok'])
         self.assertIsNone(error)
-        self.assertEqual([60, 120], delays)
-        self.assertTrue(all(argv == calls[0] for argv in calls))
+        self.assertEqual([5, 120], delays)
+        self.assertEqual([*calls[0], '-Dhttps.proxyHost=127.0.0.1'], calls[1])
+        self.assertEqual(calls[0], calls[2])
         self.assertEqual(['gradle-attempt-1.log', 'gradle-attempt-2.log', 'gradle.log'],
                          sorted(path.name for path in destination.glob('gradle*.log')))
 
@@ -559,10 +569,68 @@ class StrictOnlineSeedTest(unittest.TestCase):
         calls, _, delays, error, stderr, _ = self.run_seed([CENTRAL_429] * 8, clock=lambda: float(next(ticks)))
         self.assertRegex(str(error), r'^Seed failed after \d+ attempts; see .*gradle\.log$')
         self.assertLess(len(calls), 8)
-        self.assertTrue(all(delay >= 60 for delay in delays))
+        self.assertTrue(all(delay == 5 or delay >= 60 for delay in delays))
         self.assertIn('dependency-seed: last ', stderr)
         self.assertIn("  | FAILURE: Build failed", stderr)
         self.assertNotIn("\n::", stderr)
+
+    def test_a_route_that_cannot_start_still_asks_central(self):
+        class Broken:
+            def __init__(self, java_home): pass
+            def __enter__(self): raise FileNotFoundError('openssl')
+        calls, _, _, error, stderr, _ = self.run_seed([CENTRAL_429, 'ok'], route=Broken)
+        self.assertIsNone(error)
+        self.assertEqual(calls[0], calls[1])
+        self.assertIn('mirror route unavailable: FileNotFoundError', stderr)
+
+    @unittest.skipIf(os.name == 'nt' or shutil.which('openssl') is None, 'needs openssl and a POSIX keytool stand-in')
+    def test_the_route_serves_only_centrals_host_from_the_mirror(self):
+        import io, socket, ssl, urllib.error
+        from email.message import Message
+        asked = []
+
+        def opener(request, timeout):
+            asked.append((request.get_method(), request.full_url))
+            if request.full_url.endswith('missing.pom'):
+                raise urllib.error.HTTPError(request.full_url, 404, 'missing', Message(), None)
+            response = io.BytesIO(b'pinned bytes')
+            response.status, response.headers = 200, {'Content-Length': '12'}
+            return response
+
+        with tempfile.TemporaryDirectory() as temporary:
+            java = Path(temporary)
+            (java / 'lib/security').mkdir(parents=True)
+            (java / 'lib/security/cacerts').write_bytes(b'anchors')
+            (java / 'bin').mkdir()
+            (java / 'bin/keytool').write_text('#!/bin/sh\nexit 0\n')
+            (java / 'bin/keytool').chmod(0o755)
+            with bootstrap._CentralMirrorProxy(java, opener=opener) as proxy:
+                work = Path(proxy._temporary.name)
+                arguments = proxy.arguments()
+                port = int(arguments[1].split('=')[1])
+                trust = ssl.create_default_context(cafile=str(work / 'certificate.pem'))
+
+                def fetch(path):
+                    with socket.create_connection(('127.0.0.1', port), timeout=20) as raw:
+                        raw.sendall(b'CONNECT repo.maven.apache.org:443 HTTP/1.1\r\n\r\n')
+                        self.assertIn(b' 200 ', raw.recv(4096))
+                        with trust.wrap_socket(raw, server_hostname='repo.maven.apache.org') as tls:
+                            tls.sendall(b'GET ' + path + b' HTTP/1.1\r\nHost: repo.maven.apache.org\r\n\r\n')
+                            body = b''
+                            while chunk := tls.recv(4096):
+                                body += chunk
+                            return body
+
+                self.assertTrue(fetch(b'/maven2/a/b.pom').endswith(b'\r\n\r\npinned bytes'))
+                self.assertIn(b' 404 ', fetch(b'/maven2/a/missing.pom'))
+                self.assertIn(b' 400 ', fetch(b'/elsewhere'))
+                with socket.create_connection(('127.0.0.1', port), timeout=20) as raw:
+                    raw.sendall(b'GET http://repo.maven.apache.org/maven2/a HTTP/1.1\r\n\r\n')
+                    self.assertIn(b' 405 ', raw.recv(4096))
+            self.assertEqual(1, proxy.served)
+            self.assertFalse(work.exists())
+        base = 'https://maven-central.storage-download.googleapis.com/maven2/a/'
+        self.assertEqual([('GET', base + 'b.pom'), ('GET', base + 'missing.pom')], asked)
 
     def test_verification_and_other_failures_keep_two_short_repeats(self):
         calls, _, delays, error, _, _ = self.run_seed([VERIFICATION] * 3)
@@ -587,7 +655,7 @@ class StrictOnlineSeedTest(unittest.TestCase):
                    'BUILD SUCCESSFUL\n')
         for text in samples:
             self.assertEqual(gradle_retry.transient_resolution_failure(text), bootstrap._seed_refused_fetch(text), text)
-        # A seed has no mirror to fall back to, so it continues the same schedule for longer.
+        # Between mirror attempts a seed continues the same schedule for longer.
         shared = len(gradle_retry.DELAYS_SECONDS)
         self.assertEqual(gradle_retry.DELAYS_SECONDS, bootstrap._SEED_REFUSAL_DELAYS[:shared])
         self.assertEqual({300}, set(bootstrap._SEED_REFUSAL_DELAYS[shared:]))

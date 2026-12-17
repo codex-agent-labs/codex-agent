@@ -278,15 +278,15 @@ _SDK_SEED_SCRIPT = """gradle.projectsEvaluated {
 # min; S73: the JavaScript validation seed failed all three of its 40 s attempts), so a refused or
 # timed-out fetch gets gradle_retry's schedule, continued to 70 min; any other Gradle exit keeps the two short repeats,
 # and a launch failure is never repeated.
-# The seed deliberately reads Central itself, never its mirror (S74): Gradle keys cached module metadata by
-# repository URL, the offline product command declares Central, and workers refuse every init script that
-# could add a mirror view, so mirror-fetched entries are invisible offline ("No cached version ... for
-# offline mode"). Central independence for these seeds is 9.5.8 step 3 (digest-bound dependency bundle).
+# The build must keep naming Central itself (S74): Gradle keys cached module metadata by repository URL, the
+# offline product command declares Central, and workers refuse every init script that could add a mirror
+# view. Waiting alone is not enough either: S104 (job 154061571403) was refused for 70 min. So after a
+# refusal the next attempt keeps Central's URLs while _CentralMirrorProxy serves them from the mirror.
 _SDK_SEED_RETRY_DELAYS = (10, 30)
-# S102 (job 153974209766): one runner was refused for the whole 30 min, which ended its campaign. Without a mirror
-# only waiting helps, and every seeding worker has at least 120 min for about 30 min of work.
+# Attempts alternate between the mirror and Central itself, so the long schedule only matters when both refuse.
 _SEED_REFUSAL_DELAYS = (60, 120, 240) + (300,) * 12
 _SEED_REFUSAL_DEADLINE_SECONDS = 70 * 60
+_SEED_MIRROR_DELAY = 5
 _SEED_LOG_SCAN_BYTES = 1024 * 1024
 _SEED_LOG_TAIL_LINES = 200
 _SEED_REFUSED_FETCH = re.compile(r"Could not (?:GET|HEAD) 'https://[^'\s]+'\. Received status code (?:429|5[0-9][0-9])")
@@ -294,6 +294,148 @@ _SEED_NETWORK_FAILURES = ("Read timed out", "Connect timed out", "Connection res
 _SEED_UNRESOLVED_PLUGIN = re.compile(
     r"Plugin \[id: '[^']+', version: '[^']+'\] was not found in any of the following sources:"
     r"[\s\S]{0,2000}?\(could not resolve plugin artifact '[^']+'\)")
+
+
+_CENTRAL_HOST = "repo.maven.apache.org"
+_CENTRAL_MIRROR = "https://maven-central.storage-download.googleapis.com"
+_PROXY_HEAD_BYTES = 64 * 1024
+# The JDK's published default cacerts password; it guards a throwaway copy of public trust anchors, not a secret.
+_TRUST_STORE_PASSWORD = "changeit"
+
+
+def _proxy_head(connection) -> bytes:
+    head = b""
+    while b"\r\n\r\n" not in head:
+        chunk = connection.recv(4096)
+        if not chunk:
+            break
+        head += chunk
+        if len(head) > _PROXY_HEAD_BYTES:
+            raise ValueError("Dependency seed proxy request head is excessive")
+    return head
+
+
+def _proxy_relay(left, right) -> None:
+    import select
+    peers = {left: right, right: left}
+    while True:
+        readable, _, _ = select.select(list(peers), [], [], 300)
+        if not readable:
+            return
+        for source in readable:
+            data = source.recv(65536)
+            if not data:
+                return
+            peers[source].sendall(data)
+
+
+class _CentralMirrorProxy:
+    """Answer one seed's Maven Central URLs from Central's public mirror, for that Gradle process only.
+
+    A loopback CONNECT proxy ends TLS for Central's host alone, with a fresh certificate that only this
+    attempt's trust store holds; the mirror itself is read with ordinary TLS verification and every other
+    host is relayed untouched. It decides where bytes come from, never which bytes are accepted: the seed
+    stays --dependency-verification=strict, so each artifact and metadata file must match its sha256 pin.
+    """
+
+    def __init__(self, java_home: Path, *, mirror=_CENTRAL_MIRROR, opener=None):
+        self._java_home, self._mirror, self._opener = Path(java_home), mirror, opener
+        self.served = 0
+
+    def __enter__(self):
+        import shutil
+        import socketserver
+        import ssl
+        import tempfile
+        import threading
+        import urllib.request
+        if self._opener is None:
+            self._opener = urllib.request.build_opener().open
+        self._temporary = tempfile.TemporaryDirectory(prefix="central-mirror-")
+        try:
+            work = Path(self._temporary.name)
+            key, certificate, self._store = work / "key.pem", work / "certificate.pem", work / "trust"
+            config = work / "openssl.cnf"
+            config.write_text("[req]\ndistinguished_name=name\nx509_extensions=host\nprompt=no\n"
+                              f"[name]\nCN={_CENTRAL_HOST}\n[host]\nsubjectAltName=DNS:{_CENTRAL_HOST}\n"
+                              "basicConstraints=critical,CA:TRUE\nextendedKeyUsage=serverAuth\n", encoding="ascii")
+            quiet = dict(check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-sha256",
+                            "-config", str(config), "-keyout", str(key), "-out", str(certificate)], **quiet)
+            shutil.copyfile(self._java_home / "lib/security/cacerts", self._store)
+            self._store.chmod(0o600)
+            keytool = self._java_home / "bin" / ("keytool.exe" if _is_windows() else "keytool")
+            subprocess.run([str(keytool), "-importcert", "-noprompt", "-alias", "codex-agent-central-mirror",
+                            "-file", str(certificate), "-keystore", str(self._store),
+                            "-storepass", _TRUST_STORE_PASSWORD], **quiet)
+            self._tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            self._tls.load_cert_chain(certificate, key)
+            proxy = self
+
+            class Handler(socketserver.BaseRequestHandler):
+                def handle(self):
+                    proxy._handle(self.request)
+
+            class Server(socketserver.ThreadingTCPServer):
+                daemon_threads = True
+
+            self._server = Server(("127.0.0.1", 0), Handler)
+        except BaseException:
+            self._temporary.cleanup()
+            raise
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *_):
+        self._server.shutdown()
+        self._server.server_close()
+        self._temporary.cleanup()
+
+    def arguments(self) -> list[str]:
+        return ["-Dhttps.proxyHost=127.0.0.1", f"-Dhttps.proxyPort={self._server.server_address[1]}",
+                f"-Djavax.net.ssl.trustStore={self._store}",
+                f"-Djavax.net.ssl.trustStorePassword={_TRUST_STORE_PASSWORD}"]
+
+    def _handle(self, client) -> None:
+        import socket
+        try:
+            request = _proxy_head(client).split(b"\r\n", 1)[0].decode("latin-1").split()
+            if len(request) != 3 or request[0] != "CONNECT" or not request[1].endswith(":443"):
+                client.sendall(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                return
+            host = request[1].rsplit(":", 1)[0]
+            if host == _CENTRAL_HOST:
+                client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                with self._tls.wrap_socket(client, server_side=True) as tls:
+                    self._answer(tls)
+                return
+            with socket.create_connection((host, 443), timeout=60) as upstream:
+                client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                _proxy_relay(client, upstream)
+        except (OSError, ValueError):
+            return  # Gradle reports the broken fetch; the seed's own schedule decides what happens next.
+
+    def _answer(self, tls) -> None:
+        import urllib.error
+        import urllib.request
+        line = _proxy_head(tls).split(b"\r\n", 1)[0].decode("latin-1").split()
+        if len(line) != 3 or line[0] not in ("GET", "HEAD") or not line[1].startswith("/maven2/"):
+            tls.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return
+        try:
+            response = self._opener(urllib.request.Request(self._mirror + line[1], method=line[0]), timeout=120)
+        except urllib.error.HTTPError as error:
+            tls.sendall(b"HTTP/1.1 %d Mirror\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" % error.code)
+            return
+        with response:
+            head = [f"HTTP/1.1 {response.status} OK", "Connection: close"]
+            head += [f"{name}: {response.headers[name]}" for name in
+                     ("Content-Length", "Content-Type", "Last-Modified", "ETag") if response.headers.get(name)]
+            tls.sendall(("\r\n".join(head) + "\r\n\r\n").encode("latin-1"))
+            if line[0] == "GET":
+                while chunk := response.read(1024 * 1024):
+                    tls.sendall(chunk)
+        self.served += 1
 
 
 def _seed_refused_fetch(text: str) -> bool:
@@ -341,6 +483,27 @@ def report_referenced_logs(message: str) -> None:
         print_log_tail(path, label="worker-failure")
 
 
+@contextmanager
+def _seed_route(mirrored: bool, environment):
+    """Extra Gradle arguments for one attempt: none for Central itself."""
+    import sys
+    if not mirrored:
+        yield []
+        return
+    try:
+        proxy = _CentralMirrorProxy(Path(environment.get("JAVA_HOME", ""))).__enter__()
+    except (OSError, subprocess.SubprocessError) as error:
+        # Losing the detour must never lose the attempt: ask Central again.
+        print(f"dependency-seed: mirror route unavailable: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+        yield []
+        return
+    try:
+        yield proxy.arguments()
+    finally:
+        proxy.__exit__(None, None, None)
+        print(f"dependency-seed: {proxy.served} Maven Central files read from its mirror", file=sys.stderr, flush=True)
+
+
 def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path, failure: str,
                            stdin=None) -> None:
     """Run one strictly verified online dependency seed against the repositories the offline product uses.
@@ -352,15 +515,15 @@ def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path
         raise ValueError("An online dependency seed must be strictly verified")
     log_path = destination / "gradle.log"
     started = time.monotonic()
-    attempt, retries = 0, 0
+    attempt, retries, mirrored = 0, 0, False
     while True:
         attempt += 1
         if attempt > 1:
             # Keep each earlier attempt's exact log; never reuse or truncate one.
             os.link(log_path, destination / f"gradle-attempt-{attempt - 1}.log")
             log_path.unlink()
-        with log_path.open("xb") as log:
-            result = subprocess.run(list(command), cwd=cwd, env=dict(environment), stdin=stdin, stdout=log,
+        with log_path.open("xb") as log, _seed_route(mirrored, environment) as route:
+            result = subprocess.run([*command, *route], cwd=cwd, env=dict(environment), stdin=stdin, stdout=log,
                                     stderr=subprocess.STDOUT, check=False)
         if not result.returncode:
             return
@@ -374,6 +537,9 @@ def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path
             break
         delay = schedule[retries]
         retries += 1
+        mirrored = refused and not mirrored
+        if mirrored:
+            delay = _SEED_MIRROR_DELAY
         print(f"dependency-seed: attempt {attempt} failed{' on a refused fetch' if refused else ''};"
               f" retrying in {delay}s", file=sys.stderr, flush=True)
         time.sleep(delay)
