@@ -37,6 +37,49 @@ class AppleTransportTest(TestCase):
     def retained(self):
         return adapter._retained_apple_handoffs(self.discovery, self.discovery)
 
+    def test_checkpoint_deferral_preserves_signed_captures_across_reference_waves(self):
+        import reuse_qualification as native
+        import runtime_reference_transport as transport
+        from products.inventory import sha256_bytes
+
+        # Include the shard member before deriving the signed capture inventory.
+        member = "v1/objects/sha256/" + "a" * 64 + "/" + "b" * 64 + ".zip"
+        body = self.root / "validation/capture/original/shard" / member
+        body.parent.mkdir(parents=True)
+        body.write_bytes(b"original validation object")
+        phase = dict(product="sdk", component="sdk-ios", phase="validation", target="ios-arm64",
+                     objectSha256=sha256_bytes(body.read_bytes()))
+        cap = native.CompletedFrozenReuse({"expectedResult": {"phases": [phase]}}, [],
+            native._COMPLETED_FROZEN, revision="a" * 40)
+        base = self.root / "wave9"
+        roots = ("runtime-state", "product-resume-state", "product-resume-state/discovery",
+                 "product-resume-inputs/plan/product-reuse")
+        entry = self.fixture.entry("validation")
+        for root in roots:
+            capture_sdk_apple_validation_evidence([entry], base / root / "sdk-apple-validation-evidence/0")
+        alias = "runtime-state/original-objects/" + member
+        (base / alias).parent.mkdir(parents=True)
+        (base / alias).write_bytes(body.read_bytes())
+        for wave in range(10, 19):
+            control = self.root / "transport.json"
+            write_canonical_json(control, {"artifact": {"id": wave, "digest": "sha256:" + "f" * 64},
+                                           "sdkStateWave": wave - 1})
+            output = self.root / f"wave{wave}"
+            refs = transport.stage_reference_handoff(base, base, control, output,
+                state_wave=0, sdk_state_wave=wave)
+            selected = transport.selected_reference_paths(refs, completed_frozen=cap,
+                omit_sdk_ios_binary=(wave == 10))
+            self.assertNotIn(alias, selected)
+            # Scoped workers never read the earlier input snapshots.
+            self.assertFalse(any(path.startswith("product-resume-inputs/") for path in
+                transport.selected_reference_paths(refs, completed_frozen=cap, omit_resume_input_aliases=True)))
+            transport.resolve_reference_handoff(output, base, refs, state_wave=0,
+                sdk_state_wave=wave, selected_paths=selected)
+            for root in roots:
+                with self.subTest(wave=wave, root=root):
+                    self.assertEqual(1, len(adapter._retained_apple_handoffs(output / root, output)))
+            base = output
+
     def wave(self):
         return {"schemaVersion": 1, "requestType": "pull-request", "repository": "owner/repository",
             "pullRequest": 31, "repositoryRoot": str(self.root), "repositoryRevision": "a" * 40,

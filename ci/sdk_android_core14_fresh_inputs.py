@@ -62,6 +62,7 @@ def prepare(plan, discovery, before_state, worker_root, requests_root, destinati
         sdk_apple_validation_policy = product_reuse._canonical_control(
             sdk_apple_validation_policy, "Core metadata caller Apple validation policy")
     options = dict(plan=plan, repository_root=root, completed_frozen_policy=completed_frozen_policy)
+    retained = environ.get("CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE")
     with completed_frozen_options(options) as semantic:
         sdk_core_metadata_bootstrap.prepare(plan, discovery, before_state, requests_root,
             destination, expected_build_key=expected_metadata_build_key,
@@ -72,6 +73,8 @@ def prepare(plan, discovery, before_state, worker_root, requests_root, destinati
             native_compiler_archives=native_compiler_archives,
             keyring=keyring, keys_directory=keys_directory, repository_root=root,
             environ=environ, token=token, sdk_apple_validation_policy=sdk_apple_validation_policy,
+            **({"retained_sdk_inputs_source": product_reuse._canonical_control(
+                Path(retained), "Retained SDK inputs")} if retained else {}),
             **semantic)
     if (regular_file_inventory(worker, allow_empty=True) != before or
             read_regular_file_bytes(receipt_path, max_bytes=PRODUCT_JSON_LIMIT,

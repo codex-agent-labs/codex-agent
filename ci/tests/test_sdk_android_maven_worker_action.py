@@ -118,7 +118,7 @@ class AndroidMavenWorkerActionTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "canonical original path"):
                     exec(compile(source, "android-context", "exec"), {})
 
-    def run_execution(self, phase, *, bad_digest=False, reused=False):
+    def run_execution(self, phase, *, bad_digest=False, reused=False, retained_source=""):
         with tempfile.TemporaryDirectory(prefix="android-maven-action-", dir=ROOT / "build") as temporary:
             root = Path(temporary)
             binary = root / "bin"
@@ -196,6 +196,7 @@ class AndroidMavenWorkerActionTest(unittest.TestCase):
                 **reused_inputs,
                 "ARCHIVE_SHA256": actual_digest if not bad_digest else KEY,
                 "POLICY_SHA256": sha256_bytes(canonical_json_bytes(pins)),
+                "CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE": retained_source,
                 "SDK_INPUTS_ID": "71", "SDK_INPUTS_SHA256": KEY,
                 "BINARY_ARTIFACT_ID": "72", "BINARY_ARTIFACT_SHA256": KEY,
                 "BINARY_CONTRACT_EVIDENCE": str(contract) if phase == "package" else "",
@@ -377,6 +378,19 @@ class AndroidMavenWorkerActionTest(unittest.TestCase):
                                  "--binary-original-workflow-path", "--binary-original-job-name",
                                  "--trusted-workflow-sha", "--keyring", "--keys-directory"):
                         self.assertIn(flag, args)
+
+    def test_only_package_execution_forwards_a_nonempty_retained_source(self):
+        pin = "/runner temp/original sdk.json"
+        flag = "--retained-sdk-inputs-source"
+        for phase, source in (("package", pin), ("package", ""), ("binary", pin)):
+            with self.subTest(phase=phase, source=source):
+                result, args = self.run_execution(phase, retained_source=source)
+                self.assertEqual(0, result.returncode, result.stderr)
+                if phase == "package" and source:
+                    self.assertIn(flag, args)
+                    self.assertEqual(source, args[args.index(flag) + 1])
+                else:
+                    self.assertNotIn(flag, args)
 
     def test_archive_mutation_before_execution_fails_without_controller(self):
         result, args = self.run_execution("package", bad_digest=True)

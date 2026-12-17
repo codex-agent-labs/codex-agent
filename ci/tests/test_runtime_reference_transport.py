@@ -219,6 +219,22 @@ class RuntimeReferenceTransportTest(unittest.TestCase):
             self.assertEqual(b'current-plan',
                 (output / 'product-resume-inputs/plan/impact-plan.json').read_bytes())
 
+    def test_deferral_never_removes_a_member_of_a_complete_evidence_carrier(self):
+        import reuse_qualification as native
+        from products.inventory import sha256_bytes
+        from runtime_reference_transport import selected_reference_paths
+        phase = dict(product='sdk', component='sdk-core', phase='binary', target='common',
+                     objectSha256=sha256_bytes(b'object'))
+        cap = native.CompletedFrozenReuse({'expectedResult': {'phases': [phase]}}, [],
+                                          native._COMPLETED_FROZEN, revision='a' * 40)
+        carriers = ['sdk-apple-validation-evidence', 'sdk-maven-evidence', 'sdk-metadata-evidence']
+        paths = [f'{root}/{name}/0/originals/x/capture/shard/object.zip' for name in carriers
+                 for root in ('runtime-state', 'product-resume-state', 'product-resume-state/discovery')]
+        alias = 'runtime-state/original-objects/object.zip'
+        rows = [dict(relativePath=path, bytes=6, sha256=phase['objectSha256']) for path in [*paths, alias]]
+        self.assertEqual(set(paths), selected_reference_paths({'inventory': rows, 'references': rows},
+                                                              completed_frozen=cap))
+
     def test_metrics_count_nested_work_without_recording_credentials_and_keep_failure(self):
         import os
         import json

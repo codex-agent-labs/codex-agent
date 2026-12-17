@@ -816,6 +816,9 @@ runs:
             --binary-original-job-name "$BINARY_ORIGINAL_JOB_NAME" \
             --keyring "$GITHUB_WORKSPACE/gradle/release/product-signing-keys.json" \
             --keys-directory "$GITHUB_WORKSPACE/gradle/release/keys")
+          if [ -n "${CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE:-}" ]; then
+            core+=(--retained-sdk-inputs-source "$CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE")
+          fi
         fi
         if [ -n "$SDK_APPLE_VALIDATION_POLICY" ]; then core+=(--sdk-apple-validation-policy "$SDK_APPLE_VALIDATION_POLICY"); fi
         if [ -n "${CODEX_AGENT_COMPLETED_REUSE_POLICY:-}" ]; then core+=(--completed-frozen-policy "$CODEX_AGENT_COMPLETED_REUSE_POLICY"); fi

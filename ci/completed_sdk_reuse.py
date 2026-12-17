@@ -2210,6 +2210,17 @@ def _current_checkpoint_baseline(spec, root, revision, token):
             if instance not in invalid}
 
 
+def checkpoint_bootstrap_phases(pins, root, revision, token):
+    """Tuples the independently pinned bootstrap still qualifies at this revision."""
+    import reuse_qualification as native
+    from products.inventory import git_regular_blob_bytes
+    signer = pins["signerCommit"]
+    native._ensure_native_issuer_commit(root, signer, token)
+    spec = load_canonical_json_bytes(git_regular_blob_bytes(root, signer,
+        native._sdk_completed_spec_path(root, signer), max_bytes=LIMIT))
+    return _current_checkpoint_baseline(spec, root, revision, token)
+
+
 def discover_historical_checkpoint(history, current_policy, *, root, consumer, token, _issuer_source=None,
                                    _artifact_listing=None):
     """Return untrusted locators plus one held ZIP; this never grants admission.
@@ -2225,7 +2236,7 @@ def discover_historical_checkpoint(history, current_policy, *, root, consumer, t
     import zipfile
     import product_reuse as products
     import reuse_qualification as native
-    from products.inventory import git_regular_blob_bytes, read_regular_file_bytes, require_integer
+    from products.inventory import read_regular_file_bytes, require_integer
     history = validate_checkpoint_history(history)
     native.validate_completed_reuse_policy(current_policy)
     require_exact_keys(consumer, {"kind", "producer"}, "Historical discovery consumer")
@@ -2245,11 +2256,7 @@ def discover_historical_checkpoint(history, current_policy, *, root, consumer, t
         checkpoint_archive_identity(history["currentOwner"], _issuer_source,
             signer_commit=history["currentOwner"]["issuerCommit"], source_commit=producer["commit"],
             run_id=producer["runId"], run_attempt=producer["runAttempt"])
-    signer = current_policy["sdkCompletion"]["signerCommit"]
-    native._ensure_native_issuer_commit(root, signer, token)
-    baseline = load_canonical_json_bytes(git_regular_blob_bytes(root, signer,
-        native._sdk_completed_spec_path(root, signer), max_bytes=LIMIT))
-    retained = _current_checkpoint_baseline(baseline, root, producer["commit"], token)
+    retained = checkpoint_bootstrap_phases(current_policy["sdkCompletion"], root, producer["commit"], token)
     # The schema1 iOS parent is composed separately by the existing native reader.
     if len(retained) == sum(instance.product == "sdk" for instance in PHASE_INSTANCE_IDS) - 1:
         return None, None

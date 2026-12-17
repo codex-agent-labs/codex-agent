@@ -1183,7 +1183,10 @@ def _runtime_prior_workflow_sha(run, current_sha):
                              # S99, PR 40 originals from run 49750082908.
                              "b01bfb3afac818ce8332479a88ab711bdb63a74d",
                              # S100, PR 40 originals from run 49822953741.
-                             "b66964032dc094a19dc59083e26a6ac58d55dc5a")):
+                             "b66964032dc094a19dc59083e26a6ac58d55dc5a",
+                             # S101 and S102, PR 40 originals from runs 49932645495 and 49944882544.
+                             "5c52f2cb1e7feff2e85f2cd5f59878be63035db4",
+                             "042e1f7db14654f7b88646efe05c97a3c52a1f94")):
         try:
             _require_ci_workflow_reference(run,
                 f"codex-agent-labs/codex-agent/.github/workflows/product-validation.yml@{sha}", sha)
@@ -6199,7 +6202,7 @@ def snapshot_reuse_inputs(source, destination, *, completed_frozen=None):
 
 
 def _stage_completed_objects(phases, sources, destination, completed_frozen):
-    """Carry qualified references; preserve Contract bodies without original-member authority."""
+    """Carry qualified references; preserve bodies that this authority does not defer."""
     from runtime_reference_transport import _copy_exact
     from reuse_qualification import CompletedFrozenReuse
     if type(completed_frozen) is not CompletedFrozenReuse:
@@ -6211,8 +6214,8 @@ def _stage_completed_objects(phases, sources, destination, completed_frozen):
         target = destination / "original-objects" / object_relative_path(
             phase["buildKey"], phase["receiptSha256"])
         if (completed_frozen.envelope(phase) is None
-                or instance.product == "contract" and phase["objectSha256"] not in deferred
-                   and (sources[instance].exists() or sources[instance].is_symlink())):
+                or phase["objectSha256"] not in deferred and (instance.product != "contract"
+                    or sources[instance].exists() or sources[instance].is_symlink())):
             _copy_exact(sources[instance], target,
                 {"bytes": sources[instance].stat().st_size, "sha256": phase["objectSha256"]})
         staged[instance] = target
