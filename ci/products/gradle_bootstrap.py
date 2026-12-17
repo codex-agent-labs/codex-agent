@@ -276,15 +276,17 @@ _SDK_SEED_SCRIPT = """gradle.projectsEvaluated {
 # Every online seed is a strictly verified dependency resolution feeding an --offline product build.
 # GitHub-hosted runners share Maven Central's per-IP throttle (S45, S58, S60-S67, S71: HTTP 429 for 5-30
 # min; S73: the JavaScript validation seed failed all three of its 40 s attempts), so a refused or
-# timed-out fetch gets gradle_retry's 30 min schedule; any other Gradle exit keeps the two short repeats,
+# timed-out fetch gets gradle_retry's schedule, continued to 70 min; any other Gradle exit keeps the two short repeats,
 # and a launch failure is never repeated.
 # The seed deliberately reads Central itself, never its mirror (S74): Gradle keys cached module metadata by
 # repository URL, the offline product command declares Central, and workers refuse every init script that
 # could add a mirror view, so mirror-fetched entries are invisible offline ("No cached version ... for
 # offline mode"). Central independence for these seeds is 9.5.8 step 3 (digest-bound dependency bundle).
 _SDK_SEED_RETRY_DELAYS = (10, 30)
-_SEED_REFUSAL_DELAYS = (60, 120, 240, 300, 300, 300, 300)
-_SEED_REFUSAL_DEADLINE_SECONDS = 30 * 60
+# S102 (job 153974209766): one runner was refused for the whole 30 min, which ended its campaign. Without a mirror
+# only waiting helps, and every seeding worker has at least 120 min for about 30 min of work.
+_SEED_REFUSAL_DELAYS = (60, 120, 240) + (300,) * 12
+_SEED_REFUSAL_DEADLINE_SECONDS = 70 * 60
 _SEED_LOG_SCAN_BYTES = 1024 * 1024
 _SEED_LOG_TAIL_LINES = 200
 _SEED_REFUSED_FETCH = re.compile(r"Could not (?:GET|HEAD) 'https://[^'\s]+'\. Received status code (?:429|5[0-9][0-9])")

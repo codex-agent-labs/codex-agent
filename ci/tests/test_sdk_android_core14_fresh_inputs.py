@@ -50,6 +50,17 @@ class AndroidFreshCoreInputsTest(unittest.TestCase):
                 bootstrap.assert_called_once()
                 self.assertEqual(bootstrap.call_args.args[:3],
                     (arguments["plan"], arguments["discovery"], arguments["before_state"]))
+                self.assertNotIn("retained_sdk_inputs_source", bootstrap.call_args.kwargs)
+
+                source = {"artifactId": 17, "artifactSha256": "sha256:" + "e" * 64}
+                pin = root / "retained-sdk-inputs.json"
+                pin.write_bytes(canonical_json_bytes(source))
+                arguments["environ"]["CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE"] = str(pin)
+                fresh.prepare(**arguments)
+                self.assertEqual(source, bootstrap.call_args.kwargs["retained_sdk_inputs_source"])
+                arguments["environ"]["CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE"] = ""
+                fresh.prepare(**arguments)
+                self.assertNotIn("retained_sdk_inputs_source", bootstrap.call_args.kwargs)
 
                 bootstrap.reset_mock()
                 for change, message in (

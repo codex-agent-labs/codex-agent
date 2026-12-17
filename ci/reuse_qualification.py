@@ -947,7 +947,7 @@ class CompletedFrozenReuse:
     private product state. Bodies remain digest-checked when actually consumed.
     Only fetch_completed_frozen can create it after fresh native authentication.
     """
-    __slots__ = ("_spec", "_receipts", "_verified", "_revision", "_originals", "_files", "_bodies", "_sdk", "_contract", "_body_cache", "_eligible", "_sdk_context", "_checkpoint", "_consumer_scope")
+    __slots__ = ("_spec", "_receipts", "_verified", "_revision", "_originals", "_files", "_bodies", "_sdk", "_contract", "_body_cache", "_eligible", "_sdk_context", "_checkpoint", "_consumer_scope", "_kept")
 
     def __init__(self, spec, receipts, verified, *, revision, originals=(), sdk=None, body_cache=None,
                  _checkpoint=None):
@@ -966,6 +966,7 @@ class CompletedFrozenReuse:
         self._revision = revision
         self._eligible = None
         self._consumer_scope = None
+        self._kept = frozenset()
         self._sdk = None if sdk is None else canonical_json_bytes(sdk)
         self._sdk_context = None
         extension = sdk.get("extension") if sdk is not None else None
@@ -1044,6 +1045,23 @@ class CompletedFrozenReuse:
                 raise QualificationIncompatible("Completed reuse requires exact frozen candidates and authorities")
             checked.append(instance)
         return tuple(sorted(checked))
+
+    def keep_checkpoint_bodies(self, root, token):
+        """Stop deferring bodies that only the live checkpoint proves.
+
+        Collectors use this: later consumers of their state hold only the pinned
+        bootstrap, so anything it cannot admit must stay in that state. Without
+        a live checkpoint every completed phase is already the bootstrap's own.
+        """
+        _, phases = self._values()
+        if self._checkpoint is None:
+            return
+        from completed_sdk_reuse import checkpoint_bootstrap_phases
+        bootstrap = checkpoint_bootstrap_phases(self._checkpoint.bootstrap(), root, self._revision, token)
+        added = _phase_records(self.sdk_extension()["spec"]["completedPhases"], "Checkpoint SDK phases")
+        self._kept = frozenset(phases[instance]["objectSha256"] for instance in added if instance in phases and
+            (instance not in bootstrap or any(bootstrap[instance][field] != phases[instance][field]
+                                              for field in _OBJECT_FIELDS)))
 
     def _same_run_checkpoint_phases(self, phases):
         """Checkpoint-added SDK phases whose exact receipts this current run produced.
@@ -1214,7 +1232,7 @@ class CompletedFrozenReuse:
         _, phases = self._values()
         return frozenset(row["objectSha256"] for instance, row in phases.items()
                          if instance.product in {"runtime", "sdk"}
-                         or instance.product == "contract" and include_contract and self._contract is not None)
+                         or instance.product == "contract" and include_contract and self._contract is not None) - self._kept
 
     def sdk_original(self):
         """Historical source controls; use envelope/eligible phases for admission.

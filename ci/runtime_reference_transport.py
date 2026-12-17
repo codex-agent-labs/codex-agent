@@ -894,9 +894,13 @@ def selected_reference_paths(value, *, omit_sdk_ios_binary=False, completed_froz
             'product-resume-state/prior-failed-sdk/sdk-ios/binary/ios/original/shard/')
         and '/v1/objects/sha256/' in row['relativePath'] and row['relativePath'].endswith('.zip')}
     inherited = {row['relativePath'] for row in value['references']}
+    # These carriers verify or sign their entire original capture, including the
+    # shard ZIP whose digest also names a deferred object. Keep every such copy.
+    complete = ('/sdk-apple-validation-evidence/', '/sdk-maven-evidence/', '/sdk-metadata-evidence/')
     return {row['relativePath'] for row in value['inventory']
         if row['relativePath'] not in inherited or
-        ((row['bytes'], row['sha256']) not in bodies and row['sha256'] not in deferred
+        ((row['bytes'], row['sha256']) not in bodies
+         and (row['sha256'] not in deferred or any(name in row['relativePath'] for name in complete))
          and not (omit_resume_input_aliases
                   and row['relativePath'].startswith('product-resume-inputs/')
                   and row['relativePath'] != 'product-resume-inputs/plan/impact-plan.json'))}
