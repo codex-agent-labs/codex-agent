@@ -1,40 +1,24 @@
 name: rerun-probe
 on: {push: {branches: [probe/rerun]}}
-permissions: {}
+permissions: {contents: read}
 jobs:
-  plan:
-    runs-on: ubuntu-24.04
-    outputs: {a: "${{ steps.x.outputs.a }}"}
-    steps:
-      - id: x
-        run: echo "a=plan-attempt-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-      - run: echo plan > f
-      - uses: actions/upload-artifact@v4
-        with: {name: "plan-attempt-${{ github.run_attempt }}", path: f}
-  stopped:
-    needs: plan
+  same-name:
     runs-on: ubuntu-24.04
     steps:
-      - if: github.run_attempt == 1
-        run: exit 1
-      - run: echo "${{ needs.plan.outputs.a }} seen in attempt $GITHUB_RUN_ATTEMPT"
-  after-skipped:
-    needs: stopped
+      - run: echo "attempt $GITHUB_RUN_ATTEMPT" > f
+      - id: up
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with: {name: fixed-name, path: f}
+      - run: test "$GITHUB_RUN_ATTEMPT" != 1
+  reader:
+    needs: same-name
     runs-on: ubuntu-24.04
-    steps: [{run: 'echo ran in $GITHUB_RUN_ATTEMPT'}]
-  unrelated:
-    runs-on: ubuntu-24.04
-    steps: [{run: 'echo $GITHUB_RUN_ATTEMPT'}]
-  child:
-    needs: plan
-    uses: ./.github/workflows/child.yml
-  last:
-    needs: [child, after-skipped, unrelated]
-    if: always()
-    permissions: {actions: read}
-    runs-on: ubuntu-24.04
-    env: {GH_TOKEN: "${{ github.token }}"}
     steps:
-      - run: |
-          echo "child=${{ needs.child.outputs.v }} ${{ needs.child.result }} after=${{ needs.after-skipped.result }}"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[].name'
+      - uses: actions/download-artifact@v4
+        with: {name: fixed-name, path: d}
+      - run: cat d/f
+  composite:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/comp

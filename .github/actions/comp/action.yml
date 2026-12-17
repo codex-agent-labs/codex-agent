@@ -1,0 +1,6 @@
+name: comp
+runs:
+  using: composite
+  steps:
+    - {shell: bash, run: "echo setup; test $GITHUB_RUN_ATTEMPT != 1"}
+    - {shell: bash, run: "echo check"}
