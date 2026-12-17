@@ -491,6 +491,24 @@ class RetainedSdkTransportTest(unittest.TestCase):
         self.assertNotIn('checkout',command)
         self.assertIn('Authorization: Basic ',run.call_args.kwargs['env']['GIT_CONFIG_VALUE_0'])
 
+    def test_original_git_retries_only_the_pinned_fetch_after_transport_loss(self):
+        absent = subprocess.CompletedProcess([], 1)
+        head, commit, tree = b'caller-head', self.producer['commit'].encode(), self.producer['tree'].encode()
+        with patch('subprocess.check_output', side_effect=[head, commit, tree, head]), \
+                patch('subprocess.run', side_effect=[absent, subprocess.TimeoutExpired('fetch', 120),
+                     subprocess.CompletedProcess([], 0)]) as run, patch('time.sleep') as wait:
+            caller._ensure_observed_sdk_commit(self.root, self.producer, 'synthetic-secret')
+        wait.assert_called_once_with(5)
+        self.assertEqual(run.call_args_list[1], run.call_args_list[2])
+        self.assertEqual(self.producer['commit'], run.call_args.args[0][-1])
+        denied = subprocess.CalledProcessError(128, 'fetch', stderr=b'authentication failed')
+        with patch('subprocess.check_output', return_value=head), \
+                patch('subprocess.run', side_effect=[absent, denied]) as run, patch('time.sleep') as wait, \
+                self.assertRaisesRegex(ValueError, 'Cannot fetch'):
+            caller._ensure_observed_sdk_commit(self.root, self.producer, 'synthetic-secret')
+        wait.assert_not_called()
+        self.assertEqual(2, run.call_count)
+
     def test_original_git_requires_exact_tree_and_unchanged_head_even_when_present(self):
         from types import SimpleNamespace
         for tree, head in ((b'wrong-tree', b'caller-head'),

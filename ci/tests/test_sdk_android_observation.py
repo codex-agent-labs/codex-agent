@@ -94,6 +94,50 @@ class AndroidObservationTest(unittest.TestCase):
         with patch.object(observation, "publish_regular_tree", side_effect=mutate), self.assertRaises(ValueError):
             self.call(create=True)
 
+    def test_only_the_same_firebase_matrix_read_retries_after_network_loss(self):
+        import os, socket, textwrap
+        from http.client import IncompleteRead
+        from unittest.mock import Mock
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/android-runtime-evidence.yml").read_text()
+        self.assertEqual(1, workflow.count("gcloud firebase test android run"))
+        script = workflow.split('results_uri=$(FIREBASE_ACCESS_TOKEN=', 1)[1].split("<<'PY'\n", 1)[1]
+        code = compile(textwrap.dedent(script.split("\n          PY\n", 1)[0]), "matrix-get", "exec")
+        path = self.f.root / "firebase.json"
+        raw = canonical_json_bytes(dict(testMatrixId="matrix-1", projectId="project",
+            resultStorage=dict(googleCloudStorage=dict(gcsPath="gs://bucket/one"))))
+        for failure in (socket.gaierror(), IncompleteRead(b"partial"), 503, 403):
+            first, second = Mock(), Mock()
+            second.getresponse.return_value = Mock(status=200, read=Mock(return_value=raw))
+            if isinstance(failure, int):
+                first.getresponse.return_value = Mock(status=failure, read=Mock(return_value=b"denied"))
+            else:
+                first.getresponse.side_effect = failure
+            with self.subTest(failure=failure), patch.dict(os.environ, FIREBASE_ACCESS_TOKEN="fixture"), \
+                    patch("sys.argv", ["-", str(path), "matrix-1", "project"]), patch("time.sleep") as wait, \
+                    patch("http.client.HTTPSConnection", side_effect=[first, second]) as connect:
+                if failure == 403:
+                    with self.assertRaisesRegex(SystemExit, "HTTP 403"):
+                        exec(code, {})
+                    self.assertFalse(path.exists())
+                    self.assertEqual(1, connect.call_count)
+                    wait.assert_not_called()
+                else:
+                    exec(code, {})
+                    wait.assert_called_once_with(5)
+                    self.assertEqual(first.request.call_args, second.request.call_args)
+                    self.assertEqual(("GET", "/v1/projects/project/testMatrices/matrix-1"), second.request.call_args.args)
+                    self.assertEqual(raw, path.read_bytes())
+                    path.unlink()
+                first.close.assert_called_once()
+        with patch.dict(os.environ, FIREBASE_ACCESS_TOKEN="fixture"), patch("time.sleep") as wait, \
+                patch("sys.argv", ["-", str(path), "matrix-1", "project"]), \
+                patch("http.client.HTTPSConnection") as connect, self.assertRaises(TimeoutError):
+            connect.return_value.request.side_effect = TimeoutError()
+            exec(code, {})
+        self.assertEqual(3, connect.call_count)
+        self.assertEqual([5, 30], [call.args[0] for call in wait.call_args_list])
+        self.assertFalse(path.exists())
+
     def test_workflow_runs_the_approved_publication_source_and_checks_before_and_after_submission(self):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/android-runtime-evidence.yml").read_text()
         reads = [line for line in workflow.splitlines() if "curl --fail" in line]

@@ -308,7 +308,7 @@ class RecoveryRehearsal(unittest.TestCase):
             "${{ matrix.component }}", identity.component)
         self.assertEqual(name, prefix + rendered)
         listed = name
-        if "matrix." not in template:
+        if "matrix." not in jobs[row.workers]["name"]:
             # GitHub lists a literal matrix name with its row, the full key first.
             listed = f"{name} ({worker['buildKey']}, ..."
         job_row = dict(run_id=self.producer["runId"], head_sha=api.HEAD, status="completed")
@@ -320,11 +320,17 @@ class RecoveryRehearsal(unittest.TestCase):
                 skipped = prefix + jobs[f"{row.workers}-retry-{n}"]["name"]
                 if sum(j["name"] == skipped and j["conclusion"] == "skipped" for j in self.jobs) < n:
                     self.jobs.append(dict(job_row, name=skipped, id=number*10+n, conclusion="skipped"))
-                rows = [dict(lost, id=id_) for id_ in range(n)]
+                # Only the original Core binary is literal. Its repeat has a dynamic name.
+                rows = [dict(lost, **job_row, id=i+1, name=name if i else listed, run_attempt=1,
+                             completed_at="2026-01-01T00:00:00Z") for i in range(n)]
                 matrix = {"include": [worker]}
                 self.assertEqual(matrix, route.lost_rows(matrix, rows, prefix=prefix))
-                self.assertFalse(route.lost_rows(matrix, rows+[dict(name=name, status="completed",
-                    conclusion="success", runner_id=7)], prefix=prefix)["include"])
+                rows.append(dict(job_row, id=n+1, run_attempt=1, name=name, conclusion="success",
+                    started_at="2026-01-01T00:01:00Z", runner_id=7, runner_name="fixture", steps=[{}]))
+                self.assertFalse(route.lost_rows(matrix, rows, prefix=prefix)["include"])
+                with patch.dict(os.environ, self.env, GITHUB_REPOSITORY=native.REPOSITORY, GITHUB_TOKEN="fixture"), \
+                        patch.object(products, "api_json", return_value=dict(total_count=len(rows), jobs=rows)):
+                    self.assertTrue(route.recovered_workers())
 
     def collect(self, row, ready, cap):
         # Assemble the expected result independently. This is a control-plane

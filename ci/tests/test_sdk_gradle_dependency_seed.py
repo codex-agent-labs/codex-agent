@@ -564,6 +564,29 @@ class StrictOnlineSeedTest(unittest.TestCase):
         self.assertEqual(['gradle-attempt-1.log', 'gradle-attempt-2.log', 'gradle.log'],
                          sorted(path.name for path in destination.glob('gradle*.log')))
 
+    def test_s92_s94_missing_at_central_refreshes_once_through_the_verified_route(self):
+        missing = ("FAILURE: Build failed with an exception.\n"
+                   "> Could not resolve all artifacts for configuration 'classpath'.\n"
+                   "  > Could not find org.jetbrains.kotlin:kotlin-stdlib:2.4.0.\n"
+                   "    Searched in the following locations:\n"
+                   "      - https://plugins.gradle.org/m2/x\n"
+                   "      - https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.4.0/x.pom\n")
+        for result in ('ok', missing):
+            calls, _, delays, error, _, _ = self.run_seed([missing, result, missing])
+            self.assertEqual([*calls[0], '-Dhttps.proxyHost=127.0.0.1', '--refresh-dependencies'], calls[1])
+            if result == 'ok':
+                self.assertIsNone(error)
+                self.assertEqual(2, len(calls))
+            else:
+                self.assertRegex(str(error), 'after 3 attempts')
+                self.assertEqual(calls[0], calls[2])
+                self.assertLessEqual(sum(delays), 40)
+        for other in (VERIFICATION + missing, missing.replace('apache.org/', 'apache.org.invalid/'),
+                      missing.replace('Searched in the following locations:', 'Other output:')):
+            calls, _, delays, _, _, _ = self.run_seed([other] * 3)
+            self.assertEqual([calls[0]] * 3, calls)
+            self.assertEqual([10, 30], delays)
+
     def test_refusals_stop_at_the_deadline_and_print_the_failed_log(self):
         ticks = iter(range(0, 10_000, 700))
         calls, _, delays, error, stderr, _ = self.run_seed([CENTRAL_429] * 8, clock=lambda: float(next(ticks)))
@@ -676,6 +699,11 @@ class StrictOnlineSeedTest(unittest.TestCase):
                    'BUILD SUCCESSFUL\n')
         for text in samples:
             self.assertEqual(gradle_retry.transient_resolution_failure(text), bootstrap._seed_refused_fetch(text), text)
+        for wording in gradle_retry.NAME_RESOLUTION_FAILURES:
+            text = CENTRAL_429.split(' Received status')[0] + '\n > repo.maven.apache.org: ' + wording
+            with self.subTest(wording=wording):
+                self.assertTrue(bootstrap._seed_refused_fetch(text))
+                self.assertFalse(bootstrap._seed_refused_fetch(VERIFICATION + text))
         # Between mirror attempts a seed continues the same schedule for longer.
         shared = len(gradle_retry.DELAYS_SECONDS)
         self.assertEqual(gradle_retry.DELAYS_SECONDS, bootstrap._SEED_REFUSAL_DELAYS[:shared])

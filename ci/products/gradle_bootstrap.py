@@ -290,7 +290,9 @@ _SEED_MIRROR_DELAY = 5
 _SEED_LOG_SCAN_BYTES = 1024 * 1024
 _SEED_LOG_TAIL_LINES = 200
 _SEED_REFUSED_FETCH = re.compile(r"Could not (?:GET|HEAD) 'https://[^'\s]+'\. Received status code (?:429|5[0-9][0-9])")
-_SEED_NETWORK_FAILURES = ("Read timed out", "Connect timed out", "Connection reset", "UnknownHostException")
+_SEED_NETWORK_FAILURES = ("Read timed out", "Connect timed out", "Connection reset", "UnknownHostException",
+                          "nodename nor servname provided", "Temporary failure in name resolution",
+                          "Name or service not known", "No such host is known")
 _SEED_UNRESOLVED_PLUGIN = re.compile(
     r"Plugin \[id: '[^']+', version: '[^']+'(?:, apply: false)?\] was not found in any of the following sources:"
     r"[\s\S]{0,2000}?\(could not resolve plugin artifact '[^']+'\)")
@@ -510,6 +512,17 @@ def _seed_route(mirrored: bool, environment):
         print(f"dependency-seed: {proxy.served} Maven Central files read from its mirror", file=sys.stderr, flush=True)
 
 
+def _seed_missing_at_central(text: str) -> bool:
+    if ("FAILURE: Build failed" not in text or "Could not find " not in text
+            or "Dependency verification failed" in text or "verification-metadata" in text):
+        return False
+    if __package__ == "ci.products":
+        from ci.product_reuse import _searched_locations
+    else:
+        from product_reuse import _searched_locations
+    return any(url.startswith(f"https://{_CENTRAL_HOST}/maven2/") for url in _searched_locations(text))
+
+
 def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path, failure: str,
                            stdin=None) -> None:
     """Run one strictly verified online dependency seed against the repositories the offline product uses.
@@ -521,7 +534,7 @@ def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path
         raise ValueError("An online dependency seed must be strictly verified")
     log_path = destination / "gradle.log"
     started = time.monotonic()
-    attempt, retries, mirrored = 0, 0, False
+    attempt, retries, mirrored, refresh = 0, 0, False, False
     while True:
         attempt += 1
         if attempt > 1:
@@ -529,7 +542,10 @@ def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path
             os.link(log_path, destination / f"gradle-attempt-{attempt - 1}.log")
             log_path.unlink()
         with log_path.open("xb") as log, _seed_route(mirrored, environment) as route:
-            result = subprocess.run([*command, *route], cwd=cwd, env=dict(environment), stdin=stdin, stdout=log,
+            args = [*command, *route]
+            if refresh:
+                args.append("--refresh-dependencies")
+            result = subprocess.run(args, cwd=cwd, env=dict(environment), stdin=stdin, stdout=log,
                                     stderr=subprocess.STDOUT, check=False)
         if not result.returncode:
             return
@@ -537,14 +553,17 @@ def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path
             handle.seek(max(0, log_path.stat().st_size - _SEED_LOG_SCAN_BYTES))
             text = handle.read().decode("utf-8", "replace")
         # Only Central itself can give a final answer: any failure on the mirror route goes back to it.
-        refused = mirrored or _seed_refused_fetch(text)
+        refused = (mirrored and not refresh) or _seed_refused_fetch(text)
         schedule = _SEED_REFUSAL_DELAYS if refused else _SDK_SEED_RETRY_DELAYS
         if retries >= len(schedule) or (refused and time.monotonic() - started + schedule[retries]
                                         > _SEED_REFUSAL_DEADLINE_SECONDS):
             break
         delay = schedule[retries]
         retries += 1
-        mirrored = refused and not mirrored
+        # S92/S94: refresh a cached Central miss through the proxy once. A genuine
+        # absence keeps the two short repeats and ends with a direct Central read.
+        refresh = retries == 1 and not refused and _seed_missing_at_central(text)
+        mirrored = refresh or (refused and not mirrored)
         if mirrored:
             delay = _SEED_MIRROR_DELAY
         print(f"dependency-seed: attempt {attempt} failed{' on a refused fetch' if refused else ''};"
