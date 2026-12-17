@@ -118,7 +118,7 @@ class CheckpointCollectorTest(unittest.TestCase):
                     # A repeated worker is held to the wiring of the request it replaces.
                     before,repeat=self.child.split(b'\n  sdk-core-binary-retry-2:\n');repeat,after=repeat.split(b'\n  sdk-collect-11:\n')
                     old,new={'repeat-selector':(b'CODEX_AGENT_SDK_CHECKPOINT: ${{ inputs.sdkCheckpoint }}',b'CODEX_AGENT_SDK_CHECKPOINT: wrong'),
-                        'repeat-needs':(b', sdk-core-binary-lost-2]',b']'),'repeat-name':(b'name: sdk-core-binary-common',b'name: unrelated')}[case]
+                        'repeat-needs':(b', sdk-core-binary-lost-2]',b']'),'repeat-name':(b'name: sdk-core-binary-${{ matrix.target }}',b'name: unrelated')}[case]
                     self.child=before+b'\n  sdk-core-binary-retry-2:\n'+self.change(repeat,old,new)+b'\n  sdk-collect-11:\n'+after
                 elif case=='selector':self.child=self.child.replace(b'CODEX_AGENT_SDK_CHECKPOINT: ${{ inputs.sdkCheckpoint }}',b'CODEX_AGENT_SDK_CHECKPOINT: wrong')
                 elif case=='duplicate-selector':self.child=self.child.replace(b'      CODEX_AGENT_SDK_CHECKPOINT: ${{ inputs.sdkCheckpoint }}',b'      CODEX_AGENT_SDK_CHECKPOINT: wrong\n      CODEX_AGENT_SDK_CHECKPOINT: ${{ inputs.sdkCheckpoint }}')

@@ -59,7 +59,7 @@ def _host_refused(host: str) -> re.Pattern[str]:
 _CENTRAL_REFUSED = _host_refused(CENTRAL_HOST)
 _MIRROR_REFUSED = _host_refused(MIRROR_HOST)
 _UNRESOLVED_PLUGIN = re.compile(
-    r"Plugin \[id: '[^']+', version: '[^']+'\] was not found in any of the following sources:"
+    r"Plugin \[id: '[^']+', version: '[^']+'(?:, apply: false)?\] was not found in any of the following sources:"
     r"[\s\S]{0,2000}?\(could not resolve plugin artifact '[^']+'\)")
 # Lost name resolution in every runner wording: Java, macOS (S82 job 147679678260), glibc, Windows.
 NAME_RESOLUTION_FAILURES = ("UnknownHostException", "nodename nor servname provided",
@@ -86,12 +86,16 @@ def _searched_locations(text: str) -> list[str]:
     return urls
 
 
+def _failed_check(text: str) -> bool:
+    return ("Dependency verification failed" in text or "verification-metadata" in text
+            or re.search(r"There were failing tests|tests completed, [0-9]+ failed", text) is not None)
+
+
 def missing_at(text: str, host: str) -> bool:
     """True when a failed resolution reported a module missing after searching this host's Maven repository."""
     if "FAILURE: Build failed" not in text or "Could not find " not in text:
         return False
-    if ("Dependency verification failed" in text or "verification-metadata" in text
-            or re.search(r"There were failing tests|tests completed, [0-9]+ failed", text)):
+    if _failed_check(text):
         return False
     return any(url.startswith(f"https://{host}/maven2/") for url in _searched_locations(text))
 
@@ -101,8 +105,7 @@ def transient_resolution_failure(text: str) -> bool:
     not resolve a pinned plugin artifact at all (Gradle hides that cause)."""
     if "FAILURE: Build failed" not in text:
         return False
-    if ("Dependency verification failed" in text or "verification-metadata" in text
-            or re.search(r"There were failing tests|tests completed, [0-9]+ failed", text)):
+    if _failed_check(text):
         return False
     if _UNRESOLVED_PLUGIN.search(text):
         return True
@@ -174,7 +177,14 @@ def offline_command(command: list[str]) -> list[str]:
 
 def served_from_cache(code: int, text: str) -> bool:
     """False when an offline build failed only because something it needs was never cached."""
-    return code == 0 or not re.search(r"offline mode|--offline|No cached (?:version|resource)", text)
+    if code == 0 or _failed_check(text):
+        return True
+    # The plugin resolver hides the cache miss. Require its pinned artifact error,
+    # never an echoed --offline flag or a generic offline-mode note.
+    if "FAILURE: Build failed" in text and _UNRESOLVED_PLUGIN.search(text):
+        return False
+    return not re.search(
+        r"No cached (?:version|resource)\b|Could not download [^\n]*offline mode", text)
 
 
 def run(command: list[str], *, runner=run_once, sleep=time.sleep, clock=time.monotonic,

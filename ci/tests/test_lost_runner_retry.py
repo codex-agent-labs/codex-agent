@@ -87,6 +87,22 @@ class LostRunnerRetryTest(unittest.TestCase):
         self.assertEqual({"include": [row]}, lost_rows({"include": [row]}, [lost],
             prefix="product-validation / sdk-core-validation-wave / "))
 
+    def test_attempt_observers_can_survive_one_transient_get_outage(self):
+        # One page can take every backoff plus one socket timeout per request.
+        delays = products._TRANSIENT_GET_DELAYS
+        seconds = sum(delays) + 60 * (len(delays) + 1)
+        count = 0
+        for file in ("product-validation", "sdk-core-binary-validation", "sdk-core-validation"):
+            text = (ROOT / f".github/workflows/{file}.yml").read_text()
+            for name, minutes in re.findall(r"^  (sdk-[\w-]+-lost-[12]):\n(?:(?:    .*|)\n)*?    timeout-minutes: (\d+)$",
+                                            text, re.M):
+                with self.subTest(name=name):
+                    self.assertGreater(60 * int(minutes), seconds + 120)  # checkout retry
+                count += 1
+        self.assertEqual(10, count)
+        proof = WORKFLOW.split("      - id: recovery\n", 1)[1].split("      - id:", 1)[0]
+        self.assertGreater(60 * int(re.search(r"timeout-minutes: (\d+)", proof)[1]), seconds)
+
     def test_every_repeated_stage_shares_its_workers_steps_name_and_consumers(self):
         stages = {
             "product-validation": {
@@ -104,7 +120,12 @@ class LostRunnerRetryTest(unittest.TestCase):
                 anchor = re.search(r"(?m)^    steps: &(\S+)$", jobs[worker])[1]
                 for number in "12":
                     retry, lost = f"{worker}-retry-{number}", f"{worker}-lost-{number}"
-                    for key in ("name", "timeout-minutes", "runs-on"):
+                    if worker == "sdk-core-binary":
+                        self.assertEqual("sdk-core-binary-${{ matrix.target }}", field(retry, "name"))
+                        self.assertEqual(field(worker, "name"), field(retry, "name").replace("${{ matrix.target }}", "common"))
+                    else:
+                        self.assertEqual(field(worker, "name"), field(retry, "name"))
+                    for key in ("timeout-minutes", "runs-on"):
                         self.assertEqual(field(worker, key), field(retry, key))
                     self.assertEqual("*" + anchor, field(retry, "steps"))
                     self.assertEqual(parents(worker) + [lost], parents(retry))

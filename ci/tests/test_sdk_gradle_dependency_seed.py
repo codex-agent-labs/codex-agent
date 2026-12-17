@@ -669,6 +669,9 @@ class StrictOnlineSeedTest(unittest.TestCase):
         self.addCleanup(sys.path.remove, sys.path[0])
         import gradle_retry
         samples = (CENTRAL_429, MIRROR_503, VERIFICATION, 'FAILURE: Build failed\n> Task :x FAILED\n',
+                   "FAILURE: Build failed\nPlugin [id: 'org.jetbrains.kotlin.jvm', version: '2.3.10', apply: false] "
+                   "was not found in any of the following sources:\n- Plugin Repositories "
+                   "(could not resolve plugin artifact 'org.jetbrains.kotlin.jvm:org.jetbrains.kotlin.jvm.gradle.plugin:2.3.10')",
                    CENTRAL_429.replace('Received status code 429 from server: Too Many Requests', '> Read timed out'),
                    'BUILD SUCCESSFUL\n')
         for text in samples:

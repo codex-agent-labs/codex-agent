@@ -211,7 +211,7 @@ jobs:
     if: >-
       always() && !cancelled() && (needs.sdk-core-validation.result == 'cancelled' || needs.sdk-core-validation.result == 'failure')
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: read
@@ -260,7 +260,7 @@ jobs:
     if: >-
       always() && !cancelled() && (needs.sdk-core-validation-retry-1.result == 'cancelled' || needs.sdk-core-validation-retry-1.result == 'failure')
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: read

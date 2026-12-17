@@ -858,8 +858,9 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
             'needs.plan.outputs.native_wrappers': 'true', 'selected_completion.outputs.complete': 'true',
             'selected_completion.outputs.phase_count': '62', 'selected_completion.outputs.full_reuse': 'true',
             'selected_completion.outputs.artifact_id': '123', 'selected_completion.outputs.artifact_digest': 'sha256:' + 'a' * 64}
-        def evaluate(values):
-            expression = condition.replace('always()', 'True').replace('needs.*.result', repr(['success', 'skipped']))
+        def evaluate(values, outcomes=('success', 'skipped'), cancelled=False):
+            expression = condition.replace('always()', 'True').replace('needs.*.result', repr(outcomes))
+            expression = expression.replace('cancelled()', repr(cancelled))
             for key in sorted(values, key=len, reverse=True):
                 expression = expression.replace(key, repr(values[key]))
             expression = re.sub(r'!(?!=)', ' not ', expression).replace('&&', ' and ').replace('||', ' or ')
@@ -887,10 +888,84 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
             condition = failed
             self.assertFalse(evaluate(ordinary))
             condition = previous
+        recovery = {**ordinary, 'inputs.sdkRecoveryOnly': True, 'inputs.sdkCheckpoints': True,
+                    'selected_completion.outputs.phase_count': '62', 'needs.sdk-completion.outputs.checkpoint': 'c18',
+                    'needs.sdk-completion.outputs.recovered_workers': 'true',
+                    'needs.sdk-native-wrappers.result': 'skipped', 'needs.consumers.result': 'skipped',
+                    'needs.sdk-completion-full-reuse.result': 'skipped'}
+        # Clean runs have unused requests. Only the cancellation exception needs positive recovery proof.
+        self.assertIn('always()', condition)
+        self.assertTrue(evaluate(recovery, ('success', 'cancelled')))
+        self.assertFalse(evaluate(recovery, ('success', 'cancelled'), cancelled=True))
+        self.assertFalse(evaluate(recovery, ('failure', 'cancelled')))
+        for proof in ('', 'false', 'failure', 'skipped', 'cancelled'):
+            clean = {**recovery, 'needs.sdk-completion.outputs.recovered_workers': proof}
+            self.assertTrue(evaluate(clean, ('skipped', 'success')))
+            self.assertFalse(evaluate(clean, ('success', 'cancelled')))
+        for key, value in (('inputs.sdkRecoveryOnly', False), ('inputs.fullReuseAcceptanceOnly', True),
+                           ('inputs.sdkCheckpoints', False), ('needs.sdk-completion.outputs.checkpoint', ''),
+                           ('selected_completion.outputs.phase_count', '61'),
+                           ('needs.sdk-native-wrappers.result', 'cancelled'), ('needs.consumers.result', 'cancelled'),
+                           ('needs.sdk-completion-full-reuse.result', 'cancelled')):
+            self.assertFalse(evaluate({**recovery, key: value}, ('cancelled',)))
         self.assertIn('sdk-native-wrappers', self.job('sdk-parity').split('    needs:', 1)[1].split('    uses:', 1)[0])
         quality = self.job('sdk-native-wrappers')
         self.assertIn("needs.workflow-lint.result == 'success'", quality)
         self.assertIn("needs.plan.result == 'success'", quality)
+
+    def test_parity_recovery_requires_the_complete_attempt_and_only_successfully_replaced_losses(self):
+        import ci.sdk_native_continuation as continuation
+        import product_reuse
+        from ci.tests.test_workflow_job_status_gates import _ancestors, _jobs
+        jobs = _jobs(self.source)
+        outside = _ancestors(jobs, 'sdk-parity') - _ancestors(jobs, 'sdk-completion') - {'sdk-completion'}
+        self.assertEqual({'sdk-native-wrappers', 'consumers', 'sdk-completion-full-reuse'}, outside)
+        for name in outside:
+            self.assertIn('!inputs.sdkRecoveryOnly', jobs[name]['if'])
+        completion = self.job('sdk-completion')
+        for gate in ("steps.recovery.outcome == 'success'", "steps.recovery.outputs.recovered == 'true'",
+                     "steps.completion.outputs.phaseCount == '62'", "steps.completion.outputs.complete == 'true'",
+                     "steps.parent.outputs.checkpoint != ''", "inputs.sdkRecoveryOnly && inputs.sdkCheckpoints",
+                     "recovered_workers()"):
+            self.assertIn(gate, completion)
+        prefix = 'product-validation / '
+        lost = dict(id=10, run_id=123, run_attempt=2, name=prefix + 'sdk-sdk-ios-validation-ios-arm64',
+                    conclusion='cancelled', status='completed', runner_id=0, runner_name='', steps=[],
+                    completed_at='2026-12-17T01:00:00Z')
+        won = dict(lost, id=11, conclusion='success', runner_id=7, runner_name='hosted', steps=[{'name': 'Run'}],
+                   started_at='2026-12-17T01:01:00Z', completed_at='2026-12-17T01:04:00Z')
+        def check(rows, missing=0):
+            env = {'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '2', 'GITHUB_TOKEN': 'fixture',
+                   'GITHUB_REPOSITORY': 'codex-agent-labs/codex-agent'}
+            with patch.dict(os.environ, env, clear=True), patch.object(product_reuse, 'api_json',
+                    side_effect=[dict(total_count=len(rows) + missing, jobs=rows[i:i+100])
+                                 for i in range(0, len(rows), 100)]) as api:
+                recovered = continuation.recovered_workers()
+                self.assertIn('/actions/runs/123/attempts/2/jobs?', api.call_args.args[0])
+                self.assertEqual(any(row['conclusion'] == 'cancelled' for row in rows), recovered)
+        check([won])
+        for name in ('sdk-sdk-ios-validation-ios-simulator-arm64', 'sdk-sdk-ios-metadata-ios',
+                     'sdk-core-binary-wave / sdk-core-binary-common',
+                     'sdk-core-validation-wave / sdk-core-validation-macos-arm64'):
+            check([dict(lost, name=prefix + name), dict(lost, name=prefix + name, id=12), dict(won, name=prefix + name)])
+        # GitHub lists a literal matrix name with its row; the repeat carries the plain name (probe 50143704077).
+        core = prefix + 'sdk-core-binary-wave / sdk-core-binary-common'
+        check([dict(lost, name=core + ' (sha256:' + 'a' * 64 + ', ...'), dict(won, name=core)])
+        with self.assertRaises(ValueError):
+            check([dict(lost, name=core), dict(won, name=core),
+                   dict(won, id=12, name=core + ' (sha256:' + 'a' * 64 + ', ...')])
+        for name, suffix in ((core, ' (sha256:bad'), (lost['name'], ' (sha256:' + 'a' * 64 + ', ...')):
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                check([dict(lost, name=name + suffix), dict(won, name=name)])
+        check([dict(won, id=100+i, name='other') for i in range(99)] + [lost, won])
+        for rows in ([lost], [lost, dict(won, conclusion='failure')], [lost, won, dict(won, id=12)],
+                     [lost, won, dict(lost, name='other', id=12)], [lost, won, dict(lost, id=12), dict(lost, id=13)],
+                     [dict(lost, runner_id=1), won], [dict(lost, steps=[{}]), won], [lost, dict(won, run_attempt=1)],
+                     [lost, dict(won, runner_id=0)], [lost, dict(won, started_at='2026-12-17T00:00:00Z')]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                check(rows)
+        with self.assertRaises(ValueError):
+            check([lost, won], missing=1)
 
     def test_current_report_and_distinct_acceptance_cli_preserve_legacy_branch(self):
         parity = collapse((ROOT / '.github/workflows/sdk-binding-parity.yml').read_text())

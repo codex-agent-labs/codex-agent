@@ -148,6 +148,38 @@ class GradleRetryTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.drive([(0, "ok")], ("./gradlew", flag, "task"), prefetch=prefetch(0))
 
+    def test_prefetched_offline_failure_is_not_erased_by_a_successful_online_repeat(self):
+        for failure in ("Execution failed for task ':verifyImportedSdkBindingParity'.\n"
+                        "Command was ./gradlew --offline :verifyImportedSdkBindingParity",
+                        "There were failing tests\nNo cached version of x available for offline mode.",
+                        "Dependency verification failed for configuration ':x'\nNo cached resource for offline mode."):
+            with self.subTest(failure=failure):
+                code, calls, slept = self.drive([(1, REFUSED_CENTRAL),
+                    (1, "FAILURE: Build failed with an exception.\n" + failure),
+                    (0, "ok")], prefetch=lambda: 0)
+                self.assertEqual((1, 2, []), (code, len(calls), slept))
+        missing = "FAILURE: Build failed\nCould not download x.jar (a:b:1): No cached version available for offline mode"
+        code, calls, slept = self.drive([(1, REFUSED_CENTRAL), (1, missing), (0, "ok")], prefetch=lambda: 0)
+        self.assertEqual((0, 3, [60]), (code, len(calls), slept))
+
+    def test_offline_resolution_misses_including_pinned_plugin_return_to_online(self):
+        unapplied = UNRESOLVED_PLUGIN.replace("6.7.3']", "6.7.3', apply: false]")
+        dependency = ("FAILURE: Build failed with an exception.\nCould not resolve a:b:1.\n"
+                      "> No cached version of a:b:1 available for offline mode.")
+        for failure in (dependency, UNRESOLVED_PLUGIN, unapplied, unapplied + "\nGradle is in offline mode."):
+            with self.subTest(failure=failure):
+                code, calls, slept = self.drive([(1, REFUSED_CENTRAL), (1, failure), (0, "ok")], prefetch=lambda: 0)
+                self.assertEqual((0, 3, [60]), (code, len(calls), slept))
+                self.assertIn("--offline", calls[1])
+                self.assertEqual(calls[0], calls[2])
+        for failure in (unapplied + "\nThere were failing tests",
+                        unapplied + "\nDependency verification failed",
+                        unapplied.replace("could not resolve plugin artifact", "invalid plugin"),
+                        "FAILURE: Build failed\nPlugin configuration failed in offline mode."):
+            with self.subTest(failure=failure):
+                code, calls, slept = self.drive([(1, REFUSED_CENTRAL), (1, failure), (0, "ok")], prefetch=lambda: 0)
+                self.assertEqual((1, 2, []), (code, len(calls), slept))
+
     def test_strict_command_reads_the_mirror_from_its_first_attempt(self):
         # 9.5.8: hosted runners share Central's per-IP throttle; a healthy strict build never asks Central.
         command = ("./gradlew", "--dependency-verification=strict", "task")

@@ -88,6 +88,55 @@ class SdkCheckpointCoreConsumerTest(unittest.TestCase):
         with self.open() as witness:cap=self.check_capability(witness)
         with self.assertRaisesRegex(ValueError,'closed'):cap.completed_phases()
 
+    def test_worker_finds_itself_under_the_name_github_lists(self):
+        # A literal name on a matrix job is listed with its row (run 38898687246, probe 50143704077).
+        key='sha256:'+'5df96b66'*8
+        listed=self.ready_name(key)
+        with self.assertRaisesRegex(ValueError,'missing or ambiguous'),self.open():pass
+        self.f.downloads.clear();self.f.verified.clear()
+        with patch.object(completed,'_checkpoint_ready_key',return_value=key) as ready:
+            with self.open() as witness:self.check_capability(witness)
+            self.assertEqual(('sdk','sdk-core','binary','common'),
+                tuple(getattr(ready.call_args.args[1],n) for n in ('product','component','phase','target')))
+            self.current['name']=listed.replace('5df96b66','00000000',1)
+            with self.assertRaisesRegex(ValueError,'missing or ambiguous'),self.open():pass
+
+    def ready_name(self,key):
+        self.prepare(new=True)
+        self.current['name']+=f' ({key}, ...'
+        return self.current['name']
+
+    def test_signed_state_names_the_one_elected_worker(self):
+        row=dict(product='sdk',component='sdk-core',phase='binary',target='common',state='build',
+                 buildKey='sha256:'+'a'*64,receiptSha256=None,objectSha256=None)
+        custody=lambda **change:{'envelope':{'completion':{'controls':{
+            'runtime-state/reuse-wave-result.json':{'phases':[dict(row,**change)]}}}}}
+        instance=completed._identity(row)
+        self.assertEqual(row['buildKey'],completed._checkpoint_ready_key(custody(),instance))
+        for change in ({'state':'waiting'},{'receiptSha256':'sha256:'+'b'*64},{'phase':'package'}):
+            self.assertIsNone(completed._checkpoint_ready_key(custody(**change),instance,required=False))
+            with self.assertRaisesRegex(ValueError,'sdk-core-binary-common'):
+                completed._checkpoint_ready_key(custody(**change),instance)
+
+    def test_collector_sees_one_original_with_skipped_or_lost_requests(self):
+        self.prepare(new=True)
+        jobs = completed._checkpoint_workflow_jobs(self.child)
+        prefix = 'product-validation / sdk-core-binary-wave / '
+        for winner in range(3):
+            with self.subTest(winner=winner):
+                rows = []
+                for i, worker in enumerate(('sdk-core-binary', 'sdk-core-binary-retry-1', 'sdk-core-binary-retry-2')):
+                    # Skipped matrices are listed with their unexpanded display name.
+                    name = jobs[worker]['name']
+                    if i <= winner:
+                        name = name.replace('${{ matrix.target }}', 'common')
+                    rows.append(dict(self.current, id=2000+i, name=prefix+name, status='completed',
+                                     conclusion=('cancelled' if i < winner else 'success' if i == winner else 'skipped'),
+                                     runner_id=42 if i == winner else 0, steps=[]))
+                self.assertEqual([rows[winner]], products._matching_ci_jobs(rows, self.current['name']))
+                duplicate = dict(rows[winner], id=3000)
+                self.assertEqual(2, len(products._matching_ci_jobs(rows+[duplicate], self.current['name'])))
+
     def test_actual_noop_ten_forwards_nine_to_core_without_inventing_upload(self):
         self.prepare()
         self.assertEqual(990,self.output['native']['artifactId'])

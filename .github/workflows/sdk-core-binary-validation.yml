@@ -197,7 +197,7 @@ jobs:
     if: >-
       always() && !cancelled() && (needs.sdk-core-binary.result == 'cancelled' || needs.sdk-core-binary.result == 'failure')
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: read
@@ -230,7 +230,9 @@ jobs:
         run: python3 -B -c 'from ci.sdk_native_continuation import request_lost_workers; request_lost_workers()'
 
   sdk-core-binary-retry-1:
-    name: sdk-core-binary-common
+    # Skipped matrices retain their unexpanded name. Only an elected repeat
+    # may share the original worker's display name in the jobs API.
+    name: sdk-core-binary-${{ matrix.target }}
     needs: [sdk-core-binary-plan, sdk-core-binary-lost-1]
     if: always() && !cancelled() && needs.sdk-core-binary-lost-1.outputs.sdk_matrix != ''
     strategy:
@@ -252,7 +254,7 @@ jobs:
     if: >-
       always() && !cancelled() && (needs.sdk-core-binary-retry-1.result == 'cancelled' || needs.sdk-core-binary-retry-1.result == 'failure')
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: read
@@ -285,7 +287,7 @@ jobs:
         run: python3 -B -c 'from ci.sdk_native_continuation import request_lost_workers; request_lost_workers()'
 
   sdk-core-binary-retry-2:
-    name: sdk-core-binary-common
+    name: sdk-core-binary-${{ matrix.target }}
     needs: [sdk-core-binary-plan, sdk-core-binary-lost-2]
     if: always() && !cancelled() && needs.sdk-core-binary-lost-2.outputs.sdk_matrix != ''
     strategy:
@@ -392,7 +394,10 @@ jobs:
 
   sdk-checkpoint-11:
     needs: [sdk-collect-11]
-    if: inputs.sdkCheckpoints && needs.sdk-collect-11.result == 'success'
+    # Unused retries are skipped ancestors even when the original worker succeeded.
+    if: >-
+      always() && !cancelled() && inputs.sdkCheckpoints &&
+      needs.sdk-collect-11.result == 'success' && needs.sdk-collect-11.outputs.wave_failed == 'false'
     permissions:
       contents: read
       actions: read

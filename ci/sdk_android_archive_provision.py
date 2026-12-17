@@ -6,15 +6,16 @@ blob. Gradle remains responsible for archive structure and binary verification.
 
 import argparse
 import hashlib
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
 import os
 from pathlib import Path
 import re
+from ssl import SSLEOFError
 import stat
 import sys
 import tempfile
 import time
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -75,23 +76,29 @@ def _download_archive(url, archive, limit, opener, validate_url):
     """One download per try; only a refused or broken transfer is repeated, never a wrong answer."""
     for attempt, delay in enumerate((*_ARCHIVE_RETRY_DELAYS, None), start=1):
         digest, count = hashlib.sha256(), 0
+        created = False
         try:
             with opener(url) as response:
                 if response.status != 200:
                     raise ValueError("Pinned archive download did not return HTTP 200")
                 validate_url(response.geturl())
                 with archive.open("xb") as output:
+                    created = True
                     while chunk := response.read(1024 * 1024):
                         count += len(chunk)
                         if count > limit:
                             raise ValueError("Pinned archive exceeds the size limit")
                         output.write(chunk)
                         digest.update(chunk)
+                    # Bounded HTTPResponse.read() can silently stop before Content-Length.
+                    if getattr(response, "length", None):
+                        raise IncompleteRead(b"", response.length)
             return count, digest
-        except (OSError, HTTPException) as error:
+        except (URLError, ConnectionError, TimeoutError, SSLEOFError, HTTPException) as error:
             if delay is None or isinstance(error, HTTPError) and error.code != 429 and error.code < 500:
                 raise
-            archive.unlink(missing_ok=True)
+            if created:
+                archive.unlink(missing_ok=True)
             print(f"pinned-archive: attempt {attempt} failed ({type(error).__name__}: {error}); retrying in {delay}s",
                   file=sys.stderr, flush=True)
             time.sleep(delay)

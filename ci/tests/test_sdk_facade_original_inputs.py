@@ -217,6 +217,58 @@ class OriginalFacadeInputsTest(unittest.TestCase):
                 self.assertEqual(11, len([event for event in self.events if event[0] == "capture"]))
         self.assertFalse(descriptor.exists())
 
+    def test_fresh_metadata_after_qualified_13_holds_captures_for_android_and_checks_pins(self):
+        with ExitStack() as stack:
+            for mocked in self.fresh_mocks():
+                stack.enter_context(mocked)
+            elected = inputs.product_reuse._verified_product_state.return_value
+            elected.consumer = {"producer": self.producer}
+            native = {inputs.PhaseInstanceId("sdk", "sdk-core", "validation", target):
+                      {"receiptBytes": self.paths[target].read_bytes()} for target in SDK_FACADE_TARGETS}
+            elected.prior_by_instance = {identity: identity for identity in native}
+            stack.enter_context(patch.object(inputs, "_qualified_predecessors", return_value=native))
+            def observe(identity, **kwargs):
+                return None, {"id": 701 + len(self.events), "digest": sha256_bytes(identity.target.encode())}, None
+            completed = SimpleNamespace(observe_extended_sdk=observe)
+            with self.fresh_call(completed_frozen=completed) as descriptor:
+                doc = load_canonical_json_bytes(descriptor.read_bytes())
+                for target, row in doc["policy"]["validations"].items():
+                    self.assertEqual(Path(doc["evidenceRoot"]) / target, Path(row["captureRoot"]))
+                    self.assertNotIn("artifactId", row)
+                verified = inputs.verified_facade_metadata_inputs.call_args.kwargs["validations"]
+                self.assertTrue(all("artifactId" in row and "captureRoot" not in row for row in verified.values()))
+            completed.observe_extended_sdk = lambda *a, **kw: (None, {"id": 1, "digest": sha256_bytes(b"x")}, None)
+            with self.assertRaisesRegex(ValueError, "qualified original"):
+                with self.fresh_call(completed_frozen=completed):
+                    self.fail("mismatched upload accepted")
+
+    def test_fresh_private_snapshots_close_before_downstream_replay_but_captures_remain_held(self):
+        with ExitStack() as stack:
+            for mocked in self.fresh_mocks():
+                stack.enter_context(mocked)
+            reader = inputs.verified_facade_metadata_inputs
+            verify = reader.side_effect
+            closed = []
+
+            @contextmanager
+            def tracked(**kwargs):
+                with verify(**kwargs) as originals:
+                    yield originals
+                closed.append(True)
+                if len(closed) == 2:
+                    raise ValueError("snapshot exit failed")
+
+            reader.side_effect = tracked
+            with self.assertRaisesRegex(ValueError, "carriers or descriptor changed"):
+                with self.fresh_call() as descriptor:
+                    self.assertEqual([True], closed)
+                    captures = Path(load_canonical_json_bytes(descriptor.read_bytes())["evidenceRoot"])
+                    self.assertEqual(set(SDK_FACADE_TARGETS), {p.name for p in captures.iterdir()})
+                    (captures / "jvm" / "changed").write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "snapshot exit failed"):
+                with self.fresh_call():
+                    self.fail("published before clean exit")
+
     def test_controller_acquisition_holds_full_captures_without_duplicate_semantic_replay(self):
         with ExitStack() as stack:
             for mocked in self.fresh_mocks():

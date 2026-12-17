@@ -419,7 +419,7 @@ class ReferenceDownloadTest(unittest.TestCase):
                 stream.read(4)
             # S71: a runner's DNS outage outlasted 1+2 s; the budget matches product_reuse.api_json.
             delays = transport._RANGE_NETWORK_DELAYS
-            self.assertEqual((1, 2, 4, 8, 16, 30, 30), delays)
+            self.assertEqual((1, 2, 4, 8, 16, 30, 30, 60, 120, 180, 300), delays)
             self.assertEqual(len(delays) + 1, factory.return_value.open.call_count)
             self.assertEqual(0, stream.tell())
             self.assertEqual([mock.call(delay) for delay in delays], sleep.call_args_list)

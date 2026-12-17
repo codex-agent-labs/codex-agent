@@ -16,6 +16,20 @@ import reuse
 
 
 class RecoveryGetRetryTest(unittest.TestCase):
+    def test_android_evidence_downloads_retry_transport_only(self):
+        import sdk_android_evidence_capture
+        import sdk_android_firebase_capture
+        artifact = dict(archive_download_url="https://api.github.com/artifact/zip",
+                        digest="sha256:" + hashlib.sha256(b"ok").hexdigest())
+        for module in (sdk_android_evidence_capture, sdk_android_firebase_capture):
+            with self.subTest(module=module), mock.patch.object(reuse, "api_request",
+                    side_effect=[TimeoutError(), b"ok", b"bad"]) as read, mock.patch.object(recovery.time, "sleep") as sleep:
+                self.assertEqual(b"ok", module.download_artifact(artifact, "token"))
+                with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                    module.download_artifact(artifact, "token")
+                self.assertEqual(3, read.call_count)
+                sleep.assert_called_once_with(1)
+
     def test_metadata_retries_only_failed_page_and_retains_exact_request(self):
         prefix = [{'id': number} for number in range(100)]
         calls = []
@@ -36,7 +50,7 @@ class RecoveryGetRetryTest(unittest.TestCase):
         self.assertEqual([mock.call(1), mock.call(2), mock.call(4), mock.call(8)], sleep.call_args_list)
 
     def test_metadata_retry_budget_is_bounded_and_denials_still_fail_immediately(self):
-        for status, attempts in ((502, 8), (401, 1), (403, 1), (404, 1)):
+        for status, attempts in ((502, 12), (401, 1), (403, 1), (404, 1)):
             with self.subTest(status=status), \
                     mock.patch('runtime_reference_transport.reuse.api_json') as request, \
                     mock.patch.object(recovery.time, 'sleep') as sleep:
@@ -46,8 +60,8 @@ class RecoveryGetRetryTest(unittest.TestCase):
                     recovery.api_json('https://api.github.com/repos/a/b/actions/jobs', 'exact-token')
                 caught.exception.close()
                 self.assertEqual(attempts, request.call_count)
-                self.assertEqual([mock.call(delay) for delay in (1, 2, 4, 8, 16, 30, 30)]
-                                 if attempts == 8 else [], sleep.call_args_list)
+                self.assertEqual([mock.call(delay) for delay in (1, 2, 4, 8, 16, 30, 30, 60, 120, 180, 300)]
+                                 if attempts == 12 else [], sleep.call_args_list)
 
     def secondary_limited(self, errors, *, final=None):
         """Retried api_json against a sequence of errors, then ``final`` (or raise)."""

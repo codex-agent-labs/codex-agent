@@ -125,7 +125,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.sdk-android-binary-plan.outputs.sdk_matrix || '{"include":[]}') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 300
     outputs:
       binary_build_key: ${{ (steps.retained.outputs.artifact_id != '' || steps.binary.outputs.binary-artifact-id != '' || steps.qualified.outputs.binary-artifact-id != '') && matrix.buildKey || '' }}
       binary_original_context: ${{ steps.retained.outputs.original_context || steps.qualified.outputs.binary-original-context || steps.binary.outputs.binary-original-context }}

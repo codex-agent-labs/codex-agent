@@ -116,7 +116,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.sdk-core-metadata-plan.outputs.sdk_matrix || '{"include":[]}') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 300
     outputs:
       metadata_build_key: ${{ steps.metadata.outputs.metadata-artifact-id != '' && matrix.buildKey || '' }}
       metadata_original_context: ${{ steps.metadata.outputs.metadata-original-context }}

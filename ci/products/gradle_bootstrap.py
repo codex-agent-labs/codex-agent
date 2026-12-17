@@ -292,7 +292,7 @@ _SEED_LOG_TAIL_LINES = 200
 _SEED_REFUSED_FETCH = re.compile(r"Could not (?:GET|HEAD) 'https://[^'\s]+'\. Received status code (?:429|5[0-9][0-9])")
 _SEED_NETWORK_FAILURES = ("Read timed out", "Connect timed out", "Connection reset", "UnknownHostException")
 _SEED_UNRESOLVED_PLUGIN = re.compile(
-    r"Plugin \[id: '[^']+', version: '[^']+'\] was not found in any of the following sources:"
+    r"Plugin \[id: '[^']+', version: '[^']+'(?:, apply: false)?\] was not found in any of the following sources:"
     r"[\s\S]{0,2000}?\(could not resolve plugin artifact '[^']+'\)")
 
 

@@ -1631,7 +1631,8 @@ def _checkpoint_core_binary_workers(child):
     """Require the worker and both repeats to share one job name, plan and checkpoint selector."""
     for worker, needs in (("sdk-core-binary", ["sdk-core-binary-plan"]),
             *((name, ["sdk-core-binary-plan", selector]) for name, selector in _CORE_BINARY_REPEATS.items())):
-        if (child.get(worker, {}).get("name") != "sdk-core-binary-common"
+        display = "sdk-core-binary-${{ matrix.target }}" if worker in _CORE_BINARY_REPEATS else "sdk-core-binary-common"
+        if (child.get(worker, {}).get("name") != display
                 or _checkpoint_needs(child, worker) != needs
                 or any(name not in child for name in needs)
                 or type(child[worker].get("env")) is not dict
@@ -1789,14 +1790,22 @@ def _checkpoint_final_workflow_edges(raw, validation_raw, metadata_raw, *, job, 
                                                   *((parity_raw,) if parity_raw is not None else ())))
 
 
-def _android_checkpoint_metadata_key(custody):
+def _checkpoint_ready_key(custody, instance, *, required=True):
+    """The signed state's key of the one worker it elected; GitHub appends it to a literal matrix job name."""
     phases = _records(custody["envelope"]["completion"]["controls"]
-                      ["runtime-state/reuse-wave-result.json"]["phases"], "Signed Android checkpoint result")
-    row = phases.get(PhaseInstanceId("sdk", "sdk-android", "metadata", "android"))
+                      ["runtime-state/reuse-wave-result.json"]["phases"], "Signed checkpoint result")
+    row = phases.get(instance)
     if (row is None or row.get("state") != "build"
             or row.get("receiptSha256") is not None or row.get("objectSha256") is not None):
-        raise ValueError("Checkpoint17 lacks its unique ready Android metadata key")
-    return require_sha256(row.get("buildKey"), "Signed Android metadata build key")
+        if not required:
+            return None  # Only the plain name can then match; an absent job still fails below.
+        raise ValueError("Checkpoint lacks its unique ready worker key: " + "-".join(
+            (instance.component, instance.phase, instance.target)))
+    return require_sha256(row.get("buildKey"), "Signed checkpoint worker build key")
+
+
+def _android_checkpoint_metadata_key(custody):
+    return _checkpoint_ready_key(custody, PhaseInstanceId("sdk", "sdk-android", "metadata", "android"))
 
 
 def _android_checkpoint_forwarders(custody, observation, current, policy, token, *, metadata_worker):
@@ -2068,7 +2077,13 @@ def checkpoint_consumer(policy, output, work, *, root, consumer, job, token, _ne
         for child_path in child_paths:
             products._require_ci_workflow_reference(fresh["run"],
                 f"{native.REPOSITORY}/{child_path}@{policy['collectorWorkflowSha']}", policy["collectorWorkflowSha"])
-        expected_key = _android_checkpoint_metadata_key(custody) if android and job == "sdk-android-metadata" else None
+        # These three matrix jobs have a literal name, so GitHub lists each as "<name> (<build key>...".
+        worker = {"sdk-core-binary": ("sdk-core", "binary", "common"),
+                  "sdk-core-package": ("sdk-core", "package", "common"),
+                  "sdk-android-metadata": ("sdk-android", "metadata", "android")}.get(job)
+        expected_key = (None if worker is None or _next_source is not None
+                        else _checkpoint_ready_key(custody, PhaseInstanceId("sdk", *worker),
+                                                   required=android))
         matches = products._matching_ci_jobs(fresh["jobs"], current_name, expected_build_key=expected_key)
         if len(matches) != 1:
             raise ValueError("Checkpoint consumer job is missing or ambiguous")
@@ -2572,7 +2587,7 @@ SUBSET_FAILURES = "runtime-state/wave-failures.json"
 def _successful_subset_controls(source, controls):
     """Failure diagnostics restrict claims; they never establish worker success."""
     wave = _COLLECTED_WAVES.get(source.get("jobName"))
-    families = {4: "native-package", 7: "native-validation", 8: "native-metadata"}
+    families = {4: "native-package", 7: "native-validation", 8: "native-metadata", 13: "core-validation"}
     if wave not in families or SUBSET_FAILURES not in controls:
         raise ValueError("Successful subset requires its exact native wave and failure partition")
     failure = require_exact_keys(controls[SUBSET_FAILURES], {"schemaVersion", "producer", "failedPhases"},

@@ -39,7 +39,7 @@ from products.sdk_maven import MAVEN_GROUPS
 from impact import validate_remote_build_authorization
 from producer_scope import OWNER_PULL_REQUESTS
 from receipt import INPUT_NAMES, create_receipt, validate_receipt, write_json
-from reuse import download_artifact
+from product_reuse import download_artifact
 
 
 _FIREBASE_PREFIX = "payload/external/android-runtime-evidence/"

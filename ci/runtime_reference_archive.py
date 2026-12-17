@@ -34,7 +34,7 @@ _PARALLEL_DOWNLOAD_MIN_BYTES = 256 * 1024 * 1024
 
 # S71 job 145894847852: a macOS runner's DNS failed for longer than the old 1+2 s of range retries.
 # Same transient budget as product_reuse.api_json; rate-limit waits are bounded separately.
-_RANGE_NETWORK_DELAYS = (1, 2, 4, 8, 16, 30, 30)
+_RANGE_NETWORK_DELAYS = (1, 2, 4, 8, 16, 30, 30, 60, 120, 180, 300)
 
 class _Archive(io.RawIOBase):
     def __init__(self, artifact, token, *, max_bytes=16 * 1024**3):

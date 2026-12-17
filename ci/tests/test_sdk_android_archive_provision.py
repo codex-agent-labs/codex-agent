@@ -1,12 +1,13 @@
 """The Android archive provider publishes only candidate-Git-pinned bytes."""
 
 import hashlib
+from http.client import HTTPResponse
 import io
 import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
@@ -78,6 +79,30 @@ class AndroidArchiveProvisionTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.run_provider(response=response)
                 self.assertFalse(self.destination.exists())
+                self.assertEqual([URL], self.download_urls)
+
+    def test_short_content_length_transfer_restarts_from_zero(self):
+        # HTTPResponse.read(n) can return EOF without raising on a dropped transfer.
+        socket = Mock()
+        socket.makefile.return_value = io.BytesIO(
+            b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(self.payload) + self.payload[:3])
+        response = HTTPResponse(socket)
+        response.url = URL
+        response.begin()
+        replies = iter((response, Response(self.payload)))
+        with patch.object(provider.time, "sleep") as sleep:
+            result, urls = self.run_provider(response=lambda _: next(replies))
+        self.assertEqual(self.payload, result.read_bytes())
+        self.assertEqual([URL, URL], urls)
+        sleep.assert_called_once_with(10)
+
+    def test_staging_collision_is_not_a_network_failure(self):
+        stage = self.base / "existing"
+        stage.write_bytes(b"other")
+        with patch.object(provider.time, "sleep") as sleep, self.assertRaises(FileExistsError):
+            provider._download_archive(URL, stage, 1024, lambda _: Response(self.payload), provider._github_https)
+        sleep.assert_not_called()
+        self.assertEqual(b"other", stage.read_bytes())
 
     def test_refused_or_broken_downloads_are_repeated_but_wrong_answers_are_not(self):
         def refusal(code):

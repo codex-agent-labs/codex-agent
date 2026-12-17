@@ -96,6 +96,13 @@ class AndroidObservationTest(unittest.TestCase):
 
     def test_workflow_runs_the_approved_publication_source_and_checks_before_and_after_submission(self):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/android-runtime-evidence.yml").read_text()
+        reads = [line for line in workflow.splitlines() if "curl --fail" in line]
+        self.assertEqual(3, len(reads))
+        for line in reads:
+            # A retry truncates curl's own file, but can append to captured stdout.
+            self.assertIn('--output "$response"', line)
+            self.assertIn('--max-time 60', line)
+            self.assertIn('--retry-max-time 600', line)
         self.assertNotIn("/git/ref/heads/main", workflow)
         self.assertNotIn("ref: main", workflow)
         publication = workflow[workflow.index("      - id: publication\n"):workflow.index("      - name: Resolve approved source")]

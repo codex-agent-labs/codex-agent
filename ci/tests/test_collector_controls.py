@@ -264,6 +264,21 @@ class SuccessfulSubsetControlsTest(unittest.TestCase):
         with self.assertRaises(ValueError): self.f.fetch(self.f.upload(files=files))
         self.assertEqual([701], self.f.downloads)
 
+    def test_core_validation_resume_keeps_only_successful_targets(self):
+        self.f.source['jobName'] = 'product-validation / sdk-core-validation-wave / sdk-collect-13'
+        self.failure.update(component='sdk-core', phase='validation', target='jvm')
+        phases = self.f.controls['runtime-state/reuse-wave-result.json']['phases']
+        phases[-1].update(self.failure)
+        available = self.f.controls['runtime-state/reuse-wave-request.json']['availableObjects']
+        available.extend(dict(self.failure, target=i.target) for i in completed.SDK_FAMILY_INSTANCES['core-validation']
+                         if i.target != 'jvm')
+        self.rebind()
+        self.files()
+        available.append(self.failure)
+        self.rebind()
+        with self.assertRaisesRegex(ValueError, 'originally failed phase'):
+            self.files()
+
     def test_subset_cannot_hide_failure_select_failed_upload_or_change_scope(self):
         original = deepcopy((self.f.source, self.f.controls))
         for case in ('missing', 'empty', 'duplicate', 'wrong-producer', 'outside-family',

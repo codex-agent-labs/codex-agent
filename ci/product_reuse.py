@@ -470,10 +470,13 @@ def _retry_github_get(operation, *, retry_delays=(1, 2, 4)):
     return retry
 
 
+# S59: a GitHub outage outlasted 2 minutes of retries; S82/S86: runners lost DNS for minutes. About 12.5 minutes.
+_TRANSIENT_GET_DELAYS = (1, 2, 4, 8, 16, 30, 30, 60, 120, 180, 300)
+
 # Retry only the failing metadata GET, not earlier pages or expensive product work.
-api_json = _retry_github_get(api_json, retry_delays=(1, 2, 4, 8, 16, 30, 30))
+api_json = _retry_github_get(api_json, retry_delays=_TRANSIENT_GET_DELAYS)
 paginated_items = partial(paginated_items, request_json=api_json)
-download_artifact = _retry_github_get(download_artifact)
+download_artifact = _retry_github_get(download_artifact, retry_delays=_TRANSIENT_GET_DELAYS)
 
 
 def _api_json_array(url, token):
@@ -484,8 +487,8 @@ def _api_json_array(url, token):
     return json.loads(api_request(url, token_for(url, token)))
 
 
-_api_json_array = _retry_github_get(_api_json_array, retry_delays=(1, 2, 4, 8, 16, 30, 30))
-download_artifact_to_file = _retry_github_get(download_artifact_to_file)
+_api_json_array = _retry_github_get(_api_json_array, retry_delays=_TRANSIENT_GET_DELAYS)
+download_artifact_to_file = _retry_github_get(download_artifact_to_file, retry_delays=_TRANSIENT_GET_DELAYS)
 from products.aggregate import RUNTIME_EVIDENCE_TARGETS, RUNTIME_TARGETS, validate_product_index
 from products.contract_attestation import (
     validate_contract_attestation, verify_contract_attestation, verify_contract_execution_closure,
