@@ -587,8 +587,12 @@ class StrictOnlineSeedTest(unittest.TestCase):
                    'BUILD SUCCESSFUL\n')
         for text in samples:
             self.assertEqual(gradle_retry.transient_resolution_failure(text), bootstrap._seed_refused_fetch(text), text)
-        self.assertEqual(gradle_retry.DELAYS_SECONDS, bootstrap._SEED_REFUSAL_DELAYS)
-        self.assertEqual(gradle_retry.RETRY_DEADLINE_SECONDS, bootstrap._SEED_REFUSAL_DEADLINE_SECONDS)
+        # A seed has no mirror to fall back to, so it continues the same schedule for longer.
+        shared = len(gradle_retry.DELAYS_SECONDS)
+        self.assertEqual(gradle_retry.DELAYS_SECONDS, bootstrap._SEED_REFUSAL_DELAYS[:shared])
+        self.assertEqual({300}, set(bootstrap._SEED_REFUSAL_DELAYS[shared:]))
+        self.assertEqual(70 * 60, bootstrap._SEED_REFUSAL_DEADLINE_SECONDS)
+        self.assertGreater(sum(bootstrap._SEED_REFUSAL_DELAYS), 60 * 60)
 
 
 class ReferencedLogReportTest(unittest.TestCase):
