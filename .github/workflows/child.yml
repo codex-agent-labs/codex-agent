@@ -1,0 +1,28 @@
+name: child
+on:
+  workflow_call:
+    outputs:
+      v: {value: "${{ jobs.collect.outputs.v }}"}
+jobs:
+  work:
+    name: child-work-${{ matrix.t }}
+    strategy:
+      fail-fast: false
+      matrix: {t: [a, b]}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "${{ matrix.t }} $GITHUB_RUN_ATTEMPT" > f
+      - if: matrix.t == 'b' && github.run_attempt == 1
+        run: exit 1
+      - uses: actions/upload-artifact@v4
+        with: {name: "child-${{ matrix.t }}-attempt-${{ github.run_attempt }}", path: f}
+  collect:
+    needs: work
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    outputs: {v: "${{ steps.x.outputs.v }}"}
+    steps:
+      - id: x
+        run: |
+          echo "v=${{ needs.work.result }}-attempt-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          test "${{ needs.work.result }}" = success
