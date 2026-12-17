@@ -64,20 +64,23 @@ class SdkWorkflowTest(unittest.TestCase):
              "jobId": 116893614838},
             locator.RETAINED_PARITY_SOURCE)
 
-    def test_current_completion_extends_the_root_with_campaign_100_phases(self):
-        """The four native validations campaign 100 could not finish stay unpinned and are built again."""
+    def test_current_completion_extends_campaign_100_with_campaign_104_phases(self):
+        """Every native validation is pinned; only the Rust metadata campaign 104 could not finish is built again."""
         spec = json.loads((Path(__file__).parent / "data/requalified-sdk-completed-resume.json").read_bytes())
-        self.assertEqual((4, "product-validation / sdk-collect-7", 49822953741, 17050849374, 153805530672),
+        self.assertEqual((4, "product-validation / sdk-collect-8", 49972354481, 17087743171, 154098412779),
             (spec["schemaVersion"], spec["source"]["jobName"], spec["source"]["producer"]["runId"],
              spec["source"]["artifactId"], spec["source"]["jobId"]))
         # The iOS binary stays pinned by the parent root; it is not qualified twice.
         self.assertEqual((16940212311, 49669224369), (spec["parent"]["artifactId"], spec["parent"]["runId"]))
+        # Campaign 100's 31 phases keep their own signed completion, which this one extends.
+        self.assertEqual((17054444818, 49920524035),
+                         (spec["reuseCompletion"]["artifactId"], spec["reuseCompletion"]["runId"]))
         hosts = {f"{system}-{machine}" for system in ("linux", "macos") for machine in ("arm64", "x64")} | {"windows-x64"}
-        unfinished = {("cpp", "macos-arm64"), ("cpp", "windows-x64"), ("dart", "macos-arm64"), ("rust", "macos-arm64")}
         languages = ("cpp", "csharp", "dart", "python", "rust")
         expected = ({(name, "package", "desktop") for name in languages} | {("csharp", "binary", "desktop"), ("sdk-ios", "package", "ios")}
             | {("javascript", phase, "node") for phase in ("package", "validation", "metadata")}
-            | {(name, "validation", host) for name in languages for host in hosts if (name, host) not in unfinished})
+            | {(name, "validation", host) for name in languages for host in hosts}
+            | {(name, "metadata", "desktop") for name in languages if name != "rust"})
         for rows in (spec["completedPhases"], spec["originals"]):
             self.assertEqual(sorted(expected), sorted((row["component"], row["phase"], row["target"]) for row in rows))
 
