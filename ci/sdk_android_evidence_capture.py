@@ -23,6 +23,7 @@ if __package__:
 
 import product_reuse as products
 import sdk_android_upload_locator as upload_locator
+from products.gradle_bootstrap import run_unverified_root_build
 from products.inventory import (
     canonical_json_bytes, load_json_bytes, load_canonical_json_bytes, publish_regular_tree,
     read_regular_file_bytes, require_integer,
@@ -508,17 +509,19 @@ def produce(root, plan, policy, destination):
         prepared = Path(temporary).resolve()
         started = time.monotonic()
         with (diagnostics / "apk-build.log").open("xb") as log:
-            result = subprocess.run(argv, cwd=root, stdout=log, stderr=subprocess.STDOUT)
+            exit_code, executed = run_unverified_root_build(argv, cwd=root, environment=dict(os.environ), log=log)
         receipts = {phase: before[Path(policy[phase + "Receipt"])] for phase in ("binary", "package")}
         write_canonical_json(diagnostics / "apk-execution.json", {
-            "kind": SCOPE, "tasks": list(TASKS), "command": argv, "exitCode": result.returncode,
+            "kind": SCOPE, "tasks": list(TASKS), "command": argv, "executedCommand": executed,
+            "exitCode": exit_code,
             "candidateCommit": producer["commit"], "candidateTree": producer["tree"],
             "seconds": str(time.monotonic() - started),
             "repositoryPolicySha256": sha256_bytes(CONTRACT_ANDROID_INIT.encode()),
             **{phase + "ReceiptSha256": sha256_bytes(raw) for phase, raw in receipts.items()},
         })
         unchanged()
-        result.check_returncode()
+        if exit_code:
+            raise subprocess.CalledProcessError(exit_code, executed)
         version = load_json_bytes(receipts["binary"])["productVersion"]
         aar = (Path(policy["binaryStage"]) / "outputs/maven" / Path(*MAVEN_GROUPS["sdk-android"].split(".")) /
                "codex-agent-runtime-android" / version / f"codex-agent-runtime-android-{version}.aar")

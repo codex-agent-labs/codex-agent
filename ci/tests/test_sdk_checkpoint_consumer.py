@@ -153,6 +153,20 @@ class SdkCheckpointConsumerTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     with self.open(consumer=consumer,job=job):self.fail('must not yield an invalid witness')
 
+    def test_lost_machine_repeats_consume_the_checkpoint_of_their_first_request(self):
+        for job in ('sdk-ios-metadata-retry-1','sdk-ios-metadata-retry-2'):
+            with self.subTest(job=job):
+                with self.open(job=job) as witness:self.assertIsNotNone(witness)
+                saved=self.workflow
+                before,body=saved.split(b'\n  '+job.encode()+b':\n',1)
+                self.workflow=before+b'\n  '+job.encode()+b':\n'+body.replace(b', sdk-checkpoint-9,',b',',1)
+                self.assertNotEqual(saved,self.workflow)
+                with self.assertRaisesRegex(ValueError,'needs edges'):
+                    with self.open(job=job):self.fail('an unwired repeat must not consume the checkpoint')
+                self.workflow=saved
+        with self.assertRaisesRegex(ValueError,'registered current consumer edge'):
+            with self.open(job='sdk-ios-metadata-retry-3'):self.fail('an unregistered repeat has no edge')
+
     def test_inner_subject_mutation_or_unsealed_witness_rejects(self):
         with self.open() as witness:
             for field in ('controls','members','originals'):

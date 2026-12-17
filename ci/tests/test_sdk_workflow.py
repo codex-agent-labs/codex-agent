@@ -481,6 +481,7 @@ class SdkWorkflowTest(unittest.TestCase):
             elif "-jar" in command:
                 output = Path(command[command.index("--output") + 1])
                 output.write_bytes(b"synthetic derived audit or receipt\n")
+            return workflow.subprocess.CompletedProcess(command, 0)
 
         for failure in (None, "original", "context", "child", "capability"):
             @contextmanager

@@ -1616,6 +1616,10 @@ def _checkpoint_workflow_edges(raw, collector, issuer, consumer, *, next_collect
 _CORE_BINARY_REPEATS = {"sdk-core-binary-retry-1": "sdk-core-binary-lost-1",
                         "sdk-core-binary-retry-2": "sdk-core-binary-lost-2"}
 
+# Each repeat is its first request's job again: same display name, selector and consumer role.
+_CHECKPOINT_REPEATS = {"sdk-ios-metadata-retry-1": "sdk-ios-metadata", "sdk-ios-metadata-retry-2": "sdk-ios-metadata",
+                       **{repeat: "sdk-core-binary" for repeat in _CORE_BINARY_REPEATS}}
+
 # GitHub reports a recovered child as "cancelled"; only its own uploaded result makes it a success.
 _CORE_BINARY_WAVE = (
     "${{ needs.sdk-core-binary-wave.result == 'cancelled' && needs.sdk-core-binary-wave.outputs.artifact_id != '' && "
@@ -1947,6 +1951,9 @@ def checkpoint_consumer(policy, output, work, *, root, consumer, job, token, _ne
         return
     arguments, identity = selection
     source = output["source"]
+    wired_job = job  # The workflow edge is checked for the job that really runs.
+    if _next_source is None:
+        job = _CHECKPOINT_REPEATS.get(job, job)
     # ponytail: register actual wired edges only; cross-workflow forwarding follows
     # its own literal caller/child evidence, never numeric wave ordering.
     next_collector = None
@@ -2035,7 +2042,7 @@ def checkpoint_consumer(policy, output, work, *, root, consumer, job, token, _ne
             workflow_sha = _checkpoint_core_workflow_edges(workflow, child, collector_job,
                 "sdk-checkpoint-" + str(_COLLECTED_WAVES[source["jobName"]]), consumer=job)
     else:
-        workflow_sha = _checkpoint_workflow_edges(workflow, "sdk-collect-9", "sdk-checkpoint-9", job,
+        workflow_sha = _checkpoint_workflow_edges(workflow, "sdk-collect-9", "sdk-checkpoint-9", wired_job,
                                                    next_collector=next_collector)
         if collecting:
             fields = _checkpoint_workflow_jobs(workflow)[job]

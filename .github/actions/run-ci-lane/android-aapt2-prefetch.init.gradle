@@ -1,0 +1,23 @@
+// CI-only, added to root-dependency-prefetch.sh when the commands that follow build Android APKs offline. The
+// Android Gradle plugin resolves aapt2 only at execution time, in a detached configuration the prefetch's
+// configuration walk never sees, so it is named here, at exactly the version the reviewed root pins carry.
+if (gradle.parent != null) {
+    return // an included build (build-logic) has neither the pins nor the Android project
+}
+gradle.projectsLoaded {
+    def pins = new groovy.xml.XmlSlurper().parse(new File(gradle.rootProject.projectDir, 'gradle/verification-metadata.xml'))
+    def pinned = pins.components.component.findAll { it.@group == 'com.android.tools.build' && it.@name == 'aapt2' }
+    if (pinned.size() != 1) {
+        throw new GradleException('The reviewed root pins must carry exactly one aapt2 version')
+    }
+    def version = pinned[0].@version.text()
+    def system = System.getProperty('os.name').toLowerCase(Locale.ROOT)
+    def platform = system.contains('mac') ? 'osx' : system.contains('windows') ? 'windows' : 'linux'
+    gradle.rootProject.project(':tooling:android-runtime-evidence') { project ->
+        project.configurations.create('androidAapt2Prefetch') {
+            canBeConsumed = false
+            canBeResolved = true
+        }
+        project.dependencies.add('androidAapt2Prefetch', "com.android.tools.build:aapt2:${version}:${platform}")
+    }
+}

@@ -190,7 +190,7 @@ class AndroidApkTest(unittest.TestCase):
         real_run = subprocess.run
 
         def run(argv, **kwargs):
-            if argv[0] == "fixture-gradle":
+            if argv[0] == "fixture/gradlew":
                 self.assertEqual("--init-script", argv[1])
                 self.assertEqual(apk.CONTRACT_ANDROID_INIT, Path(argv[2]).read_text())
                 kwargs["stdout"].write(b"causal consumer failure\n")
@@ -198,7 +198,7 @@ class AndroidApkTest(unittest.TestCase):
             return real_run(argv, **kwargs)
 
         with patch.dict(os.environ, {"GITHUB_RUN_ID": "101", "GITHUB_RUN_ATTEMPT": "2"}), \
-                patch.object(apk, "command", side_effect=lambda *_: ["fixture-gradle"]), \
+                patch.object(apk, "command", side_effect=lambda *_: ["fixture/gradlew"]), \
                 patch.object(apk.subprocess, "run", side_effect=run), \
                 self.assertRaises(subprocess.CalledProcessError):
             apk.produce(root, self.plan, policy, destination)
@@ -209,6 +209,25 @@ class AndroidApkTest(unittest.TestCase):
             json.loads((diagnostics / "apk-execution.json").read_bytes())["repositoryPolicySha256"])
         self.assertFalse(destination.exists())
         self.assertFalse((diagnostics / "lane-receipt.json").exists())
+
+    def test_refused_consumer_is_rebuilt_offline_from_the_strict_prefetch(self):
+        from products.gradle_bootstrap import run_unverified_root_build
+        from ci.tests.test_gradle_retry import REFUSED_CENTRAL
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv)
+            kwargs["stdout"].write(b"" if len(calls) != 1 else REFUSED_CENTRAL.encode())
+            kwargs["stdout"].flush()
+            return subprocess.CompletedProcess(argv, int(len(calls) == 1))
+
+        with (self.f.root / "build.log").open("xb") as log, patch.object(subprocess, "run", side_effect=run):
+            code, executed = run_unverified_root_build(["./gradlew", "assemble"], cwd=self.f.root, environment={}, log=log)
+        self.assertEqual((0, 3), (code, len(calls)))
+        self.assertEqual(["./gradlew", "assemble"], calls[0])
+        self.assertTrue(calls[1][1].endswith("root-dependency-prefetch.sh"))
+        self.assertEqual(calls[2], executed)
+        self.assertIn("--offline", executed)
 
     def test_compact_plan_projects_exact_android_controls_and_successful_receipt(self):
         root = self.f.root.resolve()
@@ -243,7 +262,7 @@ class AndroidApkTest(unittest.TestCase):
         consumer_calls = []
 
         def run(argv, **kwargs):
-            if argv[0] != "fixture-gradle":
+            if argv[0] != "fixture/gradlew":
                 return real_run(argv, **kwargs)
             consumer_calls.append(argv)
             for name in ("application.apk", "test.apk"):
@@ -258,7 +277,7 @@ class AndroidApkTest(unittest.TestCase):
 
         with patch.dict(os.environ, {"GITHUB_RUN_ID": "101", "GITHUB_RUN_ATTEMPT": "2",
                 "JAVA_HOME": str(root), "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64"}), \
-                patch.object(apk, "command", side_effect=lambda *_: ["fixture-gradle"]), \
+                patch.object(apk, "command", side_effect=lambda *_: ["fixture/gradlew"]), \
                 patch.object(apk.subprocess, "run", side_effect=run), \
                 patch.object(apk.subprocess, "check_output", side_effect=output):
             with self.assertRaisesRegex(ValueError, "missing or unsafe"):

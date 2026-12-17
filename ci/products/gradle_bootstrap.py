@@ -554,6 +554,37 @@ def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path
     raise ValueError(f"{failure} after {attempt} attempts; see {log_path}")
 
 
+def run_unverified_root_build(command, *, cwd: Path, environment, log) -> tuple[int, list[str]]:
+    """Run one unverified root build into an open binary log, as gradle_retry.py --prefetch-on-refusal does.
+
+    Returns its exit code and the command that produced it; a healthy build runs exactly once, as given.
+    """
+    import importlib.util
+    root = Path(cwd).resolve(strict=True)
+    spec = importlib.util.spec_from_file_location("codex_gradle_retry",
+        Path(__file__).resolve().parents[2] / ".github/actions/run-ci-lane/gradle_retry.py")
+    retry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(retry)
+    ran = []
+
+    def execute(argv):
+        ran.append(list(argv))
+        log.flush()
+        start = os.fstat(log.fileno()).st_size
+        code = subprocess.run(argv, cwd=root, env=environment, stdout=log, stderr=subprocess.STDOUT).returncode
+        with open(log.name, "rb") as source:
+            source.seek(max(start, os.fstat(source.fileno()).st_size - retry.OUTPUT_TAIL_BYTES))
+            return code, source.read().decode("utf-8", "replace")
+
+    def prefetch():
+        return subprocess.run(["bash", ".github/actions/run-ci-lane/root-dependency-prefetch.sh",
+            "android-aapt2-prefetch.init.gradle"], cwd=root, env=environment, stdin=subprocess.DEVNULL,
+            stdout=log, stderr=subprocess.STDOUT).returncode
+
+    code = retry.run(list(command), runner=execute, prefetch=prefetch)
+    return code, ran[-1]
+
+
 def _run_online_seed(command, root: Path, environment, destination: Path) -> None:
     run_strict_online_seed(command, cwd=root, environment=environment, destination=destination,
                            failure="Pinned SDK dependency seeding failed")

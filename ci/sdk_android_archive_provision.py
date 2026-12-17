@@ -6,12 +6,15 @@ blob. Gradle remains responsible for archive structure and binary verification.
 
 import argparse
 import hashlib
+from http.client import HTTPException
 import os
 from pathlib import Path
 import re
 import stat
 import sys
 import tempfile
+import time
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -65,6 +68,35 @@ def _copy_archive(source, destination, expected, limit):
         raise ValueError("Pinned archive cache differs from the Git pin")
 
 
+_ARCHIVE_RETRY_DELAYS = (10, 30, 60, 120, 240, 300)
+
+
+def _download_archive(url, archive, limit, opener, validate_url):
+    """One download per try; only a refused or broken transfer is repeated, never a wrong answer."""
+    for attempt, delay in enumerate((*_ARCHIVE_RETRY_DELAYS, None), start=1):
+        digest, count = hashlib.sha256(), 0
+        try:
+            with opener(url) as response:
+                if response.status != 200:
+                    raise ValueError("Pinned archive download did not return HTTP 200")
+                validate_url(response.geturl())
+                with archive.open("xb") as output:
+                    while chunk := response.read(1024 * 1024):
+                        count += len(chunk)
+                        if count > limit:
+                            raise ValueError("Pinned archive exceeds the size limit")
+                        output.write(chunk)
+                        digest.update(chunk)
+            return count, digest
+        except (OSError, HTTPException) as error:
+            if delay is None or isinstance(error, HTTPError) and error.code != 429 and error.code < 500:
+                raise
+            archive.unlink(missing_ok=True)
+            print(f"pinned-archive: attempt {attempt} failed ({type(error).__name__}: {error}); retrying in {delay}s",
+                  file=sys.stderr, flush=True)
+            time.sleep(delay)
+
+
 def _fetch_pinned_archive(url, archive, expected, limit, opener, validate_url):
     """Cache untrusted bytes by digest; always copy and hash into private custody."""
     cache = os.environ.get("CODEX_SDK_ARCHIVE_CACHE")
@@ -79,18 +111,7 @@ def _fetch_pinned_archive(url, archive, expected, limit, opener, validate_url):
         if cached.exists() or cached.is_symlink():
             _copy_archive(cached, archive, expected, limit)
             return
-    digest, count = hashlib.sha256(), 0
-    with opener(url) as response:
-        if response.status != 200:
-            raise ValueError("Pinned archive download did not return HTTP 200")
-        validate_url(response.geturl())
-        with archive.open("xb") as output:
-            while chunk := response.read(1024 * 1024):
-                count += len(chunk)
-                if count > limit:
-                    raise ValueError("Pinned archive exceeds the size limit")
-                output.write(chunk)
-                digest.update(chunk)
+    count, digest = _download_archive(url, archive, limit, opener, validate_url)
     if not count or "sha256:" + digest.hexdigest() != expected:
         raise ValueError("Downloaded archive differs from the Git pin")
     if cached is not None:

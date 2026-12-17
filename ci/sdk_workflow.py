@@ -845,8 +845,14 @@ def execute_parity(plan, discovery, state, destination, *, repository_root, envi
                 start = log.tell()
                 started = time.monotonic()
                 try:
-                    subprocess.run(command, cwd=root, env=dict(environ), check=True,
-                        stdout=log, stderr=subprocess.STDOUT)
+                    if step == "gradle":
+                        from products.gradle_bootstrap import run_unverified_root_build
+                        code, command = run_unverified_root_build(command, cwd=root, environment=dict(environ), log=log)
+                        if code:
+                            raise subprocess.CalledProcessError(code, command)
+                    else:
+                        subprocess.run(command, cwd=root, env=dict(environ), check=True,
+                            stdout=log, stderr=subprocess.STDOUT)
                 except subprocess.CalledProcessError:
                     _parity_timing(step, language, started, **fields, failed=True)
                     log.flush()

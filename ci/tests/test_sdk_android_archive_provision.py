@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 from ci import sdk_android_archive_provision as provider
@@ -76,6 +77,37 @@ class AndroidArchiveProvisionTest(unittest.TestCase):
             with self.subTest(response=response.geturl(), payload=response.getvalue()):
                 with self.assertRaises(ValueError):
                     self.run_provider(response=response)
+                self.assertFalse(self.destination.exists())
+
+    def test_refused_or_broken_downloads_are_repeated_but_wrong_answers_are_not(self):
+        def refusal(code):
+            return HTTPError(URL, code, "refused", {}, None)
+
+        class Broken(Response):
+            def read(self, *_):
+                if self.tell():
+                    raise ConnectionResetError("lost")
+                return super().read(3)
+
+        failures = [refusal(429), refusal(503), URLError("dns"), Broken(self.payload), Response(self.payload)]
+
+        def answer(_url):
+            value = failures.pop(0)
+            if isinstance(value, Exception):
+                raise value
+            return value
+        with patch.object(provider.time, "sleep") as sleep:
+            result, urls = self.run_provider(response=answer)
+        self.assertEqual(self.payload, result.read_bytes())
+        self.assertEqual([URL] * 5, urls)
+        self.assertEqual([10, 30, 60, 120], [call.args[0] for call in sleep.call_args_list])
+        self.destination.unlink()
+        with patch.object(provider.time, "sleep") as sleep:
+            for failure, tries in ((refusal(404), 1), (refusal(429), len(provider._ARCHIVE_RETRY_DELAYS) + 1)):
+                failures[:] = [failure] * 9
+                with self.subTest(code=failure.code), self.assertRaises(HTTPError):
+                    self.run_provider(response=answer)
+                self.assertEqual(tries, len(self.download_urls))
                 self.assertFalse(self.destination.exists())
 
     def test_cached_git_pinned_bytes_are_copied_and_rehashed_without_network(self):

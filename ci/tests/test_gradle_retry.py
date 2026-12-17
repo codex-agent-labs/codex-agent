@@ -123,6 +123,31 @@ class GradleRetryTest(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertEqual([["./gradlew", "task"]] * 2, calls)
 
+    def test_d85_refused_unverified_build_is_served_offline_from_the_strict_prefetch(self):
+        fetched = []
+
+        def prefetch(code):
+            return lambda: fetched.append(code) or code
+        code, calls, slept = self.drive([(1, REFUSED_CENTRAL), (0, "ok")], prefetch=prefetch(0))
+        self.assertEqual((0, [0], []), (code, fetched, slept))
+        self.assertEqual(["./gradlew", "task"], calls[0])
+        self.assertEqual(["--offline", "--init-script"], calls[1][1:3])
+        self.assertTrue(Path(calls[1][3]).is_file())
+        # A real failure offline is final; a missing cache entry or a failed prefetch leaves the online repeats.
+        self.assertEqual(2, len(self.drive([(1, REFUSED_CENTRAL), (1, "FAILURE: Build failed\ntests")], prefetch=prefetch(0))[1]))
+        missing = "FAILURE: Build failed\nNo cached version of a:b:1 available for offline mode."
+        code, calls, slept = self.drive([(1, REFUSED_CENTRAL), (1, missing), (0, "ok")], prefetch=prefetch(0))
+        self.assertEqual((0, ["./gradlew", "task"], [60]), (code, calls[2], slept))
+        fetched.clear()
+        code, calls, slept = self.drive([(1, REFUSED_CENTRAL), (1, REFUSED_CENTRAL), (0, "ok")], prefetch=prefetch(1))
+        self.assertEqual((0, [1], [["./gradlew", "task"]] * 3, [60, 120]), (code, fetched, calls, slept))
+        # A healthy build, or one failing for any other reason, never prefetches.
+        for result in ((0, "ok"), (1, "FAILURE: Build failed\nThere were failing tests")):
+            self.assertEqual(1, len(self.drive([result], prefetch=lambda: self.fail("prefetched"))[1]))
+        for flag in (gradle_retry.STRICT, "--offline"):
+            with self.assertRaises(ValueError):
+                self.drive([(0, "ok")], ("./gradlew", flag, "task"), prefetch=prefetch(0))
+
     def test_strict_command_reads_the_mirror_from_its_first_attempt(self):
         # 9.5.8: hosted runners share Central's per-IP throttle; a healthy strict build never asks Central.
         command = ("./gradlew", "--dependency-verification=strict", "task")
@@ -254,8 +279,9 @@ class GradleRetryTest(unittest.TestCase):
         # S67: a direct workflow `./gradlew ciProductPhase` failed on one Maven Central 429. Every workflow and
         # action Gradle invocation goes through the shared retry, so no step meets a refused fetch unrepeated.
         wrapped = "python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew"
+        fallback = wrapped.replace(" ./gradlew", " --prefetch-on-refusal ./gradlew")
         for path in sorted((ROOT / ".github").rglob("*.yml")):
-            text = path.read_text(encoding="utf-8").replace(wrapped, "")
+            text = path.read_text(encoding="utf-8").replace(wrapped, "").replace(fallback, "")
             with self.subTest(path=path.relative_to(ROOT).as_posix()):
                 self.assertEqual([], re.findall(r"(?<![\w/\"'])\./gradlew\b", text))
         lanes = (ROOT / "ci/run-lane.sh").read_text(encoding="utf-8")

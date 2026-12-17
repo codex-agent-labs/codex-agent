@@ -573,7 +573,13 @@ class HeadroomTest(unittest.TestCase):
 
     def test_hosted_macos_reclaim_is_staged_and_keeps_android_and_the_pinned_and_default_xcode(self):
         hosted = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "macOS", "RUNNER_ENVIRONMENT": "github-hosted"}
-        self.assertEqual({"sdk-ios-package", "sdk-ios-validation", "sdk-ios-metadata"}, set(transport._MACOS_IOS_JOBS))
+        ios_jobs = {"sdk-ios-package", "sdk-ios-validation", "sdk-ios-metadata",
+                    "sdk-ios-validation-retry-1", "sdk-ios-validation-retry-2",
+                    "sdk-ios-metadata-retry-1", "sdk-ios-metadata-retry-2"}
+        self.assertEqual(ios_jobs, set(transport._MACOS_IOS_JOBS))
+        workflow = (Path(transport.__file__).parents[1] / ".github/workflows/product-validation.yml").read_text()
+        for job in ios_jobs - {"sdk-ios-package"}:  # A lost-machine repeat is exactly as short of space (D85).
+            self.assertIn(f"\n  {job}:\n", workflow)
         self.assertEqual(("/Users/runner/.dotnet",), transport._UNUSED_HOSTED_MACOS_IOS_TOOLCHAINS)
         with tempfile.TemporaryDirectory() as root:
             applications = self._fake_macos_applications(root)
@@ -584,7 +590,7 @@ class HeadroomTest(unittest.TestCase):
             dotnet = ["/Users/runner/.dotnet"]
             # (environ, free after each removal, expected rm calls, expected free at the end)
             cases = []
-            for job in ("sdk-ios-package", "sdk-ios-validation", "sdk-ios-metadata"):
+            for job in sorted(ios_jobs):
                 environ = {**hosted, "GITHUB_JOB": job, "DEVELOPER_DIR": pinned}
                 cases.append((environ, [100], [dotnet], 100))                        # .NET is enough: Xcodes stay
                 cases.append((environ, [50, 1000], [dotnet, unused_xcodes], 1000))  # still short: unused Xcodes go

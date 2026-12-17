@@ -56,7 +56,7 @@ class SdkCheckpointCoreConsumerTest(unittest.TestCase):
         f.downloads.clear();f.verified.clear();f.urls.clear();chain.reads.clear()
 
     @contextmanager
-    def open(self):
+    def open(self,job='sdk-core-binary'):
         f=self.f;self.number+=1
         def blob(root,revision,path,**kwargs):
             self.assertEqual(f.policy['collectorWorkflowSha'],revision)
@@ -69,7 +69,7 @@ class SdkCheckpointCoreConsumerTest(unittest.TestCase):
         with self.chain.boundaries(),patch('products.inventory.git_regular_blob_bytes',side_effect=blob), \
                 patch.object(products,'download_artifact',side_effect=download), \
                 completed.checkpoint_consumer(f.policy,self.output,f.root/('core-'+str(self.number)),root=f.root,
-                    consumer=self.c.consumer,job='sdk-core-binary',token='synthetic') as witness:
+                    consumer=self.c.consumer,job=job,token='synthetic') as witness:
             yield witness
 
     def check_capability(self,witness):
@@ -93,6 +93,15 @@ class SdkCheckpointCoreConsumerTest(unittest.TestCase):
         self.assertEqual(990,self.output['native']['artifactId'])
         with self.open() as witness:cap=self.check_capability(witness)
         with self.assertRaisesRegex(ValueError,'closed'):cap.completed_phases()
+
+    def test_lost_machine_repeats_reach_the_same_core_child_capability(self):
+        self.prepare()
+        for job in ('sdk-core-binary-retry-1','sdk-core-binary-retry-2'):
+            with self.subTest(job=job):
+                self.f.downloads.clear();self.f.verified.clear()
+                with self.open(job) as witness:self.check_capability(witness)
+        with self.assertRaisesRegex(ValueError,'registered current consumer edge'):
+            with self.open('sdk-core-binary-retry-3'):self.fail('an unregistered repeat has no edge')
 
     def test_wrong_child_forwarder_or_literal_selector_path_never_grants_capability(self):
         self.prepare()
