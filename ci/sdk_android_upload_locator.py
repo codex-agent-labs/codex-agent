@@ -47,6 +47,29 @@ def completed_validation_origin(completed_frozen, record, consumer, token):
         receiptSha256=envelope["receiptSha256"], artifactId=artifact["id"], artifactSha256=artifact["digest"])
 
 
+def historical_validation_origin(completed_frozen, receipt, consumer, token, *, artifact=None):
+    """Use only the exact signed validation for an earlier run's workflow authority."""
+    from reuse_qualification import CompletedFrozenReuse
+    from products.inventory import sha256_bytes
+    if completed_frozen is None or receipt["producer"]["runId"] == consumer["runId"]:
+        return None
+    if type(completed_frozen) is not CompletedFrozenReuse:
+        raise ValueError("Historical Android validation requires concrete native authority")
+    identity = products._identity(receipt)
+    if identity not in completed_frozen.completed_phases():
+        return None
+    extension = completed_frozen.sdk_extension()
+    if extension is None:
+        raise ValueError("Historical Android validation lacks native extension")
+    record, = (row for row in extension["spec"]["completedPhases"] if products._identity(row) == identity)
+    origin = completed_validation_origin(completed_frozen, record, consumer, token)
+    if (origin is None or origin["receiptSha256"] != sha256_bytes(canonical_json_bytes(receipt))
+            or origin["producer"] != receipt["producer"]
+            or artifact is not None and artifact != (origin["artifactId"], origin["artifactSha256"])):
+        raise ValueError("Historical Android validation differs from its native original")
+    return origin
+
+
 def _require_android_reference(observed, sha):
     # The reusable workflow is declared at @reuse-authority. Pin its resolved SHA separately.
     references = require_array(observed["run"].get("referenced_workflows"), "Android workflow references")

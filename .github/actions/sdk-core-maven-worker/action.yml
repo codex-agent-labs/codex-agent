@@ -481,6 +481,8 @@ runs:
               subprocess.run(command, cwd=root, check=True)
           except subprocess.CalledProcessError as error:
               if error.returncode == 75:
+                  with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                      output.write('fetch_exit=75\n')
                   raise SystemExit(75) from None
               raise
           require_no_signing_secret(os.environ)
@@ -540,7 +542,12 @@ runs:
         ANDROID: skipped
         SEED: skipped
         FETCH: ${{ steps.execute.outputs.fetch || 'none' }}
+        FETCH_EXIT: ${{ steps.execute.outputs.fetch_exit }}
         EXECUTION: ${{ steps.execute.outcome || 'skipped' }}
         RETRY: ${{ steps.upload-retry.outcome || 'skipped' }}
       run: |
         printf 'worker-ended %s %s %s %s %s %s %s %s\n' "$KEY" "$IDENTITY" "$SETUP" "$ANDROID" "$SEED" "$FETCH" "$EXECUTION" "$RETRY"
+        # The Node cache adapter can fail without a runner exit-code annotation.
+        if [ "$EXECUTION" = failure ] && [ "$FETCH" = transport ] && [ "$FETCH_EXIT" = 75 ]; then
+          exit 75
+        fi

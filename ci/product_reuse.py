@@ -1194,7 +1194,8 @@ def _runtime_prior_workflow_sha(run, current_sha):
                              "4ade5f1cf6ee2233962f10d2f24a5d46dbeca16a",
                              "fd3268ca9e03924c74c706bb7add6f90cd9dcdca",
                              "6407ea1b0321400c8eab53e5466dd232621fef12",
-                             "8eb95945fbeffae4731518499266c6536a1244c1")):
+                             "8eb95945fbeffae4731518499266c6536a1244c1",
+                             "e435acc503a7b2d52efcf40cd8241590ec16f147")):
         try:
             _require_ci_workflow_reference(run,
                 f"codex-agent-labs/codex-agent/.github/workflows/product-validation.yml@{sha}", sha)
@@ -2668,7 +2669,7 @@ def _runtime_capture_identity(observation: Mapping[str, Any], instance: PhaseIns
 def _prior_failed_runtime_objects(
     capture_root: Path, artifact_root: Path, *, trusted_workflow_sha: str | None = None,
     token: str | None = None, plan: Mapping[str, Any] | None = None,
-    consumer_producer: Mapping[str, Any] | None = None, completed_frozen=None,
+    consumer_producer: Mapping[str, Any] | None = None, completed_frozen=None, live_consumer=None,
 ) -> list[dict[str, Any]]:
     """Read captured originals; optionally re-admit them from their original CI."""
     if not capture_root.exists() and not capture_root.is_symlink():
@@ -2681,6 +2682,11 @@ def _prior_failed_runtime_objects(
         raise ValueError("Prior Runtime recheck requires the canonical PR and token")
     if completed_frozen is not None and (plan is None or not trusted_workflow_sha):
         raise ValueError("Completed Runtime replay requires fresh caller-owned original observations")
+    # The original capture bounds chronology. Only the live job may use a checkpoint.
+    authority = consumer_producer
+    if live_consumer is not None:
+        _same_run_state_consumer(live_consumer, consumer_producer)
+        authority = live_consumer["producer"]
     targets = sorted(capture_root.iterdir())
     if not targets:
         raise ValueError("Prior failed Runtime capture is empty")
@@ -2702,7 +2708,7 @@ def _prior_failed_runtime_objects(
                   "artifactId": original_artifact["id"],
                   "artifactSha256": original_artifact["digest"]}
         artifact, _, observed, workflow = _authenticate_runtime_original_reference_source(
-            plan, consumer_producer, source, trusted_workflow_sha=original_workflow_sha, token=token,
+            plan, authority, source, trusted_workflow_sha=original_workflow_sha, token=token,
             pinned=completed_frozen)
         job_name = f"product-validation / runtime-{instance.component}-{instance.phase}-{instance.target}"
         job = _matching_ci_jobs(observed[0]["jobs"], job_name)[0]
@@ -2745,7 +2751,7 @@ def _prior_failed_runtime_objects(
                     pinned_original = (plan is not None and completed_frozen is not None
                                        and completed_frozen.pins_receipt(receipt))
                     if pinned_original:
-                        completed_frozen.check_consumer({"kind": "ci", "producer": consumer_producer})
+                        completed_frozen.check_consumer({"kind": "ci", "producer": authority})
                         if plan.get("pullRequest") != completed_frozen.admitted_pull_request():
                             raise ValueError("Pinned Runtime consumer plan differs from its admitted scope [scope:consumer]")
                     if (receipt["trustDomain"] != "development" or producer["event"] != "pull_request"
@@ -4879,7 +4885,8 @@ def _completed_contract_objects(plan, state, artifact_root, environment, *, comp
     result = _canonical_control(state / "contract-reuse-result.json", "Completed Contract result")
     _, selected, phases = _validate_reuse_result(result, (contract,), require_complete=True)
     carrier = verify_carrier(state / "carrier", selected, _consumer(plan, environment, **original_arguments), object_root=state,
-        **({"completed_frozen": completed_frozen} if completed_frozen is not None else {}))
+        **({"completed_frozen": completed_frozen, "live_consumer": _consumer(plan, environment)}
+           if completed_frozen is not None else {}))
     phases_by_id = {_identity(phase): phase for phase in phases}
     sources = {}
     for record in carrier["objects"]:
@@ -5593,7 +5600,8 @@ def _verified_product_state(
         prior_records = _prior_failed_runtime_objects(
             prior_capture, discovery_root, trusted_workflow_sha=sdk_original_workflow_sha,
             token=environment.get("GITHUB_TOKEN"), plan=plan, consumer_producer=consumer["producer"],
-            **({"completed_frozen": completed_frozen} if completed_frozen is not None else {}))
+            **({"completed_frozen": completed_frozen, "live_consumer": current_consumer}
+               if completed_frozen is not None else {}))
     sdk_replays = []
     sdk_capture = discovery_root / "prior-failed-sdk"
     if (requested_scope is None or PhaseInstanceId("sdk", "sdk-ios", "binary", "ios") in closure) and (sdk_capture.exists() or sdk_capture.is_symlink()):
@@ -5640,6 +5648,11 @@ def _verified_product_state(
         if extension is not None:
             native_ids.update(_identity(row) for row in extension["spec"]["completedPhases"])
         native_ids.intersection_update(completed_frozen.completed_phases())
+    # Only signed originals re-observe under the live checkpoint witness.
+    # Ordinary failed-run discovery still uses the original attempt as its cutoff.
+    if consumer != current_consumer:
+        sdk_replays = [(instance, partial(replay, consumer_producer=current_consumer["producer"])
+                        if instance in native_ids else replay) for instance, replay in sdk_replays]
     if sdk_replays and all(instance in native_ids for instance, _ in sdk_replays):
         from products.restore import bounded_verify
         # Only compact, independently qualified controls run concurrently.
@@ -5776,7 +5789,8 @@ def _verified_product_state(
         current_consumer, _canonical_control(state_root / "producer.json", "Product state producer")))
     if prior_materialized:
         carrier = verify_carrier(carrier_root, full_materialized, state_consumer, object_root=state_root,
-            **({"completed_frozen": completed_frozen} if completed_frozen is not None else {}),
+            **({"completed_frozen": completed_frozen, "live_consumer": current_consumer}
+               if completed_frozen is not None else {}),
             **({"selected_instances": prior_materialized} if requested_scope is not None else {}))
         prior_carrier_phases = {
             _identity(phase): phase for phase in carrier["resolution"]["phases"]
