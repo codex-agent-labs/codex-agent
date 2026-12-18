@@ -71,7 +71,7 @@ env:
 jobs:
   contract-binary:
     name: product-contracts
-    if: fromJSON(inputs.planOutputs).event_authorized == 'true' && fromJSON(inputs.planOutputs).remote_build_authorized == 'true' && fromJSON(inputs.planOutputs).validation_reused != 'true' && fromJSON(inputs.planOutputs).contract_matrix != '{"include":[]}' && (fromJSON(inputs.planOutputs).contract_next_phase == 'binary' || fromJSON(inputs.planOutputs).tooling_miss == 'true')
+    if: fromJSON(inputs.planOutputs).event_authorized == 'true' && fromJSON(inputs.planOutputs).remote_build_authorized == 'true' && fromJSON(inputs.planOutputs).validation_reused != 'true' && fromJSON(inputs.planOutputs).contract_matrix != '{"include":[]}' && (fromJSON(inputs.planOutputs).contract_next_phase == 'binary' || fromJSON(inputs.planOutputs).tooling_miss == 'true' || (fromJSON(inputs.planOutputs).native_contract_complete == 'true' && fromJSON(inputs.planOutputs).tooling_miss == 'false' && fromJSON(inputs.planOutputs).contract_next_phase == 'none'))
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(fromJSON(inputs.planOutputs).contract_matrix) }}
@@ -100,10 +100,11 @@ jobs:
           lane: contracts
           force-build: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' }}
           contract-tooling-only: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' && fromJSON(inputs.planOutputs).contract_next_phase != 'binary' }}
+          contract-checks-only: ${{ fromJSON(inputs.planOutputs).native_contract_complete == 'true' && fromJSON(inputs.planOutputs).tooling_miss == 'false' && fromJSON(inputs.planOutputs).contract_next_phase == 'none' }}
           tooling-purpose: ${{ inputs.toolingPurpose }}
           # S33 (46314669358): a binary election must emit this run's phase shard, which a production reuse from
           # another run (e.g. the tooling refresh on the same tree) skips. Build it here.
-          reuse-disabled: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' || fromJSON(inputs.planOutputs).contract_next_phase == 'binary' }}
+          reuse-disabled: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' || fromJSON(inputs.planOutputs).contract_next_phase == 'binary' || fromJSON(inputs.planOutputs).native_contract_complete == 'true' }}
           plan-artifact: ${{ fromJSON(inputs.planOutputs).plan_artifact }}
           validation-commit: ${{ fromJSON(inputs.planOutputs).validation_commit }}
           validation-tree: ${{ fromJSON(inputs.planOutputs).validation_tree }}

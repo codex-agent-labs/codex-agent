@@ -1195,7 +1195,8 @@ def _runtime_prior_workflow_sha(run, current_sha):
                              "fd3268ca9e03924c74c706bb7add6f90cd9dcdca",
                              "6407ea1b0321400c8eab53e5466dd232621fef12",
                              "8eb95945fbeffae4731518499266c6536a1244c1",
-                             "e435acc503a7b2d52efcf40cd8241590ec16f147")):
+                             "e435acc503a7b2d52efcf40cd8241590ec16f147",
+                             "eb8418255ddf92fd7117cbb4da1877210c540fa8")):
         try:
             _require_ci_workflow_reference(run,
                 f"codex-agent-labs/codex-agent/.github/workflows/product-validation.yml@{sha}", sha)
@@ -7601,14 +7602,14 @@ def preflight_worker_uploads(plan_path, *, product, wave, family=None,
            and item["name"].startswith(prefixes) and item["name"].endswith(suffixes)
            for item in artifacts):
         return
-    if (product, family, wave) in (("sdk", "core-binary", 11), ("sdk", "core-package", 12),
+    if (product, family, wave) in (("sdk", "core-binary", 11),
                                   ("sdk", "core-metadata", 14), ("sdk", "android-binary", 15),
                                   ("sdk", "android-metadata", 18)):
         from sdk_campaign_original_locator import (
-            RETAINED_CORE_BINARY_KEY, RETAINED_CORE_PACKAGE_KEY, RETAINED_CORE_METADATA_KEY, RETAINED_ANDROID_BINARY_KEY,
+            REQUALIFIED_CORE_BINARY_KEY, RETAINED_CORE_METADATA_KEY, RETAINED_ANDROID_BINARY_KEY,
             RETAINED_ANDROID_METADATA_KEY,
             locate_retained_core_binary_upload)
-        retained_keys = {"core-binary": RETAINED_CORE_BINARY_KEY, "core-package": RETAINED_CORE_PACKAGE_KEY,
+        retained_keys = {"core-binary": REQUALIFIED_CORE_BINARY_KEY,
                          "core-metadata": RETAINED_CORE_METADATA_KEY, "android-binary": RETAINED_ANDROID_BINARY_KEY,
                          "android-metadata": RETAINED_ANDROID_METADATA_KEY}
         # Retained workers deliberately upload nothing in this run. This only

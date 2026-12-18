@@ -870,7 +870,7 @@ class WorkerUploadPreflightTest(unittest.TestCase):
 
     def test_retained_core_presence_reaches_collection_without_current_upload(self):
         from ci.tests import test_runtime_resume_capture as fixtures
-        from sdk_campaign_original_locator import RETAINED_CORE_BINARY_KEY, RETAINED_CORE_PACKAGE_KEY
+        from sdk_campaign_original_locator import REQUALIFIED_CORE_BINARY_KEY
         fixture = fixtures.RuntimeResumeCaptureTest()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
@@ -887,13 +887,11 @@ class WorkerUploadPreflightTest(unittest.TestCase):
             locate.return_value = {'artifact_id': 71}
             preflight()
             locate.assert_called_once_with(fixture.plan_path, fixture.root,
-                expected_build_key=RETAINED_CORE_BINARY_KEY, token='fixture', environ=fixture.environment)
+                expected_build_key=REQUALIFIED_CORE_BINARY_KEY, token='fixture', environ=fixture.environment)
             locate.reset_mock()
-            preflight('core-package', 12)
-            locate.assert_called_once_with(fixture.plan_path, fixture.root,
-                expected_build_key=RETAINED_CORE_PACKAGE_KEY, token='fixture', environ=fixture.environment,
-                phase='package')
-            locate.reset_mock()
+            with self.assertRaisesRegex(ValueError, 'parent recovery'):
+                preflight('core-package', 12)
+            locate.assert_not_called()
             preflight('android-binary', 15)
             locate.assert_called_once_with(fixture.plan_path, fixture.root,
                 expected_build_key='sha256:9205c174e60f6bc6ef02676aa030aeaebe24b33c6171a888ea618201b6d6e06c',

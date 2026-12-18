@@ -526,9 +526,13 @@ def validate_extension(spec, proof, arguments, *, root, revision, frozen, token,
         raise ValueError("Incremental SDK original native observations changed")
     # A fresh runner may lack the original PR merge even with full branch history.
     # Acquire only the exact native-pinned tree after its live source checks pass.
-    validate_current(request, phases, receipts, root=root,
-                     revision=(requalification_baseline if requalification_baseline is not None else
-                               consumer_revision if source_predecessor_context(spec) else revision),
+    # A same-run checkpoint proves newly elected products on the consumer
+    # tree. The frozen parent above still uses its own approved baseline.
+    # Historical extensions keep their baseline and subsequent restriction.
+    target = consumer_revision if source_predecessor_context(spec) else revision
+    if requalification_baseline is not None and type(_checkpoint) is not _CheckpointConsumer:
+        target = requalification_baseline
+    validate_current(request, phases, receipts, root=root, revision=target,
                      original_revision=_inventory_revision(spec, root, token=token))
     available = _records(request["availableObjects"], "Incremental original objects")
     if type(proof["members"]) is not list or len(proof["members"]) != len(phases):

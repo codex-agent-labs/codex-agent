@@ -544,6 +544,57 @@ def verified_parity_inputs(plan, discovery, state, *, repository_root, environ,
         yield inputs
 
 
+def _signed_apple_parity_source(completed, identity, row):
+    """Use only the admitted native extension. A workflow input is never a pin."""
+    from completed_sdk_reuse import OBJECT
+    from reuse_qualification import _phase_records
+    extension = completed.sdk_extension()
+    if extension is None:
+        raise ValueError("Compact Apple parity lacks its approved SDK extension")
+    spec, proof = extension["spec"], extension["proof"]
+    if spec["schemaVersion"] != 4 or sha256_bytes(canonical_json_bytes(spec)) != proof["specSha256"]:
+        raise ValueError("Apple parity recipe differs from the signed extension")
+    phase = _phase_records(spec["completedPhases"], "Apple parity phases").get(identity)
+    origin = _phase_records(spec["originals"], "Apple parity origins").get(identity)
+    locators = [item for item in proof["originals"] if product_reuse._identity(item["instance"]) == identity]
+    if (phase is None or origin is None or len(locators) != 1
+            or any(row.get(k) != phase[k] for k in OBJECT)):
+        raise ValueError("Apple parity requires exactly one matching qualified device original")
+    locator = locators[0]
+    upload = locator["artifact"]
+    if (locator["workflowSha"] != origin["workflowSha"] or locator["job"]["id"] != origin["jobId"]
+            or (upload["id"], upload["digest"]) != (origin["artifactId"], origin["artifactSha256"])):
+        raise ValueError("Apple parity original differs from its signed workflow, job or upload")
+    return origin, upload["size_in_bytes"]
+
+
+@contextmanager
+def _whole_apple_parity_upload(artifact, token, size):
+    """Derive report records only inside the exact, fully hashed worker upload."""
+    from zipfile import ZipFile
+    from products.inventory import sha256_file
+    from runtime_reference_archive import download_archive, _validate_reference_members, open_stored_reference_archive
+    if artifact["size_in_bytes"] != size:
+        raise ValueError("Apple parity upload size differs from its reviewed original")
+    with tempfile.TemporaryDirectory() as work:
+        path = Path(work) / "original.zip"
+        # Ordered SHA-256 over all downloaded ranges against the reviewed digest.
+        download_archive(artifact, token, path, max_bytes=size)
+        name = "execution/apple-validation-evidence.zip"
+        with ZipFile(path) as archive:
+            _validate_reference_members(archive, max_bytes=16 * 1024**3, max_members=16_384)
+            with open_stored_reference_archive(archive, name, expected_bytes=archive.getinfo(name).file_size) as reports:
+                records = []
+                for leaf in ("reports/objective-c-parity.json", "reports/swift-parity.json"):
+                    if not 0 < reports.getinfo(leaf).file_size <= 16 * 1024**2:
+                        raise ValueError("Invalid Apple parity report length")
+                    raw = reports.read(leaf)
+                    records.append(dict(relativePath=leaf, bytes=len(raw), sha256=sha256_bytes(raw)))
+                yield reports, records
+        if path.stat().st_size != size or sha256_file(path) != artifact["digest"]:
+            raise ValueError("Apple parity upload changed while recovering reports")
+
+
 def _completed_apple_parity_files(verified, destination, *, token):
     """Recover genuine raw receipts, after native admission and fresh observation."""
     from reuse_qualification import CompletedFrozenReuse
@@ -575,18 +626,27 @@ def _completed_apple_parity_files(verified, destination, *, token):
         (Q2_PARITY_SOURCE, Q2_PARITY_ARCHIVE_BYTES, Q2_PARITY_REPORTS),
         (Q3_PARITY_SOURCE, Q3_PARITY_ARCHIVE_BYTES, Q3_PARITY_REPORTS),
     ) if all(row[field] == group[0][field] for field in ("buildKey", "receiptSha256"))]
-    if len(matches) != 1:
-        raise ValueError("Compact Apple parity differs from its reviewed original")
-    source, archive_bytes, report_records = matches[0]
+    if len(matches) > 1:
+        raise ValueError("Compact Apple parity original is ambiguous")
+    if matches:
+        source, archive_bytes, report_records = matches[0]
+    else:
+        source, upload_size = _signed_apple_parity_source(completed, identity, row)
     _, artifact, observed = completed.observe_extended_sdk(row, producer=verified.producer, token=token)
     if ((artifact["id"], artifact["digest"]) != (source["artifactId"], source["artifactSha256"])
             or not any(job["id"] == source["jobId"]
                        for observation in observed for job in observation["jobs"])):
         raise ValueError("Compact Apple parity changes its independently qualified upload")
     files = {}
-    with open_reference_archive(artifact, token) as (archive, stream), \
-            open_stored_reference_archive(archive, "execution/apple-validation-evidence.zip",
-                expected_bytes=archive_bytes) as reports:
+    with ExitStack() as stack:
+        if not matches:
+            stream = None
+            reports, report_records = stack.enter_context(
+                _whole_apple_parity_upload(artifact, token, upload_size))
+        else:
+            archive, stream = stack.enter_context(open_reference_archive(artifact, token))
+            reports = stack.enter_context(open_stored_reference_archive(
+                archive, "execution/apple-validation-evidence.zip", expected_bytes=archive_bytes))
         for record in report_records:
             name = Path(record["relativePath"]).name
             destination_file = destination / name

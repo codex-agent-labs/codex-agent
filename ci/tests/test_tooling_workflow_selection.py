@@ -27,7 +27,7 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
 
     def select(self, matrix, *, miss="false", authorized="true", reused="false",
                full_reuse="false", target_jobs="true", ordinary="true",
-               native_ready="false", native_full_reuse="false"):
+               native_ready="false", native_full_reuse="false", native_contract=""):
         with tempfile.TemporaryDirectory(prefix="tooling-workflow-selection-") as temporary:
             output = Path(temporary) / "github-output"
             result = subprocess.run(
@@ -43,6 +43,7 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
                     "ORDINARY_MODE": ordinary,
                     "NATIVE_READY": native_ready,
                     "NATIVE_FULL_REUSE": native_full_reuse,
+                    "NATIVE_CONTRACT_COMPLETE": native_contract,
                     "GITHUB_OUTPUT": str(output),
                 },
                 text=True,
@@ -56,6 +57,36 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
                 values = {key: json.loads(value) for key, value in lines}
                 self.assertIs(bool, type(values["retained_node_js"]))
             return result, values
+
+    def test_native_full_reuse_retains_current_contract_checks_for_the_ordinary_gate(self):
+        # Native Contract completion covers product phases. The retained gate also
+        # validates a contracts lane receipt for the actual selected source duties.
+        original = [dict(lane="contracts", build=True, test=True, metadata=True)]
+        native = dict(native_ready="true", native_full_reuse="true", native_contract="true")
+        for options, rows in [({}, original), (dict(ordinary="false"), []),
+                              (dict(authorized="false"), []), (dict(reused="true"), []),
+                              (dict(native_ready="false"), []), (dict(native_full_reuse="false"), [])]:
+            with self.subTest(options=options):
+                result, selected = self.select(original, **{**native, **options})
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual({"include": rows}, selected["contract_matrix"])
+                self.assertEqual([], selected["product_matrix"])
+        self.assertEqual({"include": []}, self.select([], **native)[1]["contract_matrix"])
+
+    def test_retained_contract_checks_do_not_publish_an_unelected_shard(self):
+        child = (WORKFLOW.parent / "contract-validation.yml").read_text()
+        job = child.split("\n  contract-binary:\n", 1)[1].split("\n  tooling-attestation:\n", 1)[0]
+        self.assertIn("fromJSON(inputs.planOutputs).native_contract_complete == 'true'",
+                      job.split("    strategy:", 1)[0])
+        self.assertIn("contract-checks-only: ${{ fromJSON(inputs.planOutputs).native_contract_complete == 'true' "
+                      "&& fromJSON(inputs.planOutputs).tooling_miss == 'false' "
+                      "&& fromJSON(inputs.planOutputs).contract_next_phase == 'none' }}", job)
+        action = (WORKFLOW.parents[1] / "actions/run-ci-lane/action.yml").read_text()
+        shard = action.split("    - id: contract-product\n", 1)[1].split("    - id: contract-product-shard\n", 1)[0]
+        self.assertIn("inputs.contract-checks-only != 'true'", shard)
+        self.assertEqual(2, action.count("inputs.contract-checks-only"))
+        self.assertIn("inputs.contract-tooling-only != 'true' && inputs.build-only != 'true'", action)
+        self.assertIn("steps.contract-product.outcome == 'success'", action)
 
     def test_tooling_miss_adds_only_a_disabled_contracts_row(self):
         original = [{"lane": "android", "build": True, "test": False, "metadata": True}]
@@ -167,7 +198,8 @@ class ToolingWorkflowSelectionTest(unittest.TestCase):
         self.assertIn("name: product-contracts", contract)
         self.assertIn("force-build: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' }}", contract)
         self.assertIn("reuse-disabled: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' || "
-                      "fromJSON(inputs.planOutputs).contract_next_phase == 'binary' }}", contract)
+                      "fromJSON(inputs.planOutputs).contract_next_phase == 'binary' || "
+                      "fromJSON(inputs.planOutputs).native_contract_complete == 'true' }}", contract)
         self.assertIn("needs: [contract-binary]", child)
         self.assertIn("uses: ./.github/workflows/contract-validation.yml", self.source)
 

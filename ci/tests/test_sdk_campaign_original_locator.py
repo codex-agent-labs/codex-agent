@@ -381,27 +381,22 @@ class SdkCampaignOriginalLocatorTest(TestCase):
         for target in ("windows-x64", "linux-x64", "linux-arm64", "unknown"):
             self.assertIsNone(locator.retained_core_origin("validation", rows[0][1], consumer, target=target))
 
-    def test_retained_package_lookup_binds_exact_original_and_later_consumer(self):
-        key = locator.RETAINED_CORE_PACKAGE_KEY
-        consumer = {**self.fixture.producer, "runId": 40000000000, "runAttempt": 1}
-        origin = locator.retained_core_origin("package", key, consumer)
-        self.assertEqual(11964185144, origin["artifact_id"])
-        for phase, change in (("binary", {}), ("validation", {}), ("package", {"pullRequest": 32}),
-                ("package", {"runId": 38715748096}), ("package", {"runId": True}),
-                ("package", {"repository": "other/repository"}), ("package", {"event": "merge_group"})):
-            self.assertIsNone(locator.retained_core_origin(phase, key, {**consumer, **change}))
+    def test_old_core_pair_remains_in_historical_recipe_only(self):
+        recipe = load_canonical_json_bytes((Path(__file__).parent / "data/sdk-completed-resume.json").read_bytes())
         plan = {"event": "pull_request", "remoteBuildAuthorized": True}
+        consumer = {**self.fixture.producer, "runId": 40000000000, "runAttempt": 1}
         with patch.object(locator.products, "_validate_plan", return_value=plan), \
                 patch.object(locator.products, "_consumer", return_value={"producer": consumer}), \
-                patch.object(locator, "_locate", return_value={name: origin[name] for name in
-                    ("artifact_id", "artifact_sha256")}) as observe:
-            result = locator.locate_retained_core_binary_upload(self.fixture.plan_path, self.fixture.repository,
-                expected_build_key=key, token="synthetic-token", environ={}, phase="package")
-            self.assertEqual(origin, result)
-            self.assertEqual("package", observe.call_args.kwargs["phase"])
-            self.assertEqual(origin["job_id"], observe.call_args.kwargs["expected_job_id"])
-            self.assertEqual({"package": {"path": origin["workflow_path"], "sha": origin["workflow_sha"]}},
-                observe.call_args.kwargs["trusted_workflows_by_phase"])
+                patch.object(locator, "_locate", side_effect=AssertionError("retired original")):
+            for phase, artifact in (("binary", 11951616809), ("package", 11964185144)):
+                with self.subTest(phase=phase):
+                    original, = (r for r in recipe["originals"] if r["artifactId"] == artifact)
+                    self.assertEqual(("sdk-core", phase, "common"),
+                                     (original["component"], original["phase"], original["target"]))
+                    key, = (r["buildKey"] for r in recipe["completedPhases"]
+                            if r["component"] == "sdk-core" and r["phase"] == phase)
+                    self.assertIsNone(locator.locate_retained_core_binary_upload(self.fixture.plan_path,
+                        self.fixture.repository, expected_build_key=key, token="synthetic", environ={}, phase=phase))
 
     def test_retained_android_binary_has_exact_original_and_later_pr_lookup(self):
         key = locator.RETAINED_ANDROID_BINARY_KEY
@@ -521,13 +516,13 @@ class SdkCampaignOriginalLocatorTest(TestCase):
             self.assertIsNone(selected(key, {**consumer, **change}))
 
     def test_retained_core_lookup_binds_election_original_and_lifetime(self):
-        key = "sha256:296617d18df79576fe74240e0668ba2541f297aa84fb37c3c1f6fde0c0cfbb97"
+        key = locator.REQUALIFIED_CORE_BINARY_KEY
         consumer = {**self.fixture.producer, "runId": 40000000000, "runAttempt": 1}
         origin = locator.retained_core_binary_origin(key, consumer)
-        self.assertEqual(11951616809, origin["artifact_id"])
+        self.assertEqual(12047025486, origin["artifact_id"])
         for change in ({"repository": "other/repository"}, {"workflowPath": "other.yml"},
                        {"pullRequest": 32}, {"event": "merge_group"}, {"runId": True},
-                       {"runAttempt": 0}, {"runId": 38687858579}, {"runId": 38687858578}):
+                       {"runAttempt": 0}, {"runId": 38898687246}, {"runId": 38898687245}):
             self.assertIsNone(locator.retained_core_binary_origin(key, {**consumer, **change}))
         self.assertIsNone(locator.retained_core_binary_origin("sha256:" + "0" * 64, consumer))
         plan = {"event": "pull_request", "remoteBuildAuthorized": True}

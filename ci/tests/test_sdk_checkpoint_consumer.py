@@ -95,7 +95,7 @@ class SdkCheckpointConsumerTest(unittest.TestCase):
     def validate(self,witness,*,proof=None):
         f,issued=self.f,self.issued
         with ExitStack() as stack:
-            stack.enter_context(patch.object(native,'_validate_completed_sdk',return_value=deepcopy(issued.fixture.parent_sdk)))
+            self.parent_inputs=stack.enter_context(patch.object(native,'_validate_completed_sdk',return_value=deepcopy(issued.fixture.parent_sdk)))
             stack.enter_context(patch.object(completed,'_base',return_value=issued.fixture.base))
             stack.enter_context(patch.object(completed,'_contract_files'))
             self.current_inputs=stack.enter_context(patch.object(completed,'validate_current'))
@@ -188,7 +188,25 @@ class SdkCheckpointConsumerTest(unittest.TestCase):
                 return original(spec, proof, arguments, **kwargs)
             stack.enter_context(patch.object(completed, 'validate_extension', side_effect=validate))
             self.validate(witness)
-            self.assertEqual(baseline, self.current_inputs.call_args.kwargs['revision'])
+            self.assertEqual(baseline, self.parent_inputs.call_args.kwargs['revision'])
+            current = self.f.producer['commit']
+            self.assertEqual(current, self.current_inputs.call_args.kwargs['original_revision'])
+            # The frozen parent is historical, but a newly elected iOS package
+            # in this checkpoint was built with the new public declaration.
+            phase = dict(product='sdk', component='sdk-ios', phase='package', target='ios')
+            authority = dict(phase, toolchainProfileDigest='toolchain', flagsDigest='flags', outputSchemaVersion=1)
+            kwargs = self.current_inputs.call_args.kwargs
+            entries = lambda root, rev: [('Package.swift', 'old' if rev == baseline else 'new')]
+            with patch('products.inventory.tree_entries', side_effect=entries), \
+                    patch.object(products, '_authorities', return_value=([authority], None)):
+                def compare(**options):
+                    completed.validate_current(dict(phaseAuthorities=[authority]), [phase],
+                        [dict(phase, inputs=authority)], **options)
+                compare(**kwargs)
+                self.assertEqual(current, kwargs['revision'])
+                with self.assertRaisesRegex(native.QualificationIncompatible, 'owning inputs changed'):
+                    compare(**dict(kwargs, original_revision=baseline))
+
             envelope = self.f.envelope
             with self.assertRaisesRegex(ValueError, 'exact authenticated subject/consumer'):
                 original(envelope['recipe'], envelope['completion'],

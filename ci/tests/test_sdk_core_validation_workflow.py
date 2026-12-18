@@ -461,9 +461,15 @@ class CoreValidationWorkflowTest(unittest.TestCase):
             self.assertGreater(report["commands"][0]["elapsedNs"], 0)
             self.assertTrue((output / "0.log").is_file())
 
+    def test_retired_recovery_diagnostic_has_no_label_job_or_fixed_uploads(self):
+        source = WORKFLOW.with_name("portable-reuse-proof.yml").read_text()
+        for retired in ("ci:reuse-recovery-diagnostics", "  recovery-diagnostics:\n",
+                        "11501403340", "11501493625", "11501878831", "11372310363"):
+            self.assertNotIn(retired, source, retired)
+
     def test_narrow_diagnostics_are_read_only_and_separate_from_product_proofs(self):
         source = collapse(WORKFLOW.with_name("portable-reuse-proof.yml").read_text())
-        block = source.split("  core-validation-diagnostics:\n", 1)[1].split("  recovery-diagnostics:\n", 1)[0]
+        block = re.search(r"(?ms)^  core-validation-diagnostics:\n.*?(?=^  [a-z][a-z0-9-]*:|\Z)", source)[0]
         for required in ("ci:core-validation-diagnostics", "pull_request.base.ref == 'main'",
                          "head.repo.fork == false", "persist-credentials: false", "'archiveBodyBytesRead': 0",
                          "GIT_CONFIG_KEY_0: core.autocrlf", "GIT_CONFIG_VALUE_0: 'false'"):

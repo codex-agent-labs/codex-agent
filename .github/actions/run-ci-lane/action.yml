@@ -30,6 +30,9 @@ inputs:
     description: Fixed signed-tooling role for a tooling-only contracts invocation
     required: false
     default: full
+  contract-checks-only:
+    description: Run selected contracts actions without staging an already authenticated binary phase.
+    default: "false"
   contract-tooling-only:
     description: Build only release tooling when authenticated Contract phases are already available.
     default: "false"
@@ -84,6 +87,7 @@ runs:
         REUSE_DISABLED: ${{ inputs.reuse-disabled }}
         REUSE_ONLY: ${{ inputs.reuse-only }}
         TOOLING_ONLY: ${{ inputs.contract-tooling-only }}
+        CONTRACT_CHECKS_ONLY: ${{ inputs.contract-checks-only }}
         TOOLING_PURPOSE: ${{ inputs.tooling-purpose }}
         ANDROID_INSTALLED_CONSUMER: ${{ inputs.android-installed-consumer }}
         BUILD_ONLY: ${{ inputs.build-only }}
@@ -111,6 +115,12 @@ runs:
           runtime-package) test "$TOOLING_ONLY" = true; test "$LANE" = contracts ;;
           *) echo "Unsupported tooling purpose" >&2; exit 1 ;;
         esac
+        if [ "$CONTRACT_CHECKS_ONLY" = true ]; then
+          test "$LANE" = contracts
+          test "$REUSE_DISABLED" = true
+          test "$REUSE_ONLY" != true
+          test "$TOOLING_ONLY" != true
+        fi
         if [ "$TOOLING_ONLY" = true ]; then
           test "$LANE" = contracts
           test "$REUSE_DISABLED" = true
@@ -502,6 +512,7 @@ runs:
       name: Stage the exact Contract binary product
       if: >-
         inputs.lane == 'contracts' && inputs.contract-tooling-only != 'true' && inputs.reuse-only != 'true' &&
+        inputs.contract-checks-only != 'true' &&
         steps.reuse.outputs.reused != 'true' && steps.production.outputs.reused != 'true' &&
         steps.production-execution.outcome == 'success'
       continue-on-error: true

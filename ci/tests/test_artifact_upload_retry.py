@@ -135,7 +135,8 @@ class ArtifactUploadRetryTest(unittest.TestCase):
         self.transfer_marker(action, False, **{"upload-artifact-1-retry": "failure", "collect": "failure"})
 
     def test_every_required_upload_is_attempt_wait_and_identical_retry(self):
-        retried = 0
+        portable = set()
+        other_retries = 0
         for path in upload_files():
             relative = str(Path(path).relative_to(ROOT))
             every, indexes = uploads(path)
@@ -164,8 +165,14 @@ class ArtifactUploadRetryTest(unittest.TestCase):
                     self.assertIn(f"echo 'artifact-upload-retry: {first_id} failed; retrying in 30s'", "\n".join(wait))
                     self.assertIn("sleep 30", "\n".join(wait))
                     self.assertIsNone(field(step, "continue-on-error"))
-                    retried += 1
-        self.assertGreaterEqual(retried, 169)
+                    if relative == ".github/workflows/portable-reuse-proof.yml":
+                        portable.add(identifier)
+                    else:
+                        other_retries += 1
+        # The 169-site baseline included 29 portable proof uploads. Only #20,
+        # the retired recovery diagnostic, was removed. Protect every other ID.
+        self.assertTrue({f"upload-artifact-{i}-retry" for i in range(1, 30) if i != 20} <= portable)
+        self.assertGreaterEqual(other_retries, 140)
 
     def test_resolve_keeps_the_original_id_and_fails_when_both_attempts_failed(self):
         resolved = 0
