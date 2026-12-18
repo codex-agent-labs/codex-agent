@@ -581,8 +581,8 @@ runs:
         sys.path.insert(0, str(Path.cwd() / 'ci'))
         from native_wrappers import host_classifier
         from products.inventory import (canonical_json_bytes, git_regular_blob_bytes,
-            load_canonical_json_bytes, read_regular_file_bytes, regular_file_inventory, require_exact_keys,
-            require_sha256, sha256_bytes, sha256_file)
+            load_canonical_json_bytes, load_json_bytes, read_regular_file_bytes, regular_file_inventory,
+            require_exact_keys, require_sha256, sha256_bytes, sha256_file)
         from products.signing_isolation import require_no_signing_secret
         from products.sdk_facade_inputs import _EVIDENCE_FIELDS
         from products.toolchain import _properties
