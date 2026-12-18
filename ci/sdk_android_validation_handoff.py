@@ -129,10 +129,14 @@ def validation_handoff(plan, discovery, state, *, expected_metadata_build_key,
             selected = private / "validation-receipt.json"
             selected.write_bytes(raw)
             unchanged()
+            from sdk_android_upload_locator import historical_validation_origin
+            origin = historical_validation_origin(completed_frozen, receipt, verified.producer, token)
             located = locate_sdk_android_validation_upload(
                 plan, selected, expected_receipt_sha256=record["receiptSha256"],
-                trusted_workflow_sha=trusted_workflow_sha, repository_root=root,
+                trusted_workflow_sha=origin["workflowSha"] if origin else trusted_workflow_sha, repository_root=root,
                 environ=environment, token=token)
+            if origin and located != {"artifact_id": origin["artifactId"], "artifact_sha256": origin["artifactSha256"]}:
+                raise ValueError("Selected Android validation differs from its native original")
             result = {
                 "validation_receipt_sha256": record["receiptSha256"],
                 "validation_artifact_id": located["artifact_id"],

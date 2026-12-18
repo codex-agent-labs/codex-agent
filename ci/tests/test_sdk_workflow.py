@@ -83,10 +83,18 @@ class SdkWorkflowTest(unittest.TestCase):
     def test_exact_campaign_107_extension(self):
         from products.inventory import sha256_bytes
         data = Path(__file__).parent / "data"
-        current = (data / "requalified-sdk-completed-resume.json").read_bytes()
+        current = (data / "requalified-sdk-completed-resume-x6.json").read_bytes()
         self.assertEqual("sha256:d376337fb02a18e3635b4d130ea43eff2518d1ac5ddc04eb9afbd7f83bb01969", sha256_bytes(current))
         self.assertEqual("sha256:b5f1f5d97307d3729daddb360d0dfba27dd18a47eb5edffdc9dd1115e4537390", sha256_bytes((data / "requalified-sdk-completed-resume-x5.json").read_bytes()))
         self.assertEqual(57, len(json.loads(current)["completedPhases"]))
+
+    def test_exact_campaign_108_extension(self):
+        from products.inventory import sha256_bytes
+        data = Path(__file__).parent / "data"
+        current = (data / "requalified-sdk-completed-resume.json").read_bytes()
+        self.assertEqual("sha256:cfd06583a1d3f05aaef8b2b66bb14b050bae96f89e40bd34b22fa83880018c78", sha256_bytes(current))
+        self.assertEqual("sha256:d376337fb02a18e3635b4d130ea43eff2518d1ac5ddc04eb9afbd7f83bb01969", sha256_bytes((data / "requalified-sdk-completed-resume-x6.json").read_bytes()))
+        self.assertEqual(60, len(json.loads(current)["completedPhases"]))
 
     def test_current_completion_extends_campaign_100_with_campaign_104_phases(self):
         """Every native validation is pinned; only the Rust metadata campaign 104 could not finish is built again."""

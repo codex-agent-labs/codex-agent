@@ -290,6 +290,10 @@ _SEED_MIRROR_DELAY = 5
 _SEED_LOG_SCAN_BYTES = 1024 * 1024
 _SEED_LOG_TAIL_LINES = 200
 _SEED_REFUSED_FETCH = re.compile(r"Could not (?:GET|HEAD) 'https://[^'\s]+'\. Received status code (?:429|5[0-9][0-9])")
+_CENTRAL_HTTP_CAUSE = re.compile(
+    r"(?m)^Caused by: org\.gradle\.internal\.resource\.transport\.http\.HttpErrorStatusCodeException: "
+    r"Could not (?:GET|HEAD) 'https://repo\.maven\.apache\.org/maven2/[^'\s]+'\. "
+    r"Received status code (?:429|5[0-9][0-9]) from server:")
 _SEED_NETWORK_FAILURES = ("Read timed out", "Connect timed out", "Connection reset", "UnknownHostException",
                           "nodename nor servname provided", "Temporary failure in name resolution",
                           "Name or service not known", "No such host is known")
@@ -446,13 +450,17 @@ class _CentralMirrorProxy:
         self.served += 1
 
 
-def _seed_refused_fetch(text: str) -> bool:
-    """True only for a failed resolution on a refused or timed-out fetch; never a verification refusal."""
-    if "FAILURE: Build failed" not in text:
-        return False
+def _seed_refused_fetch(text: str, *, require_transport=False) -> bool:
+    """A missing plugin can justify local retry, never a relay without a transport cause."""
     if "Dependency verification failed" in text or "verification-metadata" in text:
         return False
-    if _SEED_UNRESOLVED_PLUGIN.search(text):
+    # S108: Gradle can fail downloading a resolved plugin jar without the
+    # resolution preamble. Require its typed HTTP cause and failed build.
+    if "\nBUILD FAILED in " in text and _CENTRAL_HTTP_CAUSE.search(text):
+        return True
+    if "FAILURE: Build failed" not in text:
+        return False
+    if not require_transport and _SEED_UNRESOLVED_PLUGIN.search(text):
         return True
     if "Could not resolve" not in text:
         return False
@@ -624,9 +632,8 @@ def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path
             transport_only = False
             break
         # The tail selects the local retry schedule. Relay requires complete evidence for every attempt.
-        transport_only &= (not truncated and result.returncode == 1 and _seed_refused_fetch(text)
-                           and "Could not resolve" in text and (_SEED_REFUSED_FETCH.search(text) is not None
-                           or any(marker in text for marker in _SEED_NETWORK_FAILURES)))
+        transport_only &= (not truncated and result.returncode == 1
+                           and _seed_refused_fetch(text, require_transport=True))
         # A missing module on the mirror still gets a direct Central read.
         refused = (mirrored and not refresh) or _seed_refused_fetch(text)
         schedule = _SEED_REFUSAL_DELAYS if refused else _SDK_SEED_RETRY_DELAYS

@@ -404,7 +404,7 @@ def verify_carrier(
     root: Path,
     expected_instances: Any,
     consumer: Any,
-    *, object_root: Path | None = None, selected_instances=None, completed_frozen=None,
+    *, object_root: Path | None = None, selected_instances=None, completed_frozen=None, live_consumer=None,
 ) -> dict[str, Any]:
     """Verify a carrier, or explicitly return only a caller-selected object view.
 
@@ -416,7 +416,13 @@ def verify_carrier(
         from reuse_qualification import CompletedFrozenReuse
         if type(completed_frozen) is not CompletedFrozenReuse:
             raise ValueError("Carrier completion requires native semantic evidence")
-        completed_frozen.check_consumer(consumer)
+        # A retained transport still names its original consumer below. Never
+        # substitute that attempt for the live checkpoint capability holder.
+        if live_consumer is not None and live_consumer != consumer:
+            from product_reuse import _same_run_state_consumer
+            if _same_run_state_consumer(live_consumer, consumer["producer"]) != consumer:
+                raise ValueError("Carried transport differs from its original consumer")
+        completed_frozen.check_consumer(consumer if live_consumer is None else live_consumer)
     root = Path(root)
     if not root.is_dir() or root.is_symlink():
         raise ValueError("Product carrier directory is missing or unsafe")

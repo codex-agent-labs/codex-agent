@@ -597,6 +597,26 @@ class StrictOnlineSeedTest(unittest.TestCase):
         self.assertEqual(['gradle-attempt-1.log', 'gradle-attempt-2.log', 'gradle.log'],
                          sorted(path.name for path in destination.glob('gradle*.log')))
 
+    def test_s108_central_head_refusal_during_artifact_download(self):
+        # The Kotlin plugin jar lookup in 108 ended in a ResourceException.
+        # Neither the summary nor a "Could not resolve" preamble is in the tail.
+        refusal = ("Caused by: org.gradle.internal.resource.transport.http.HttpErrorStatusCodeException: "
+                   "Could not HEAD 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/jvm/"
+                   "org.jetbrains.kotlin.jvm.gradle.plugin/2.3.10/org.jetbrains.kotlin.jvm.gradle.plugin-2.3.10.jar'. "
+                   "Received status code 429 from server: Too Many Requests\nBUILD FAILED in 8s\n")
+        _, _, delays, error, _, _ = self.run_seed([CENTRAL_429, MIRROR_503] + [refusal] * 20)
+        self.assertEqual([5, 120, 5, 300], delays[:4])
+        self.assertIsInstance(error, bootstrap.FetchExhausted)
+        for ambiguous in (refusal.replace("429", "404"), refusal.replace("Caused by: ", ""),
+                          refusal.replace("BUILD FAILED", "BUILD SUCCESSFUL")):
+            _, _, delays, error, _, _ = self.run_seed([ambiguous] * 3)
+            self.assertEqual([10, 30], delays)
+            self.assertIs(type(error), ValueError)
+        for prefix in (VERIFICATION, 'There were failing tests\n'):
+            calls, _, _, error, _, _ = self.run_seed([prefix + refusal, 'ok'])
+            self.assertEqual(1, len(calls))
+            self.assertIs(type(error), ValueError)
+
     def test_large_seed_retries_tail_refusal_but_cannot_authorize_relay(self):
         refusal = 'x' * (3 * 1024 * 1024 - len(CENTRAL_429)) + CENTRAL_429
         calls, _, delays, error, _, folder = self.run_seed([refusal, 'ok'])

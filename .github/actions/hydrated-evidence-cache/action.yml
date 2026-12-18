@@ -37,6 +37,10 @@ outputs:
     description: Original capture command output.
   discovery_root:
     description: Original capture command output.
+  fetch:
+    description: Strict worker seed transport exhaustion.
+  fetch_exit:
+    description: Exit code observed by the Maven controller.
   full_reuse:
     description: Original capture command output.
   input_root:

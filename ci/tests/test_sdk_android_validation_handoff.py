@@ -69,6 +69,31 @@ class AndroidValidationHandoffTest(unittest.TestCase):
         self.assertEqual(self.f.plan_path, args[0])
         self.assertEqual(self.record["receiptSha256"], kwargs["expected_receipt_sha256"])
 
+    def test_cross_run_validation_uses_only_its_own_observed_native_workflow(self):
+        import reuse_qualification as native
+        consumer = dict(self.f.producer, runId=self.f.producer["runId"] + 1)
+        self.verified.producer = consumer
+        identity = {k: self.f.receipt[k] for k in ("product", "component", "phase", "target")}
+        row = dict(identity, **self.record, original=True)
+        sdk = {"extension": {"spec": {"originals": [dict(identity, workflowSha="d" * 40)],
+                                      "completedPhases": [row]}}}
+        cap = native.CompletedFrozenReuse({"expectedResult": {"phases": [row]}}, [self.f.receipt],
+            native._COMPLETED_FROZEN, revision=consumer["commit"], sdk=sdk)
+        artifact = {"id": 701, "digest": "sha256:" + "d" * 64}
+        with patch.object(native.CompletedFrozenReuse, "observe_extended_sdk",
+                          return_value=({}, artifact, {})) as observe:
+            result = self.call(completed_frozen=cap)
+            self.assertEqual("retained", result["validation_original_mode"])
+            self.assertEqual("d" * 40, self.locator.call_args.kwargs["trusted_workflow_sha"])
+            self.assertEqual("c" * 40, self.replay.call_args.kwargs["sdk_original_workflow_sha"])
+            observe.assert_called_once_with(row, producer=consumer, token="synthetic-token")
+            artifact["id"] += 1
+            with self.assertRaisesRegex(ValueError, "native original"):
+                self.call(completed_frozen=cap)
+            observe.side_effect = ValueError("unapproved workflow")
+            with self.assertRaisesRegex(ValueError, "unapproved workflow"):
+                self.call(completed_frozen=cap)
+
     def test_wrong_election_missing_original_and_object_tamper_fail_before_lookup(self):
         with self.assertRaisesRegex(ValueError, "elected retained"):
             self.call(expected_metadata_build_key="sha256:" + "0" * 64)

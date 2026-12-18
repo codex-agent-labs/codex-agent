@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 from ci.tests.test_sdk_gradle_dependency_seed import CENTRAL_429, VERIFICATION, bootstrap
@@ -24,6 +25,23 @@ class WorkerVerdictTest(unittest.TestCase):
             self.assertIn("steps.worker_setup.outcome",action)
             self.assertIn("steps.execute.outcome",action)
             self.assertIn("steps.identity.outcome",action)
+
+    def test_qualified_maven_worker_exposes_only_confirmed_transport_exit_to_runner(self):
+        root = Path(__file__).resolve().parents[2] / ".github/actions"
+        action = (root / "sdk-core-maven-worker/action.yml").read_text()
+        report = action.split("    - name: Report the failed worker stage", 1)[1]
+        script = textwrap.dedent(report.split("      run: |\n", 1)[1])
+        for fetch, status, expected in (("transport", "75", 75), ("none", "75", 0), ("transport", "", 0)):
+            env = dict(os.environ, KEY="sha256:"+"a"*64, IDENTITY="success", SETUP="success", ANDROID="skipped",
+                       SEED="skipped", FETCH=fetch, FETCH_EXIT=status, EXECUTION="failure", RETRY="skipped")
+            result = subprocess.run(["bash", "-ec", script], env=env, text=True, capture_output=True)
+            self.assertEqual(expected, result.returncode, result.stderr)
+            self.assertIn(f"skipped skipped {fetch} failure skipped", result.stdout)
+        self.assertIn("steps.execute.outputs.fetch_exit", report)
+        self.assertIn("fetch_exit=75", action.split("if error.returncode == 75:", 1)[1].split("raise", 1)[0])
+        adapter = (root / "hydrated-evidence-cache/action.yml").read_text()
+        for field in ("fetch", "fetch_exit"):
+            self.assertIn(f"\n  {field}:\n", adapter)
 
     def test_secondary_diagnostics_failure_cannot_be_hidden_by_upload_failure(self):
         action=(Path(__file__).resolve().parents[2]/".github/actions/sdk-native-metadata-worker/action.yml").read_text()
