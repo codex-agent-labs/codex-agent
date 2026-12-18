@@ -360,7 +360,7 @@ runs:
         STATE_WAVE: ${{ inputs.product == 'runtime' && inputs.wave || '0' }}
         SDK_STATE_WAVE: ${{ inputs.product != 'runtime' && inputs.wave || '' }}
         PLAN_ID: ${{ inputs.plan-id }}
-        PLAN_PATH: ${{ steps.captured.outputs.plan-path }}
+        PLAN_PATH: ${{ inputs.plan-directory || 'build/runtime-plan' }}/impact-plan.json
         TRUSTED_WORKFLOW_SHA: ${{ inputs.trusted-workflow-sha }}
       run: |
         python3 -B - <<'PY'

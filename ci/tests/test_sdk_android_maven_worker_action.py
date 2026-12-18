@@ -1,5 +1,6 @@
 """Check the Android Maven composite's pre-setup boundary and shell routing."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -72,6 +73,22 @@ class AndroidMavenWorkerActionTest(unittest.TestCase):
             script = self.script(marker)
             for name in ("BINARY_ORIGINAL_WORKFLOW_PATH", "BINARY_ORIGINAL_JOB_NAME"):
                 self.assertIn(f"'{name}': os.environ['{name}']", script)
+
+    def test_identity_reads_plan_with_its_own_imports_before_setup(self):
+        source = self.script("id: identity").split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(sys, "path", [str(ROOT / "ci"), *sys.path]), \
+                patch("native_wrappers.host_classifier", return_value="linux-x64"):
+            plan = Path(temporary).resolve() / "impact-plan.json"
+            plan.write_text(json.dumps({"validationTree": "b" * 40}, indent=2))
+            for phase in ("binary", "package"):
+                row = dict(product="sdk", component="sdk-android", phase=phase, target="android",
+                           buildKey=KEY, runner="ubuntu-24.04", runnerOs="Linux", runnerArch="X64")
+                env = dict(PLAN=str(plan), TREE="c" * 40, PHASE=phase, BUILD_KEY=KEY,
+                           REQUIRED="true", MATRIX=json.dumps({"include": [row]}))
+                with self.subTest(phase=phase), patch.dict(os.environ, env, clear=True), \
+                        self.assertRaisesRegex(ValueError, "source tree differs from the authenticated plan"):
+                    exec(compile(source, "android-maven-identity", "exec"), {})
 
     def test_binary_original_context_and_upload_outputs_require_success(self):
         self.assertLess(self.action.index("- id: identity"), self.action.index("- id: context"))
