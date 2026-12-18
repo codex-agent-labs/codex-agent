@@ -90,6 +90,27 @@ class MetadataForwardingTest(unittest.TestCase):
             self.assertEqual(request_bytes, canonical_json_bytes(request))
             self.assertIs(result, actual)
 
+    def test_checkpoint_metadata_only_suppresses_host_recovery_when_present_in_replayed_request(self):
+        rust = products.PhaseInstanceId("sdk", "rust", "metadata", "desktop")
+        row = products._identity_record(rust)
+        verify = object()
+        for available in ([], [row]):
+            request = dict(requested=[row], availableObjects=available, artifactRoot=str(self.root))
+            cap = SimpleNamespace(completed_phases=lambda: (rust,),
+                                  check_request=lambda value: (rust,) if row in value["availableObjects"] else ())
+            with self.subTest(available=available), \
+                    patch("sdk_native_metadata_workflow.completed_validation_recovery",
+                          return_value={"verify": verify}) as recovery, \
+                    patch.object(products, "plan_reuse_wave") as planner:
+                products._plan_with_sdk_tooling(request, {}, completed_frozen=cap, apple_package_origin={},
+                                                completed_native_runtime_projection_provider=None)
+                if available:
+                    recovery.assert_not_called()
+                    self.assertNotIn("completed_sdk_validation_projection_provider", planner.call_args.kwargs)
+                else:
+                    recovery.assert_called_once_with(cap, request, {}, {})
+                    self.assertIs(verify, planner.call_args.kwargs["completed_sdk_validation_projection_provider"])
+
     def test_sdk_selection_forwards_admissions_only_to_inspection_and_preserves_plan_bytes(self):
         validated = {"fixture": "mocked validated plan"}
         selection = {"fixture": "mocked selected inputs"}

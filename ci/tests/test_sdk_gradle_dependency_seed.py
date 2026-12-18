@@ -511,7 +511,7 @@ VERIFICATION = ("FAILURE: Build failed with an exception.\n> Could not resolve a
 class StrictOnlineSeedTest(unittest.TestCase):
     """The shared mirror-first runner every online dependency seed uses (9.5.8, S73)."""
 
-    def run_seed(self, outputs, command=None, clock=None, route=None):
+    def run_seed(self, outputs, command=None, clock=None, route=None, *, environment=None):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         destination = Path(temporary.name).resolve() / 'seed'
@@ -539,7 +539,7 @@ class StrictOnlineSeedTest(unittest.TestCase):
                 patch.object(bootstrap.time, 'sleep') as sleep, patch('sys.stderr', stderr), \
                 patch.object(bootstrap.time, 'monotonic', side_effect=clock or (lambda: 0.0)):
             try:
-                bootstrap.run_strict_online_seed(command, cwd=destination.parent, environment={},
+                bootstrap.run_strict_online_seed(command, cwd=destination.parent, environment=environment or {},
                                                  destination=destination, failure='Seed failed')
                 error = None
             except ValueError as raised:
@@ -555,6 +555,39 @@ class StrictOnlineSeedTest(unittest.TestCase):
         self.assertNotIn('storage-download.googleapis.com', Path(bootstrap.__file__).read_text().split(
             'def run_strict_online_seed')[1].split('def _run_online_seed')[0])
 
+    def test_restored_module_cache_still_runs_strict_seed_and_only_refills_on_miss(self):
+        hint = {'CODEX_SDK_MODULE_CACHE_RESTORED': 'true'}
+        command = ['./gradlew', 'resolveSdkBuildDependencies', '--dependency-verification=strict']
+        offline = [*command, '--offline']
+        miss = 'FAILURE: Build failed\n> No cached version of a:b:1 available for offline mode.\n'
+        plugin = ("FAILURE: Build failed\nPlugin [id: 'a', version: '1'] was not found in any of the following sources:\n"
+                  "(could not resolve plugin artifact 'a:a.gradle.plugin:1')")
+        for outputs, expected in ((['ok'], [offline]), ([miss, 'ok'], [offline, command]),
+                                  ([plugin, 'ok'], [offline, command])):
+            calls, _, delays, error, _, folder = self.run_seed(outputs, command, environment=hint)
+            self.assertIsNone(error)
+            self.assertEqual(expected, calls)
+            self.assertFalse(delays)
+            if len(outputs) > 1:
+                self.assertEqual(outputs[0], (folder / 'gradle-offline.log').read_text())
+        for fatal in (VERIFICATION + miss, 'FAILURE: Build failed\nbroken metadata', 'No cached version',
+                      miss + 'There were failing tests', miss + 'x' * bootstrap._SEED_LOG_SCAN_BYTES):
+            calls, _, delays, error, _, _ = self.run_seed([fatal], command, environment=hint)
+            self.assertIsInstance(error, ValueError)
+            self.assertEqual([offline], calls)
+            self.assertFalse(delays)
+        self.assertEqual([command], self.run_seed(['ok'], command)[0])
+        other = ['./gradlew', 'resolveSdkAndroidDependencies', '--dependency-verification=strict']
+        self.assertEqual([other], self.run_seed(['ok'], other, environment=hint)[0])
+
+    def test_only_a_read_only_worker_module_cache_hit_requests_the_offline_seed(self):
+        action = (Path(__file__).resolve().parents[2] / '.github/actions/setup-kmp/action.yml').read_text()
+        trigger = action.split("CODEX_SDK_MODULE_CACHE_RESTORED=true")[0].rsplit("    - ", 1)[1]
+        self.assertIn("inputs.product-worker == 'true'", trigger)
+        self.assertIn("inputs.cache-read-only == 'true'", trigger)
+        self.assertIn("steps.gradle-main-read.outputs.cache-hit == 'true'", trigger)
+        self.assertIn('CODEX_SDK_MODULE_CACHE_RESTORED=true', action)
+
     def test_a_refused_seed_alternates_between_the_mirror_route_and_central(self):
         calls, _, delays, error, _, destination = self.run_seed([CENTRAL_429, MIRROR_503, 'ok'])
         self.assertIsNone(error)
@@ -563,6 +596,44 @@ class StrictOnlineSeedTest(unittest.TestCase):
         self.assertEqual(calls[0], calls[2])
         self.assertEqual(['gradle-attempt-1.log', 'gradle-attempt-2.log', 'gradle.log'],
                          sorted(path.name for path in destination.glob('gradle*.log')))
+
+    def test_large_seed_retries_tail_refusal_but_cannot_authorize_relay(self):
+        refusal = 'x' * (3 * 1024 * 1024 - len(CENTRAL_429)) + CENTRAL_429
+        calls, _, delays, error, _, folder = self.run_seed([refusal, 'ok'])
+        self.assertIsNone(error)
+        self.assertEqual([5], delays)
+        self.assertEqual([*calls[0], '-Dhttps.proxyHost=127.0.0.1'], calls[1])
+        self.assertEqual(refusal, (folder / 'gradle-attempt-1.log').read_text())
+        for first in (refusal, CENTRAL_429):
+            with self.subTest(first_size=len(first)), patch.object(bootstrap, '_SEED_REFUSAL_DELAYS', (60,)):
+                calls, _, _, error, _, _ = self.run_seed([first, MIRROR_503 if first == refusal else refusal])
+                self.assertEqual(2, len(calls))
+                self.assertIs(type(error), ValueError)
+
+    def test_large_seed_stops_on_early_or_split_failed_check_despite_tail_refusal(self):
+        for marker in ('Dependency verification failed', 'verification-metadata',
+                       'There were failing tests', 'tests completed, 12 failed',
+                       'tests completed, ' + '1' * 70000 + ' failed'):
+            # Split each marker across a 64 KiB read boundary, well before the retained tail.
+            text = 'x' * (64 * 1024 - 10) + marker + '\n' + 'padding\n' * (384 * 1024) + CENTRAL_429
+            with self.subTest(marker=marker[:30]):
+                calls, _, delays, error, _, _ = self.run_seed([text, 'ok'])
+                self.assertIs(type(error), ValueError)
+                self.assertEqual(1, len(calls))
+                self.assertEqual([], delays)
+
+    def test_large_offline_miss_can_refill_but_never_hide_a_failed_check_or_allow_relay(self):
+        command = ['./gradlew', 'resolveSdkBuildDependencies', '--dependency-verification=strict']
+        hint = {'CODEX_SDK_MODULE_CACHE_RESTORED': 'true'}
+        miss = 'padding\n' * (384 * 1024) + 'FAILURE: Build failed\nNo cached version of a:b:1 available for offline mode.\n'
+        with patch.object(bootstrap, '_SEED_REFUSAL_DELAYS', (60,)):
+            calls, _, delays, error, _, _ = self.run_seed([miss, CENTRAL_429, MIRROR_503], command, environment=hint)
+        self.assertEqual([[*command, '--offline'], command], calls[:2])
+        self.assertEqual([5], delays)
+        self.assertIs(type(error), ValueError)
+        calls, _, _, error, _, _ = self.run_seed([VERIFICATION + miss, 'ok'], command, environment=hint)
+        self.assertEqual([[*command, '--offline']], calls)
+        self.assertIs(type(error), ValueError)
 
     def test_s92_s94_missing_at_central_refreshes_once_through_the_verified_route(self):
         missing = ("FAILURE: Build failed with an exception.\n"
@@ -581,7 +652,11 @@ class StrictOnlineSeedTest(unittest.TestCase):
                 self.assertRegex(str(error), 'after 3 attempts')
                 self.assertEqual(calls[0], calls[2])
                 self.assertLessEqual(sum(delays), 40)
-        for other in (VERIFICATION + missing, missing.replace('apache.org/', 'apache.org.invalid/'),
+        calls, _, delays, error, _, _ = self.run_seed([VERIFICATION + missing, 'ok'])
+        self.assertIsNotNone(error)
+        self.assertEqual([calls[0]], calls)
+        self.assertFalse(delays)
+        for other in (missing.replace('apache.org/', 'apache.org.invalid/'),
                       missing.replace('Searched in the following locations:', 'Other output:')):
             calls, _, delays, _, _, _ = self.run_seed([other] * 3)
             self.assertEqual([calls[0]] * 3, calls)
@@ -597,16 +672,15 @@ class StrictOnlineSeedTest(unittest.TestCase):
         self.assertIn("  | FAILURE: Build failed", stderr)
         self.assertNotIn("\n::", stderr)
 
-    def test_a_failure_on_the_mirror_route_is_never_final(self):
+    def test_a_missing_module_on_the_mirror_route_is_never_final(self):
         missing = CENTRAL_429.replace('Could not GET', 'Could not find')
         missing = missing.split('   > ')[0] + '   > Could not find a:b:1.\n'
         self.assertFalse(bootstrap._seed_refused_fetch(missing))
-        for other in (missing, VERIFICATION):
-            outputs = [CENTRAL_429, other] * 4 + ['ok']
-            calls, _, delays, error, _, _ = self.run_seed(outputs)
-            self.assertIsNone(error)
-            self.assertEqual([5, 120, 5, 300, 5, 300, 5, 300], delays)
-            self.assertEqual(calls[0], calls[-1])
+        outputs = [CENTRAL_429, missing] * 4 + ['ok']
+        calls, _, delays, error, _, _ = self.run_seed(outputs)
+        self.assertIsNone(error)
+        self.assertEqual([5, 120, 5, 300, 5, 300, 5, 300], delays)
+        self.assertEqual(calls[0], calls[-1])
 
     def test_a_route_that_cannot_start_still_asks_central(self):
         class Broken:
@@ -673,11 +747,17 @@ class StrictOnlineSeedTest(unittest.TestCase):
         self.assertEqual([('GET', base + 'b.pom')] + [('GET', origin + name) for name in
             ('missing.pom', 'only.pom', 'refused.pom') for origin in (base, central)], asked)
 
-    def test_verification_and_other_failures_keep_two_short_repeats(self):
-        calls, _, delays, error, _, _ = self.run_seed([VERIFICATION] * 3)
-        self.assertRegex(str(error), r'^Seed failed after 3 attempts; see ')
-        self.assertEqual([10, 30], delays)
-        self.assertEqual(3, len(calls))
+    def test_verification_or_test_failure_is_final_even_on_a_mirror(self):
+        for prefix in ([], [CENTRAL_429]):
+            for refusal in (VERIFICATION, VERIFICATION + CENTRAL_429,
+                            VERIFICATION + 'x' * bootstrap._SEED_LOG_SCAN_BYTES,
+                            'There were failing tests\n' + CENTRAL_429):
+                with self.subTest(mirror=bool(prefix), size=len(refusal)):
+                    calls, _, delays, error, _, folder = self.run_seed([*prefix, refusal, 'ok'])
+                    self.assertIsNotNone(error)
+                    self.assertEqual(len(prefix) + 1, len(calls))
+                    self.assertEqual([5] if prefix else [], delays)
+                    self.assertEqual(refusal, (folder / 'gradle.log').read_text())
 
     def test_unverified_commands_are_refused_before_any_launch(self):
         with tempfile.TemporaryDirectory() as temporary, \

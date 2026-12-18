@@ -249,11 +249,8 @@ def capture_android_firebase_evidence(
         name = f"codex-agent-ci-android-firebase-{producer['commit']}"
         artifacts = products.paginated_items(
             f"{api}/runs/{producer['runId']}/artifacts", "artifacts", token)
-        selected = [value for value in artifacts if type(value) is dict
-                    and value.get("name") == name and value.get("expired") is False]
-        if len(selected) != 1:
-            raise ValueError("Protected Firebase upload is missing or ambiguous")
-        listed = selected[0]
+        listed, _, observation = upload_locator._successful_upload(artifacts, name, upload_locator.FIREBASE_JOB,
+            producer, observation, trusted_workflow_sha, trusted_android_workflow_sha, token)
         artifact_id = require_integer(listed.get("id"), "Firebase artifact ID", 1)
         artifact_sha256 = require_sha256(listed.get("digest"), "Firebase artifact digest")
         artifact_size = require_integer(listed.get("size_in_bytes"), "Firebase artifact bytes", 1)

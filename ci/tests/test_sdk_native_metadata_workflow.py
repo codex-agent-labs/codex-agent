@@ -775,6 +775,18 @@ class SdkNativeMetadataCliTest(unittest.TestCase):
         self.argv = [part for name, value in self.values.items()
                      for part in ("--" + names.get(name, name.replace("_", "-")), str(value))]
 
+    def test_s104_transport_exhaustion_survives_the_native_controller(self):
+        from products.gradle_bootstrap import FetchExhausted
+        with tempfile.TemporaryDirectory() as folder:
+            key=self.values["expected_build_key"]
+            output=Path(folder)/"output"
+            with patch.dict(os.environ, BUILD_KEY=key, GITHUB_OUTPUT=str(output)), \
+                    patch.object(workflow,"execute",side_effect=FetchExhausted("HTTP 429")), \
+                    redirect_stderr(io.StringIO()) as log:
+                self.assertEqual(75,workflow.main(self.argv))
+            self.assertEqual("fetch=transport\n",output.read_text())
+            self.assertIn("fetch-exhausted "+key+"\n",log.getvalue())
+
     def test_cli_forwards_only_fixed_inputs_and_environment_token(self):
         with patch.dict(os.environ, {"GITHUB_TOKEN": "synthetic token"}, clear=True), \
                 patch.object(workflow, "execute") as execute:

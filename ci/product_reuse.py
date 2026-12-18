@@ -1191,7 +1191,8 @@ def _runtime_prior_workflow_sha(run, current_sha):
                              "5c52f2cb1e7feff2e85f2cd5f59878be63035db4",
                              "042e1f7db14654f7b88646efe05c97a3c52a1f94",
                              # S104, PR 40 originals from run 49972354481.
-                             "4ade5f1cf6ee2233962f10d2f24a5d46dbeca16a")):
+                             "4ade5f1cf6ee2233962f10d2f24a5d46dbeca16a",
+                             "fd3268ca9e03924c74c706bb7add6f90cd9dcdca")):
         try:
             _require_ci_workflow_reference(run,
                 f"codex-agent-labs/codex-agent/.github/workflows/product-validation.yml@{sha}", sha)
@@ -4676,13 +4677,16 @@ def _plan_with_sdk_tooling(request, tooling, *, apple_policy=None, apple_package
                 kwargs["sdk_javascript_index_projection"] = javascript_indexes
         completed = kwargs.get("completed_frozen")
         if (completed is not None and tooling is not None and apple_package_origin is not None
-                and "completed_sdk_validation_projection_provider" not in kwargs
-                and any(sdk_validation_dependencies(identity) and identity not in completed.completed_phases()
-                    for identity in _dependency_closure(tuple(_identity(row) for row in request["requested"])))):
-            from sdk_native_metadata_workflow import completed_validation_recovery
-            recovery = completed_validation_recovery(completed, request, tooling, apple_package_origin)
-            if recovery is not None:
-                kwargs["completed_sdk_validation_projection_provider"] = recovery["verify"]
+                and "completed_sdk_validation_projection_provider" not in kwargs):
+            # A same-run checkpoint can contain metadata built after discovery.
+            # Only candidates authenticated for this request can skip host recovery.
+            closure = _dependency_closure(tuple(_identity(row) for row in request["requested"]))
+            metadata = {identity for identity in closure if sdk_validation_dependencies(identity)}
+            if metadata and not metadata.issubset(completed.check_request(request)):
+                from sdk_native_metadata_workflow import completed_validation_recovery
+                recovery = completed_validation_recovery(completed, request, tooling, apple_package_origin)
+                if recovery is not None:
+                    kwargs["completed_sdk_validation_projection_provider"] = recovery["verify"]
         result = plan_reuse_wave(invocation,
             **({"sdk_apple_package_admission_factory": factory} if factory is not None else {}), **kwargs)
     if apple_package_origin is not None and needs_package and apple_policy is not None:
@@ -7673,6 +7677,29 @@ def _native_collection_rows(operation, selected):
         yield ordered()
 
 
+def _require_failed_sdk_upload(producer, uploads, name, key, token, workflow_sha, child_workflow):
+    """Discard an older duplicate only with proof that its worker failed."""
+    observation, = _observe_ci_producer_jobs({"resume": producer},
+        jobs_by_phase={"resume": "product-validation / product-resume"},
+        trusted_workflow_sha=workflow_sha, token=token)
+    run = observation["run"]
+    if child_workflow:
+        _require_ci_workflow_reference(run,
+            f"{producer['repository']}/{child_workflow}@{workflow_sha}", workflow_sha)
+    jobs = _matching_ci_jobs(observation["jobs"], name, expected_build_key=key)
+    if len(jobs) != 1 or len(uploads) != 1:
+        raise ValueError("SDK worker has ambiguous prior uploads without a pinned handoff")
+    job, = jobs
+    upload, = uploads
+    origin = {"id": producer["runId"], "head_sha": run["head_sha"]}
+    if (job.get("status") != "completed" or job.get("conclusion") not in {"failure", "cancelled", "timed_out"}
+            or job.get("run_attempt") != producer["runAttempt"] or job.get("run_id") != producer["runId"]
+            or job.get("head_sha") != run["head_sha"] or type(upload.get("workflow_run")) is not dict
+            or any(upload["workflow_run"].get(field) != value for field, value in origin.items())):
+        raise ValueError("SDK worker has ambiguous prior uploads without a pinned handoff")
+    _require_artifact_job_window(observation, job["name"], upload)
+
+
 @measured
 def collect_runtime_workers(
     plan_path: Path, discovery_root: Path, state_root: Path | None, destination: Path, *,
@@ -7829,19 +7856,31 @@ def collect_runtime_workers(
                         older = [item for item in artifacts if isinstance(item, dict)
                                  and item.get("name") == f"{prefix}-attempt-{attempt}"]
                         if older:
+                            if candidates:
+                                _require_failed_sdk_upload({**producer, "runAttempt": attempt}, older,
+                                    job_name, ready["buildKey"], token, trusted_workflow_sha, sdk_worker_workflow_path)
+                                continue
                             candidates, artifact_name = older, f"{prefix}-attempt-{attempt}"
                             original_producer = {**producer, "runAttempt": attempt}
                             row["artifactName"] = artifact_name
-                            break
                 if product == "sdk" and (original_producer != producer or resume_producer != producer):
                     original_workflow_sha = retained_worker["workflow_sha"] if retained_worker else trusted_workflow_sha
                     workflow_policy = ({"trusted_workflows_by_phase": {"worker": {
                         "path": sdk_worker_workflow_path, "sha": original_workflow_sha}}}
                         if sdk_worker_workflow_path is not None else {"trusted_workflow_sha":
                             original_workflow_sha})
-                    original_observed = _observe_ci_producer_jobs({"worker": original_producer},
+                    carried = retained_worker is None and original_producer != producer
+                    original_observed = _observe_ci_producer_jobs({"worker": producer if carried else original_producer},
                         jobs_by_phase={"worker": job_name}, token=token, **workflow_policy,
                         build_keys_by_phase={"worker": ready["buildKey"]})
+                    if carried:
+                        from sdk_apple_upload_locator import resolve_job_origin
+                        execution, original_observed[0] = resolve_job_origin(producer, original_observed[0],
+                            job=job_name, trusted_workflow_sha=trusted_workflow_sha, token=token,
+                            expected_build_key=ready["buildKey"],
+                            workflow_path=sdk_worker_workflow_path or ".github/workflows/product-validation.yml")
+                        if execution != original_producer:
+                            raise ValueError("SDK worker upload differs from its actual execution attempt")
                     original_jobs = original_observed[0]["jobs"]
                     row["originalObservation"] = original_observed
                 matrix_key = ready["buildKey"] if product == "sdk" else None
@@ -7867,8 +7906,20 @@ def collect_runtime_workers(
                     signer_observation = (retained_attestation["observed"] if retained_attestation else
                                           observed if retained_validation else original_observed)
                     signer_job = f"product-validation / sdk-apple-validation-attestation-{instance.target}"
-                    signer_jobs = [item for item in (retained_attestation["observed"][0]["jobs"] if retained_attestation else
-                                   current_jobs if retained_validation else original_jobs)
+                    if (retained_attestation is None and producer["runAttempt"] > 1
+                            and original_producer != producer):
+                        # A signer can finish in a later attempt than its worker
+                        # and itself be retained when the collector is repeated.
+                        from sdk_apple_upload_locator import resolve_job_origin
+                        signer_observation = _observe_ci_producer_jobs({"attestation": producer},
+                            jobs_by_phase={"attestation": signer_job}, token=token,
+                            trusted_workflow_sha=trusted_workflow_sha)
+                        signer_producer, signer_observation[0] = resolve_job_origin(
+                            producer, signer_observation[0], job=signer_job,
+                            trusted_workflow_sha=trusted_workflow_sha, token=token)
+                        if not retained_validation and signer_producer["runAttempt"] < original_producer["runAttempt"]:
+                            raise ValueError("Apple signer predates its validation worker")
+                    signer_jobs = [item for item in signer_observation[0]["jobs"]
                                    if item.get("name") == signer_job]
                     signer_failed = (len(signer_jobs) != 1 or signer_jobs[0].get("conclusion") != "success"
                         or signer_jobs[0].get("run_id") != signer_producer["runId"]
@@ -10819,6 +10870,10 @@ def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
             observed = _observe_ci_producer_jobs({f"ios-{phase}": producer},
                 jobs_by_phase={f"ios-{phase}": job}, build_keys_by_phase={f"ios-{phase}": build_key},
                 trusted_workflow_sha=trusted_workflow_sha, token=token)
+            if bootstrap and retained_validation is None:
+                from sdk_apple_upload_locator import resolve_job_origin
+                producer, observed[0] = resolve_job_origin(producer, observed[0], job=job,
+                    trusted_workflow_sha=trusted_workflow_sha, token=token, expected_build_key=build_key)
         matching = _matching_ci_jobs(observed[0]["jobs"], job, expected_build_key=build_key)
         if retained_validation is not None and matching[0].get("id") != retained_validation["job_id"]:
             raise ValueError("Apple retained validation differs from its reviewed successful job")

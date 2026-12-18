@@ -445,3 +445,31 @@ runs:
         include-hidden-files: true
         compression-level: 0
         retention-days: 90
+    - name: Report transfer status after failure
+      if: ${{ failure() }}
+      shell: bash
+      env:
+        CAPTURED: ${{ steps.captured.outcome }}
+        COLLECT: ${{ steps.collect.outcome }}
+        WAVE_FAILED: ${{ steps.collect.outputs.wave_failed }}
+        STATE_FIRST: ${{ steps.upload-first.outcome }}
+        STATE_RETRY: ${{ steps.upload-retry.outcome }}
+        STATE: ${{ steps.upload.outcome }}
+        CONTROLS: ${{ steps.controls.outcome }}
+        CONTROLS_FIRST: ${{ steps.upload_controls_first.outcome }}
+        CONTROLS_RETRY: ${{ steps.upload_controls_retry.outcome }}
+        ROUTING: ${{ steps.routing.outcome }}
+        DIAGNOSTICS_FIRST: ${{ steps.upload-artifact-2.outcome }}
+        DIAGNOSTICS_RETRY: ${{ steps.upload-artifact-2-retry.outcome }}
+      run: |
+        status='failure skipped'
+        # Failure diagnostics never authorize a retry of the underlying check.
+        if [[ "$CAPTURED:$COLLECT:$WAVE_FAILED" == success:success:false ]]; then
+          if [[ "$STATE_FIRST:$STATE_RETRY:$CONTROLS:$ROUTING" == failure:failure:skipped:skipped ||
+                "$STATE:$CONTROLS:$CONTROLS_FIRST:$CONTROLS_RETRY:$ROUTING" == success:success:failure:failure:skipped ||
+                ( "$CONTROLS" == skipped || "$CONTROLS" == success ) &&
+                "$STATE:$ROUTING:$DIAGNOSTICS_FIRST:$DIAGNOSTICS_RETRY" == success:success:failure:failure ]]; then
+            status='success failure'
+          fi
+        fi
+        printf 'transfer-%s collect-runtime-wave %s\n' ended "$status"

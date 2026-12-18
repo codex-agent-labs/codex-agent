@@ -87,7 +87,8 @@ def verify_completed_facade_metadata(envelope, validation_envelopes, *, plan, di
     consumer = product_reuse._consumer(elected.plan, environ)["producer"]
     completed_frozen.check_consumer({"kind": "ci", "producer": consumer})
     workflow, origin = trusted_workflow_sha, None
-    if receipt["producer"] != consumer:
+    from ci.sdk_facade_original_inputs import _same_campaign_original
+    if not _same_campaign_original(receipt, consumer, trusted_workflow_sha, token):
         origin = retained_core_origin("metadata", receipt["buildKey"], consumer)
         if (origin is None or origin["producer"] != receipt["producer"]
                 or origin["artifact_id"] != caller["artifactId"]

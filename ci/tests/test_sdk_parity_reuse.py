@@ -65,13 +65,16 @@ class GitHub:
                       "pull_requests": [{"number": 33, "base": {"sha": BASE_SHA, "ref": "main"},
                                          "head": {"sha": RUN_HEAD, "ref": "phase95/0"}}],
                       "repository": dict(repo), "head_repository": dict(repo)}]
+        self.runs[0]["run_started_at"] = "2026-11-20T10:00:00Z"
         self.attempt_runs = {}
         self.artifacts = [
             {"id": 71, "name": reuse.PARITY_PREFIX + TREE, "expired": False, "workflow_run": {"id": RUN},
              "digest": "sha256:" + "7" * 64, "created_at": "2026-11-20T12:30:00Z"},
             {"id": 72, "name": reuse.PLAN_PREFIX + TREE, "expired": False, "workflow_run": {"id": RUN},
-             "digest": "sha256:" + "8" * 64}]
-        self.jobs = {2: [self.job("success")], 1: []}
+             "digest": "sha256:" + "8" * 64, "created_at": "2026-11-20T10:30:00Z"}]
+        plan_job = dict(self.job("success"), id=80, name="product-validation / plan",
+            started_at="2026-11-20T10:00:00Z", completed_at="2026-11-20T11:00:00Z")
+        self.jobs = {2: [self.job("success"), plan_job], 1: []}
         self.plan = plan_archive()
         self.tested = {"sha": COMMIT, "tree": {"sha": TREE}, "parents": [{"sha": BASE_SHA}, {"sha": RUN_HEAD}]}
         self.association = {
@@ -90,7 +93,8 @@ class GitHub:
 
     def job(self, conclusion, window=JOB_WINDOW):
         return {"id": 90, "name": reuse.PARITY_JOB, "status": "completed", "conclusion": conclusion,
-                "run_id": RUN, "head_sha": RUN_HEAD, "started_at": window[0], "completed_at": window[1]}
+                "run_id": RUN, "run_attempt": 2, "head_sha": RUN_HEAD,
+                "started_at": window[0], "completed_at": window[1]}
 
     def association_fetch(self, path):
         self.reads.append(path)
@@ -121,8 +125,9 @@ class GitHub:
         if url.startswith(f"{API}/actions/workflows/ci.yml/runs?"):
             self.query = url
             return {"workflow_runs": deepcopy(self.runs)}
-        if url == f"{API}/actions/runs/{RUN}/artifacts?per_page=100":
-            return {"artifacts": deepcopy(self.artifacts)}
+        if url.startswith(f"{API}/actions/runs/{RUN}/artifacts?per_page=100"):
+            page = int(url.rsplit("&page=", 1)[1]) if "&page=" in url else 1
+            return {"artifacts": deepcopy(self.artifacts[100 * (page-1):100 * page])}
         raise AssertionError(url)
 
     def list_jobs(self, url):
@@ -156,11 +161,47 @@ class CandidateTest(unittest.TestCase):
 
     def test_wrong_attempt_is_never_used(self):
         github = GitHub()
-        github.jobs = {2: [github.job("success", ("2026-11-20T14:00:00Z", "2026-11-20T15:00:00Z"))],
-                       1: [github.job("success")]}
+        github.jobs[2][0] = github.job("success", ("2026-11-20T14:00:00Z", "2026-11-20T15:00:00Z"))
+        github.jobs[1] = [dict(job, run_attempt=1) for job in GitHub().jobs[2]]
+        # A newer execution supersedes the older upload even if both jobs succeeded.
+        self.assertEqual([], github.candidates())
+        github.jobs[1] = []
+        self.assertEqual([], github.candidates())
+
+    def test_select_parity_and_plan_only_from_successful_windows(self):
+        github = GitHub()
+        github.artifacts += [dict(row, id=row["id"] - 10, created_at="2026-11-20T08:00:00Z")
+                             for row in github.artifacts]
         policy, = github.candidates()
-        self.assertEqual(1, policy["producer"]["runAttempt"])  # the attempt whose window holds the upload
-        github.jobs = {2: [github.job("success", ("2026-11-20T14:00:00Z", "2026-11-20T15:00:00Z"))], 1: []}
+        self.assertEqual((71, 90, 2), (policy["artifactId"], policy["jobId"], policy["producer"]["runAttempt"]))
+        github.jobs[2][0].update(conclusion="failure")
+        github.jobs[1] = [github.job("success")]
+        self.assertEqual([], github.candidates())
+
+    def test_projected_parity_uses_original_job_id_and_attempt(self):
+        github = GitHub()
+        github.runs[0]["run_started_at"] = "2026-11-20T14:00:00Z"
+        github.attempt_runs[1] = dict(github.runs[0], run_started_at="2026-11-20T10:00:00Z", run_attempt=1)
+        github.jobs[1] = [dict(job, run_attempt=1, id=job["id"] - 5) for job in github.jobs[2]]
+        policy, = github.candidates()
+        self.assertEqual((85, 1), (policy["jobId"], policy["producer"]["runAttempt"]))
+        github.jobs[1][0].update(conclusion="failure")
+        self.assertEqual([], github.candidates())
+
+    def test_third_attempt_reads_all_pages_and_checks_plan_identity(self):
+        github = GitHub()
+        github.runs[0]["run_attempt"] = 3
+        github.jobs[3] = [dict(job, run_attempt=3) for job in github.jobs[2]]
+        github.artifacts = [dict(row, id=row["id"] - k, created_at="2026-11-20T08:00:00Z")
+                            for k in (10, 20) for row in github.artifacts] + [
+                                dict(id=k, name="other", expired=False) for k in range(100, 196)] + github.artifacts
+        policy, = github.candidates()
+        self.assertEqual(71, policy["artifactId"])
+        self.assertIn(f"{API}/actions/runs/{RUN}/artifacts?per_page=100&page=2", github.reads)
+        github.jobs[3][1]["conclusion"] = "failure"
+        self.assertEqual([], github.candidates())
+        github.jobs[3][1]["conclusion"] = "success"
+        github.artifacts[-1]["id"] = True
         self.assertEqual([], github.candidates())
 
     def test_failed_expired_or_out_of_window_results_are_rejected(self):

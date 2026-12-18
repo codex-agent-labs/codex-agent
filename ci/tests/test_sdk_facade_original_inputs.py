@@ -204,6 +204,50 @@ class OriginalFacadeInputsTest(unittest.TestCase):
             patch.object(inputs, "fresh_metadata_arguments", side_effect=arguments),
             patch.object(inputs, "verified_facade_metadata_inputs", side_effect=verified))
 
+    def test_relay_binds_original_execution_to_current_matrix_job_and_child(self):
+        import sdk_apple_upload_locator as relay
+        consumer = dict(self.producer, runAttempt=3)
+        sha = "d" * 40
+
+        def observe(producers, *, jobs_by_phase, trusted_workflows_by_phase, build_keys_by_phase, token):
+            phase, = producers
+            n = producers[phase]["runAttempt"]
+            seen.append((n, jobs_by_phase[phase], trusted_workflows_by_phase[phase], build_keys_by_phase[phase]))
+            run = dict(id=consumer["runId"], head_sha=consumer["commit"], run_attempt=n,
+                       run_started_at=f"2026-12-17T0{n}:00:00Z")
+            job = dict(id=100+n, run_id=run["id"], head_sha=run["head_sha"], run_attempt=n,
+                       name=f"{jobs_by_phase[phase]} ({build_keys_by_phase[phase]}, ...",
+                       status="completed", conclusion="success", started_at="2026-12-17T01:01:00Z",
+                       completed_at="2026-12-17T01:10:00Z")
+            if n == 3:
+                job.update(change)
+            return [dict(run=run, jobs=[job])]
+
+        cases = [("core", "validation", target) for target in SDK_FACADE_TARGETS]
+        cases.extend([("core", "metadata", "common"), ("android", "validation", "android"),
+                      ("android", "metadata", "android")])
+        with patch.object(relay.products, "_observe_ci_producer_jobs", side_effect=observe):
+            for kind, phase, target in cases:
+                seen, change = [], {}
+                receipt = dict(load_canonical_json_bytes(self.paths["common"].read_bytes()),
+                               component="sdk-"+kind, phase=phase, target=target)
+                stem = f"sdk-{kind}-{phase}"
+                child = f"sdk-{kind}-validation" if phase == "validation" else stem + "-validation"
+                job = f"product-validation / {stem}-{'wave' if kind == 'core' else 'result'} / {stem}-{target}"
+                with self.subTest(job=job):
+                    self.assertTrue(inputs._same_campaign_original(receipt, consumer, sha, "token"))
+                    self.assertEqual([(n, job, {"path": f".github/workflows/{child}.yml", "sha": sha},
+                                       receipt["buildKey"]) for n in (3, 2, 1)], seen)
+            for change in (dict(conclusion="failure"), dict(started_at="2026-12-17T03:01:00Z",
+                                                           completed_at="2026-12-17T03:10:00Z"),
+                           dict(started_at="2026-12-17T01:00:01Z"), dict(name="different")):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    inputs._same_campaign_original(receipt, consumer, sha, "token")
+            for changed in (dict(tree="a"*40), dict(commit="b"*40), dict(runAttempt=4)):
+                with self.subTest(changed=changed), self.assertRaises(ValueError):
+                    inputs._same_campaign_original(dict(receipt, producer=dict(self.producer, **changed)),
+                                                   consumer, sha, "token")
+
     def test_fresh_descriptor_uses_elected_eleven_without_metadata_receipt(self):
         with ExitStack() as stack:
             for mock in self.fresh_mocks():

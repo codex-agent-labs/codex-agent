@@ -4947,7 +4947,9 @@ jobs:
       candidateCommit: ${{ needs.plan.outputs.validation_commit }}
       ciRunId: ${{ github.run_id }}
       artifactName: ${{ inputs.sdkRecoveryOnly && needs.android-sdk-apk.outputs.artifact_name || needs.android.outputs.artifact_name }}
+      artifactId: ${{ needs.android-sdk-apk.outputs.artifact_id }}
       planArtifact: ${{ needs.plan.outputs.plan_artifact }}
+      planArtifactId: ${{ needs.plan.outputs.plan_id }}
       apkConsumer: ${{ inputs.sdkRecoveryOnly }}
     secrets:
       authority_read_token: ${{ secrets.REUSE_AUTHORITY_READ_TOKEN }}
@@ -9236,6 +9238,7 @@ jobs:
     timeout-minutes: 125
     outputs:
       artifact_name: ${{ steps.upload.outcome == 'success' && format('codex-agent-sdk-android-apk-{0}', needs.plan.outputs.validation_tree) || '' }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - id: checkout-81
         continue-on-error: true

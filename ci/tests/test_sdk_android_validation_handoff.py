@@ -120,6 +120,18 @@ class AndroidValidationHandoffTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fields are invalid"):
             self.call(fresh_validation={"validation_artifact_id": 701})
 
+    def test_repeated_metadata_requires_live_success_and_preserves_original_coordinates(self):
+        original = self.call()
+        coords = {k: v for k, v in original.items() if k != "validation_original_mode"}
+        self.verified.producer = dict(self.f.producer, runAttempt=self.f.producer["runAttempt"] + 1)
+        with patch("ci.sdk_facade_original_inputs._same_campaign_original", create=True,
+                   return_value=True) as live:
+            self.assertEqual(original, self.call(fresh_validation=coords))
+            live.assert_called_once()
+            live.side_effect = ValueError("newer failed worker")
+            with self.assertRaisesRegex(ValueError, "newer failed worker"):
+                self.call(fresh_validation=coords)
+
     def test_cli_writes_github_output_and_rejects_partial_fresh_coordinates(self):
         output = self.enterContext(tempfile.TemporaryDirectory(prefix="android-handoff-output-"))
         output = handoff.Path(output).resolve() / "github-output"

@@ -93,6 +93,7 @@ class RecoveryRehearsal(unittest.TestCase):
         self.authorities = {products._identity(r): r for r in self.request["phaseAuthorities"]}
         self.inventory = reuse._phase_git_inventories(ROOT, self.revision, PHASES)
         self.initial = deepcopy(self.request)
+        self.discovery = deepcopy(self.result)
         self.caps = {0: self.capability(0)}
         self.assertEqual(90, len(self.caps[0].check_request(self.request)))
         self.files = {}
@@ -105,6 +106,9 @@ class RecoveryRehearsal(unittest.TestCase):
         self.manifest = self.caps[0].verify_contract_handoff(self.contract,
             keyring=ROOT/"gradle/release/product-signing-keys.json", keys_directory=ROOT/"gradle/release/keys")
         self.base_dir = self.tmp/"resume"
+        self.sdk_source = self.tmp/"sdk-source.json"
+        write_canonical_json(self.sdk_source, self.parent["spec"]["sdkInputs"]["source"])
+        self.trust = products._release_trust(ROOT, self.revision, self.tmp)
         self.plan_file(self.base_dir)
         plan = products._validate_plan(self.base_dir/checkpoint.SOURCE_PLAN, ROOT, expected_revision=self.revision)
         self.assertEqual(set(PHASES), set(products._requested(plan)))
@@ -194,6 +198,28 @@ class RecoveryRehearsal(unittest.TestCase):
             plans[i] = self.files[i]
         return plans
 
+    def replay_discovery(self, cap):
+        # The collector re-plans discovery under today's authority before it
+        # advances the growing state. No projection is supplied by the fixture.
+        request = dict(self.initial, artifactRoot=str(self.tmp), repositoryRoot=str(ROOT))
+        evidence = dict(request["contractEvidence"], keyring=self.trust.keyring.relative_to(self.tmp).as_posix(),
+                        keysDirectory=self.trust.keys.relative_to(self.tmp).as_posix())
+        for key in ("attestation", "attestationSignature", "publicKey"):
+            evidence[key] = "contract-input/" + Path(evidence[key]).name
+        request["contractEvidence"] = evidence
+        tooling = dict(evidence=str(self.contract), publicKey=str(self.contract/"public-key.pub"),
+                       javaExecutable=str(self.sdk_source), requiredTrustDomain="release",
+                       keyring=None, keysDirectory=None)
+        env = dict(self.env, GITHUB_TOKEN="fixture", CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE=str(self.sdk_source),
+                   CODEX_AGENT_SDK_RUNTIME_VALIDATION_AUTHORIZATION="{}")
+        origin = products._apple_package_origin(self.base_dir/checkpoint.SOURCE_PLAN, ROOT, self.workflow, env)
+        with patch.object(native.CompletedFrozenReuse, "observe_extended_sdk"), \
+                patch("sdk_native_validation_workflow.capture_runtime_authorization"):
+            actual = products._plan_with_sdk_tooling(request, tooling, completed_frozen=cap, apple_package_origin=origin)
+        for expected, phase in zip(self.discovery["phases"], actual["phases"], strict=True):
+            self.assertEqual(expected, phase)
+        self.assertEqual(self.discovery, actual)
+
     def replay(self, cap):
         inputs = {i: dict(inventory=self.inventory[i], versions=self.request["versions"],
                           toolchain_profile_digest=a["toolchainProfileDigest"],
@@ -223,6 +249,7 @@ class RecoveryRehearsal(unittest.TestCase):
                               (91, 93, 94, 95, 96, 107, 108, 109, 110, 111, 112), strict=True):
             wave = row.wave
             cap = self.caps[PREVIOUS.get(wave, 0)]
+            self.replay_discovery(cap)
             if wave <= 12 or wave == 18:
                 self.replay(cap)
             elif wave == 13:
@@ -396,7 +423,8 @@ class RecoveryRehearsal(unittest.TestCase):
         self.assertEqual(len(self.receipts), report["retainedPhases"])
         self.assertEqual(len(self.receipts)-len(self.caps[previous].completed_phases()), report["newSdkObjectsRequiringQualification"])
         # Synthetic native subject. No issuer API or detached signature here.
-        proof = dict(controls=retained, members=[], originals=[])
+        proof = dict(controls=retained, members=[], originals=[],
+                     contractFiles=self.prior[0]["extension"]["proof"]["contractFiles"])
         for record in spec["completedPhases"]:
             i = products._identity(record)
             proof["members"].append(dict(sha256=record["objectSha256"]))

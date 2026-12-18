@@ -14,6 +14,7 @@ if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import product_reuse as products
+from sdk_apple_upload_locator import resolve_job_origin
 from products.inventory import (
     publish_regular_tree, read_regular_file_bytes, regular_file_inventory,
     require_integer, require_regular_directory, require_sha256, sha256_file,
@@ -53,6 +54,8 @@ def capture_apple_signing_preparation(plan_path, destination, *, target, artifac
         job = f"product-validation / sdk-apple-signing-prepare-{target}"
         observed = products._observe_ci_producer_jobs({"preparation": producer},
             jobs_by_phase={"preparation": job}, trusted_workflow_sha=trusted_workflow_sha, token=token)
+        producer, observed[0] = resolve_job_origin(producer, observed[0], job=job,
+            trusted_workflow_sha=trusted_workflow_sha, token=token)
         name = (f"codex-agent-sdk-apple-signing-preparation-{target}-{producer['tree']}-"
                 f"attempt-{producer['runAttempt']}")
         prepared = private / "captured"

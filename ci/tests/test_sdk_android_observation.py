@@ -162,6 +162,11 @@ class AndroidObservationTest(unittest.TestCase):
         self.assertLess(workflow.index("gcloud firebase test android run"), workflow.index("bind_inputs verify"))
         self.assertLess(workflow.index("Require the exact protected submission"), workflow.index("Record evidence against"))
         self.assertIn("--num-flaky-test-attempts=0 --timeout=15m", workflow)
+        for key, name in (("planArtifactId", "planArtifact"), ("artifactId", "artifactName")):
+            # Legacy callers may pass a plan ID too. download-artifact forbids both name and ID.
+            self.assertEqual(2, workflow.count("name: ${{ !inputs." + key + " && inputs." + name + " || '' }}"))
+            self.assertEqual(2, workflow.count("artifact-ids: ${{ inputs." + key + " }}"))
+        self.assertIn("artifact-ids: ${{ needs.firebase-arm64-runtime.outputs.raw_artifact_id }}", workflow)
 
 
 if __name__ == "__main__":

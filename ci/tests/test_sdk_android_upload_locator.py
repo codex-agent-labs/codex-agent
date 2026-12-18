@@ -38,8 +38,10 @@ class AndroidUploadLocatorTest(unittest.TestCase):
             "completedPhases": [row]}}}
         cap = native.CompletedFrozenReuse({"expectedResult": {"phases": [row]}}, [receipt],
             native._COMPLETED_FROZEN, revision=consumer["commit"], sdk=sdk)
-        run = {"referenced_workflows": [{"path": locator.ANDROID_WORKFLOW_REFERENCE, "sha": workflow}]}
-        job = dict(name=locator.FIREBASE_JOB, started_at="2026-09-11T09:00:00Z", completed_at="2026-09-11T10:00:00Z")
+        run = {"referenced_workflows": [{"path": locator.ANDROID_WORKFLOW_REFERENCE, "sha": workflow}],
+               "id": producer["runId"], "run_attempt": producer["runAttempt"], "head_sha": producer["commit"]}
+        job = dict(id=100, run_id=producer["runId"], status="completed", conclusion="success", head_sha=run["head_sha"],
+            name=locator.FIREBASE_JOB, started_at="2026-09-11T09:00:00Z", completed_at="2026-09-11T10:00:00Z")
         observed = [{"run": run, "jobs": [job]}]
         metadata = dict(fields, phase="metadata", inputs=receipt["inputs"])
         metadata.update(schemaVersion=1, buildKey=compute_build_key(**metadata))
@@ -246,6 +248,26 @@ class AndroidUploadLocatorTest(unittest.TestCase):
                     self.assertEqual("50b21ae250d6a515f29a2d067628ad4e0bf6f213", value["trustedAndroidWorkflowSha"])
                     self.assertEqual("d8fff91c7fde6e3721fe4979fe911e2020dc7eda", value["trustedSourceCommit"])
 
+    def test_closed_pr31_plan_downloads_are_retired_but_original_capture_pins_remain(self):
+        consumer = dict(repository=locator.REPOSITORY, workflowPath=".github/workflows/ci.yml",
+            event="pull_request", pullRequest=31, runId=40140521275, runAttempt=1)
+        for key in ("sha256:2ff282b398d370be407038bdbf3e4cace0ef024c1c9d2e2f0fca5ba20a228637",
+                    "sha256:812589fb951acd978bded008066d57eb59113c597a4ebbef66873cada8332571"):
+            with self.subTest(key=key):
+                origin = locator.retained_android_evidence_origin(key, consumer)
+                self.assertIn("protected", origin)
+                self.assertIsNone(locator.retained_android_evidence_origin(key, {**consumer, "pullRequest": 40}))
+                with patch.object(locator.products, "_observe_ci_producer_jobs", side_effect=AssertionError("Unexpected read")), \
+                        self.assertRaisesRegex(ValueError, "no reviewed plan"):
+                    locator.capture_retained_android_plan(origin, self.f.root, self.f.root / "retired", token="fixture")
+
+    @patch.dict(locator._RETAINED_ANDROID_PLANS, {40140521274: (12578322474,
+        "sha256:0273d9f7eeb167276732148a7e9080d1585bee747435baf5fdd68bec30e95569", {
+            "impact-plan.json": (170201, "8d9d69af893b1416f746e07b0c983f841a0bf64b4383dc550189fa1e3cf325f4"),
+            "inventories/android/production-inputs.git-tree": (120991, "fada8575a9ef1e5c47b2e567fd57e3e662296542c17c5f0d6decf510b502ac8b"),
+            "inventories/android/test-inputs.git-tree": (1911, "65be67ce424143079d3ee33943cb5161f0a7a136447af8a42a2a3d3f29bf2cf3"),
+            "inventories/android/metadata-inputs.git-tree": (314, "04f68e123cb2c77b5863adc88dfe4930d401ef99d4e7e7881f198de93fbc9f4c"),
+        })})
     def test_fixture_successor_plan_reads_exact_four_controls_after_original_window(self):
         import runtime_reference_archive as archive_reader
         consumer = dict(repository=locator.REPOSITORY, workflowPath=".github/workflows/ci.yml",
@@ -324,6 +346,10 @@ class AndroidUploadLocatorTest(unittest.TestCase):
 
     def api(self, url, token):
         self.requests.append(url)
+        if url.endswith("/actions/runs/71/attempts/3"):
+            return json.dumps(self.f.run).encode()
+        if "/actions/runs/71/attempts/3/jobs?" in url:
+            return json.dumps({"jobs": self.f.jobs}).encode()
         if "/actions/runs/71/artifacts?" in url:
             self.assertEqual("synthetic-token", token)
             return json.dumps({"artifacts": self.listing}).encode()
@@ -350,6 +376,53 @@ class AndroidUploadLocatorTest(unittest.TestCase):
         self.assertEqual(1, sum("/actions/runs/71/artifacts?" in value for value in self.requests))
         self.assertEqual(1, sum(value.endswith("/actions/artifacts/701") for value in self.requests))
         self.assertEqual(self.f.plan_path.read_bytes(), locator.canonical_json_bytes(self.f.plan))
+
+    def test_apk_uses_successful_jobs_immutable_upload_id(self):
+        caller = (Path(__file__).resolve().parents[2] / ".github/workflows/product-validation.yml").read_text()
+        apk = caller.split("\n  android-sdk-apk:\n", 1)[1].split("    steps:", 1)[0]
+        self.assertIn("artifact_id: ${{ steps.upload.outputs.artifact-id }}", apk)
+        self.assertIn("artifactId: ${{ needs.android-sdk-apk.outputs.artifact_id }}", caller)
+        android = caller.split("\n  android-runtime-evidence:\n", 1)[1].split("    secrets:", 1)[0]
+        self.assertIn("planArtifactId: ${{ needs.plan.outputs.plan_id }}", android)
+
+    def test_failed_attempts_same_name_never_wins_attach_lookup(self):
+        self.f.run["run_started_at"] = "2026-09-11T08:00:00Z"
+        for job in self.f.jobs:
+            job["run_attempt"] = 2
+        stale = dict(self.f.artifact, id=699, created_at="2026-09-11T07:15:00Z")
+        self.listing.insert(0, stale)
+        self.assertEqual(701, self.call()["artifact_id"])
+        self.listing.reverse()
+        self.assertEqual(701, self.call()["artifact_id"])
+        self.f.jobs[1]["run_attempt"] = 1
+        with self.assertRaises(ValueError):
+            self.call()
+
+    def test_retained_attach_follows_projection_to_original_id(self):
+        self.f.run["run_started_at"] = "2026-09-11T11:00:00Z"
+        for job in self.f.jobs:
+            job["run_attempt"] = 2
+        current = dict(run=self.f.run, jobs=self.f.jobs)
+        prior = dict(run=dict(self.f.run, run_attempt=1, run_started_at="2026-09-11T08:00:00Z"),
+                     jobs=[dict(job, run_attempt=1, id=job["id"] - 10) for job in self.f.jobs])
+        with patch.object(locator.products, "_observe_ci_producer_jobs", side_effect=[(current,), (prior,)]) as observe:
+            self.assertEqual(701, self.call()["artifact_id"])
+            self.assertEqual(2, observe.call_count)
+        prior["jobs"][1]["conclusion"] = "failure"
+        with patch.object(locator.products, "_observe_ci_producer_jobs", side_effect=[(current,), (prior,)]), \
+                self.assertRaises(ValueError):
+            self.call()
+
+    def test_third_attempt_requires_job_origin_for_overlapping_names(self):
+        self.environment["GITHUB_RUN_ATTEMPT"] = "3"
+        self.f.run["run_attempt"] = 3
+        self.listing += [dict(self.f.artifact, id=k, created_at=f"2026-09-11T0{k}:00:00Z") for k in (4, 6)]
+        with self.assertRaises(ValueError):
+            self.call()
+        self.f.run["run_started_at"] = "2026-09-11T08:00:00Z"
+        for job in self.f.jobs:
+            job["run_attempt"] = 3
+        self.assertEqual(701, self.call()["artifact_id"])
 
     def test_dispatch_locator_requires_successful_original_authorization(self):
         commit = self.f.plan["validationCommit"]

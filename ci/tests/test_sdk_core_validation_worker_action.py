@@ -76,6 +76,9 @@ class CoreValidationWorkerActionTest(unittest.TestCase):
     def test_retained_original_skips_only_production_after_exact_lookup(self):
         self.assertLess(self.action.index("- id: identity"), self.action.index("- id: retained"))
         steps = re.split(r"(?m)^    - ", self.action.split("    - id: request", 1)[1])
+        report = steps.pop()
+        self.assertTrue(report.startswith("name: Report the failed worker stage\n      if: failure()"))
+        self.assertIn("steps.execute.outcome", report)
         self.assertEqual(6, len(steps))
         for step in steps:
             self.assertIn("steps.retained.outputs.reused != 'true'", step)

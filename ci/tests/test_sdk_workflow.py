@@ -64,9 +64,17 @@ class SdkWorkflowTest(unittest.TestCase):
              "jobId": 116893614838},
             locator.RETAINED_PARITY_SOURCE)
 
+    def test_exact_campaign_105_extension(self):
+        from products.inventory import sha256_bytes
+        data = Path(__file__).parent / "data"
+        current = (data / "requalified-sdk-completed-resume.json").read_bytes()
+        self.assertEqual("sha256:250bb28f53fe79c111e843044e2bbf54d4e272f6aed41f60968fb72eaff5f46f", sha256_bytes(current))
+        self.assertEqual("sha256:2ad5a08a79ba2f3dffbf3e0c53ab34c25d13adcaff0aae4a68c4a9883a264d74", sha256_bytes((data / "requalified-sdk-completed-resume-x3.json").read_bytes()))
+        self.assertEqual(42, len(json.loads(current)["completedPhases"]))
+
     def test_current_completion_extends_campaign_100_with_campaign_104_phases(self):
         """Every native validation is pinned; only the Rust metadata campaign 104 could not finish is built again."""
-        spec = json.loads((Path(__file__).parent / "data/requalified-sdk-completed-resume.json").read_bytes())
+        spec = json.loads((Path(__file__).parent / "data/requalified-sdk-completed-resume-x3.json").read_bytes())
         self.assertEqual((4, "product-validation / sdk-collect-8", 49972354481, 17087743171, 154098412779),
             (spec["schemaVersion"], spec["source"]["jobName"], spec["source"]["producer"]["runId"],
              spec["source"]["artifactId"], spec["source"]["jobId"]))

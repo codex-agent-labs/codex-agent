@@ -273,6 +273,7 @@ runs:
             output.write('key_hex=' + key.removeprefix('sha256:') + '\n')
         PY
     - uses: ./.github/actions/setup-kmp
+      id: worker_setup
       with:
         cache-read-only: 'true'
         product-worker: 'true'
@@ -293,6 +294,7 @@ runs:
         TRUSTED_WORKFLOW_SHA: ${{ inputs.trusted-workflow-sha }}
         GITHUB_TOKEN: ${{ github.token }}
       run: |
+        printf 'verdict-started %s\n' "$BUILD_KEY"
         python3 -B - <<'PY'
         import os, subprocess, sys
         from pathlib import Path
@@ -368,7 +370,12 @@ runs:
             fields['--sdk-checkpoint'] = os.environ['CODEX_AGENT_SDK_CHECKPOINT']
         command = [sys.executable, '-B', '-m', 'ci.sdk_workflow', 'android-metadata']
         command += [part for flag, value in fields.items() for part in (flag, value)]
-        subprocess.run(command, cwd=root, check=True)
+        try:
+            subprocess.run(command, cwd=root, check=True)
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 75:
+                raise SystemExit(75) from None
+            raise
         if held_policy_digest()[0] != before:
             raise ValueError('Android metadata caller policy changed after original reader exit')
         require_no_signing_secret(os.environ)
@@ -430,3 +437,18 @@ runs:
           exit 1
         fi
         { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+
+    - name: Report the failed worker stage
+      if: failure()
+      shell: bash
+      env:
+        KEY: ${{ inputs.build-key }}
+        IDENTITY: ${{ steps.identity.outcome || 'skipped' }}
+        SETUP: ${{ steps.worker_setup.outcome || 'skipped' }}
+        ANDROID: skipped
+        SEED: skipped
+        FETCH: ${{ steps.execute.outputs.fetch || 'none' }}
+        EXECUTION: ${{ steps.execute.outcome || 'skipped' }}
+        RETRY: ${{ steps.upload-retry.outcome || 'skipped' }}
+      run: |
+        printf 'worker-ended %s %s %s %s %s %s %s %s\n' "$KEY" "$IDENTITY" "$SETUP" "$ANDROID" "$SEED" "$FETCH" "$EXECUTION" "$RETRY"

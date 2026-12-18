@@ -17,10 +17,34 @@ from ci.tests import test_sdk_ios_original_validation as fixtures
 from products.inventory import canonical_json_bytes, sha256_file, write_canonical_json
 
 
+class RetiredValidationOriginTest(unittest.TestCase):
+    def test_closed_pr31_failed_worker_cannot_supply_a_new_validation_or_replay(self):
+        phase = dict(product="sdk", component="sdk-ios", phase="validation", target="ios-simulator-arm64",
+            buildKey="sha256:e7958fc10f983e5ddc41714a80587eacf8cd9ccd715b1829873113fd606917b7")
+        self.assertIsNone(worker.validation_recovery_origin(phase))
+        with patch.object(reader.product_reuse, "_original_ci_run", side_effect=AssertionError("Unexpected read")), \
+                self.assertRaisesRegex(ValueError, "independently selected"):
+            reader.observe_validation_recovery({}, {}, phase, {"artifactId": 11887642828},
+                repository_root=Path("/fixture"), token="no-network")
+
+
 class ValidationRecoveryOriginTest(unittest.TestCase):
     def setUp(self):
         self.phase = dict(product="sdk", component="sdk-ios", phase="validation", target="ios-simulator-arm64",
             buildKey="sha256:e7958fc10f983e5ddc41714a80587eacf8cd9ccd715b1829873113fd606917b7")
+        import sdk_ios_original_validation
+        key = tuple(self.phase[name] for name in ("product", "component", "phase", "target", "buildKey"))
+        candidate = {"schemaVersion": 1, "artifactId": 11887642828,
+            "artifactSha256": "sha256:1fcabf764b6704874b128cf7920a73450c738105fbb53e03a992c23626f0ec1d",
+            "jobId": 115797844805, "workflowSha": "d465d7c7bbc488ae3eefaee3e4319a67780ae3c3",
+            "producer": {"repository": "codex-agent-labs/codex-agent", "workflowPath": ".github/workflows/ci.yml",
+                "commit": "ab0dbd1924a6307a1dcf75dfeeca522cb84d216c",
+                "tree": "94ad174c3467edbb7c4bb43a78afb0a76710fda1", "event": "pull_request",
+                "runId": 38546591891, "runAttempt": 1, "pullRequest": 31}}
+        for module in (reader, sdk_ios_original_validation):
+            candidates = patch.dict(module._VALIDATION_RECOVERY_ORIGINS, {key: candidate})
+            candidates.start()
+            self.addCleanup(candidates.stop)
         self.origin = reader.validation_recovery_origin(self.phase)
         self.producer = self.origin["producer"]
         self.plan = {"repository": self.producer["repository"], "event": "pull_request", "pullRequest": 31}
@@ -83,7 +107,7 @@ class ValidationRecoveryOriginTest(unittest.TestCase):
                 self.assertFalse(destination.exists())
 
     def test_wrong_job_success_duplicate_attempt_workflow_expiry_and_window_reject(self):
-        for object_, field, value in ((self.job, "conclusion", "success"), (self.job, "head_sha", "b" * 40),
+        for object_, field, value in ((self.run, "pull_requests", []), (self.job, "conclusion", "success"), (self.job, "head_sha", "b" * 40),
                 (self.job, "id", 1), (self.run, "run_attempt", 2), (self.run, "conclusion", "success"),
                 (self.artifact, "expired", True), (self.artifact, "digest", "sha256:" + "0" * 64),
                 (self.artifact, "created_at", "2026-10-13T02:01:00Z"),

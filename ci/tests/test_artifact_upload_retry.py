@@ -11,6 +11,8 @@ Only the explicitly best-effort uploads below may continue on error without a re
 
 import glob
 import re
+import subprocess
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -89,6 +91,49 @@ def uploads(path):
 
 
 class ArtifactUploadRetryTest(unittest.TestCase):
+    def transfer_marker(self, action, eligible, **statuses):
+        text = (ROOT / ".github/actions" / action / "action.yml").read_text()
+        last = steps(text)[-1]
+        self.assertEqual("${{ failure() }}", field(last, "if"))
+        self.assertEqual("bash", field(last, "shell"))
+        env = {}
+        for line in last[last.index("      env:") + 1:last.index("      run: |")]:
+            match = re.fullmatch(r"        (\w+): \$\{\{ steps\.([\w-]+)\.(outcome|outputs\.wave_failed) \}\}", line)
+            self.assertIsNotNone(match, line)
+            key, step, attribute = match.groups()
+            env[key] = statuses.get(step if attribute == "outcome" else "wave_failed", "skipped")
+        script = textwrap.dedent("\n".join(last[last.index("      run: |") + 1:]))
+        self.assertNotIn("transfer-ended", script)  # Actions also echoes the shell command itself.
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], check=True,
+                                env=env, text=True, capture_output=True)
+        expected = "success failure" if eligible else "failure skipped"
+        self.assertEqual(f"transfer-ended {action} {expected}\n", result.stdout)
+
+    def test_apple_transfer_requires_successful_proof_and_both_upload_failures(self):
+        for action, checks in (("prepare-sdk-apple-signing", ["prepare"]),
+                               ("attest-sdk-apple-validation", ["preparation", "capture", "sign"])):
+            failed = {**dict.fromkeys(checks, "success"), "upload-first": "failure", "upload-retry": "failure"}
+            self.transfer_marker(action, True, **failed)
+            for step in checks:
+                self.transfer_marker(action, False, **{**failed, step: "failure"})
+            self.transfer_marker(action, False, **{**failed, "upload-retry": "success"})
+
+    def test_collector_transfer_never_overrides_a_failed_wave_or_proof(self):
+        action = "collect-runtime-wave"
+        for pair, prerequisites in [
+                (("upload-first", "upload-retry"), {}),
+                (("upload_controls_first", "upload_controls_retry"), dict(upload="success", controls="success")),
+                (("upload-artifact-2", "upload-artifact-2-retry"), dict(upload="success", routing="success"))]:
+            failed = dict(captured="success", collect="success", wave_failed="false", **prerequisites,
+                          **dict.fromkeys(pair, "failure"))
+            self.transfer_marker(action, True, **failed)
+            for check in ("captured", "collect", "controls", "routing"):
+                self.transfer_marker(action, False, **{**failed, check: "failure"})
+                self.transfer_marker(action, False, **{**failed, check: "cancelled"})
+            self.transfer_marker(action, False, **{**failed, "wave_failed": "true"})
+            self.transfer_marker(action, False, **{**failed, pair[1]: "success"})
+        self.transfer_marker(action, False, **{"upload-artifact-1-retry": "failure", "collect": "failure"})
+
     def test_every_required_upload_is_attempt_wait_and_identical_retry(self):
         retried = 0
         for path in upload_files():

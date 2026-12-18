@@ -348,8 +348,10 @@ def main(argv=None):
                     policy, "Caller Apple validation policy")
             execute(**arguments, environ=os.environ, **admissions, **semantic)
     except (OSError, ValueError) as error:
-        from products.gradle_bootstrap import report_referenced_logs
+        from products.gradle_bootstrap import FetchExhausted, report_referenced_logs
         report_referenced_logs(str(error))
+        if isinstance(error, FetchExhausted) and os.environ.get("GITHUB_OUTPUT") and os.environ.get("BUILD_KEY"):
+            return error.report()
         parser.error(str(error))
     return 0
 

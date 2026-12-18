@@ -174,24 +174,16 @@ def _recaptured_reference_package(plan, package_path, locator, **policy):
     return held
 
 
-def validation_recovery_origin(phase):
-    """One reviewed raw production candidate; never a receipt or admission.
+# The PR 31 raw worker required a live PR association even on replay
+# (_require_prior). Closed PRs cannot supply it. New candidates need review.
+_VALIDATION_RECOVERY_ORIGINS = {}
 
-    ponytail: recover the known successful production, not all historical jobs.
-    Additional candidates require explicit review and the same complete replay.
-    """
-    if (phase.get("product"), phase.get("component"), phase.get("phase"),
-            phase.get("target"), phase.get("buildKey")) != (
-            "sdk", "sdk-ios", "validation", "ios-simulator-arm64",
-            "sha256:e7958fc10f983e5ddc41714a80587eacf8cd9ccd715b1829873113fd606917b7"):
-        return None
-    return {"schemaVersion": 1, "artifactId": 11887642828,
-        "artifactSha256": "sha256:1fcabf764b6704874b128cf7920a73450c738105fbb53e03a992c23626f0ec1d",
-        "jobId": 115797844805, "workflowSha": "d465d7c7bbc488ae3eefaee3e4319a67780ae3c3",
-        "producer": {"repository": "codex-agent-labs/codex-agent", "workflowPath": ".github/workflows/ci.yml",
-            "commit": "ab0dbd1924a6307a1dcf75dfeeca522cb84d216c",
-            "tree": "94ad174c3467edbb7c4bb43a78afb0a76710fda1", "event": "pull_request",
-            "runId": 38546591891, "runAttempt": 1, "pullRequest": 31}}
+
+def validation_recovery_origin(phase):
+    """Look up an exact independently reviewed raw production candidate."""
+    key = tuple(phase.get(name) for name in ("product", "component", "phase", "target", "buildKey"))
+    candidate = _VALIDATION_RECOVERY_ORIGINS.get(key)
+    return None if candidate is None else load_canonical_json_bytes(canonical_json_bytes(candidate))
 
 
 def observe_validation_recovery(plan, consumer, phase, origin, *, repository_root, token):

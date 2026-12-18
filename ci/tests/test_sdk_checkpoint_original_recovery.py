@@ -18,8 +18,7 @@ class CheckpointOriginalRecoveryTest(unittest.TestCase):
     def fixture(self, *, retry=False):
         f=SdkCheckpointIssuerTest();f.setUp();self.addCleanup(f.doCleanups)
         if retry:
-            # Preserve attempt-one replay context, with the actual collector now
-            # in attempt two. The producer-separation repair already covers this.
+            # The collector ran again, while the original worker stayed successful.
             f.producer={**f.producer,'runAttempt':f.producer['runAttempt']+1}
             f.fixture.source={**f.fixture.source,'producer':f.producer}
             f.collected['source']=f.fixture.source
@@ -41,6 +40,12 @@ class CheckpointOriginalRecoveryTest(unittest.TestCase):
         run['referenced_workflows']=[{'path':original['repository']+'/.github/workflows/product-validation.yml@'+pin,'sha':pin}]
         commit={**deepcopy(f.commit),'sha':original['commit'],'tree':{'sha':original['tree']}}
         job=deepcopy(f.job);job['run_id']=original['runId']
+        if retry:
+            # GitHub projects the old window onto a new job ID (probe 50159166381).
+            run['run_started_at']='2026-10-24T09:50:00Z'
+            job['run_attempt']=original['runAttempt']
+            f.run['run_started_at']='2026-10-24T10:50:00Z'
+            f.job.update(id=446,run_attempt=f.producer['runAttempt'])
         f.artifact.update(name=fresh_sdk_worker_route(completed._identity(f.receipt),f.receipt)[1],size_in_bytes=len(f.body)+1000,
             workflow_run={'id':original['runId'],'head_sha':run['head_sha']})
         old_attempt=f"/actions/runs/{original['runId']}/attempts/{original['runAttempt']}"
@@ -67,6 +72,7 @@ class CheckpointOriginalRecoveryTest(unittest.TestCase):
                 selected=next(row for row in envelope['recipe']['originals'] if row['component']=='python')
                 self.assertEqual(pin,selected['workflowSha'])
                 self.assertEqual(445,selected['artifactId']);self.assertEqual(job['id'],selected['jobId'])
+                if retry:self.assertNotEqual(f.job['id'],selected['jobId'])
                 original=next(value for value in envelope['completion']['controls'].values()
                     if isinstance(value,dict) and value.get('component')=='python')
                 self.assertEqual(receipt,canonical_json_bytes(original))
@@ -78,6 +84,22 @@ class CheckpointOriginalRecoveryTest(unittest.TestCase):
                 self.assertEqual(1,sum(url.endswith('/actions/artifacts/445') for url in f.urls))
                 self.assertEqual(1,sum(url.endswith('/artifacts') for url in f.urls))
                 self.assertEqual('failure',run['conclusion'],'whole-run success must not be required')
+
+    def test_retry_requires_a_proven_projection_before_opening_the_old_upload(self):
+        for fault in ('missing-attempt-data','changed-window','fresh-success','failed-worker'):
+            with self.subTest(fault=fault):
+                f,_,_,_,_,_=self.fixture(retry=True)
+                if fault=='missing-attempt-data':
+                    del f.run['run_started_at'],f.job['run_attempt']
+                elif fault=='changed-window':
+                    f.job['completed_at']='2026-10-24T10:11:00Z'
+                elif fault=='fresh-success':
+                    f.job.update(started_at='2026-10-24T11:00:00Z',completed_at='2026-10-24T11:10:00Z')
+                else:
+                    f.job['conclusion']='failure'
+                with self.assertRaises(ValueError):f.issue()
+                self.assertEqual([],f.member_reads)
+                self.assertFalse((f.root/'1/completion.json').exists())
 
     def test_unreviewed_or_failed_original_never_reaches_body_and_tampering_never_publishes(self):
         for fault in ('workflow','duplicate-reference','failed-job','expired','wrong-upload','future','tampered'):
