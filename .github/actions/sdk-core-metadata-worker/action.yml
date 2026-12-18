@@ -279,6 +279,7 @@ runs:
         PY
     - uses: ./.github/actions/setup-kmp
       if: steps.retained.outputs.reused != 'true'
+      id: worker_setup
       with:
         cache-read-only: 'true'
         product-worker: 'true'
@@ -298,6 +299,7 @@ runs:
         TRUSTED_WORKFLOW_SHA: ${{ inputs.trusted-workflow-sha }}
         GITHUB_TOKEN: ${{ github.token }}
       run: |
+        printf 'verdict-started %s\n' "$BUILD_KEY"
         python3 -B - <<'PY'
         import os, sys
         from pathlib import Path
@@ -342,7 +344,8 @@ runs:
         apple = load_canonical_json_bytes(optional_raw['APPLE_POLICY']) if os.environ['APPLE_POLICY'] else None
         if apple is not None and type(apple) is not dict:
             raise ValueError('Caller Apple validation policy must be an object')
-        with metadata_admission_options(options) as admissions, completed_frozen_options(options) as semantic:
+        from products.gradle_bootstrap import worker_fetch_exit
+        with worker_fetch_exit(), metadata_admission_options(options) as admissions, completed_frozen_options(options) as semantic:
             with held_captured_facade_metadata_policy(plan, Path(os.environ['DISCOVERY']),
                     Path(os.environ['STATE']), expected_build_key=os.environ['BUILD_KEY'],
                     replay_policy=replay_policy, trusted_workflow_sha=os.environ['TRUSTED_WORKFLOW_SHA'],
@@ -452,3 +455,18 @@ runs:
         test -n "$PHASE_CONTEXT"
         test -n "$PHASE_UPLOAD_ID"
         test -n "$PHASE_UPLOAD_DIGEST"
+
+    - name: Report the failed worker stage
+      if: failure()
+      shell: bash
+      env:
+        KEY: ${{ inputs.build-key }}
+        IDENTITY: ${{ steps.identity.outcome || 'skipped' }}
+        SETUP: ${{ steps.worker_setup.outcome || 'skipped' }}
+        ANDROID: skipped
+        SEED: skipped
+        FETCH: ${{ steps.execute.outputs.fetch || 'none' }}
+        EXECUTION: ${{ steps.execute.outcome || 'skipped' }}
+        RETRY: ${{ steps.upload-retry.outcome || 'skipped' }}
+      run: |
+        printf 'worker-ended %s %s %s %s %s %s %s %s\n' "$KEY" "$IDENTITY" "$SETUP" "$ANDROID" "$SEED" "$FETCH" "$EXECUTION" "$RETRY"

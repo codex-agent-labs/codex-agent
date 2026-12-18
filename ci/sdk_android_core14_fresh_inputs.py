@@ -53,9 +53,11 @@ def prepare(plan, discovery, before_state, worker_root, requests_root, destinati
             receipt["buildKey"] != expected_metadata_build_key):
         raise ValueError("Downloaded Core receipt differs from independent caller election")
     current = product_reuse._validate_plan(plan, root)
+    from ci.sdk_facade_original_inputs import _same_campaign_original
     if (current["remoteBuildAuthorized"] is not True or
             current["event"] not in {"pull_request", "merge_group"} or
-            receipt["producer"] != product_reuse._consumer(current, environ)["producer"]):
+            not _same_campaign_original(receipt, product_reuse._consumer(current, environ)["producer"],
+                                        trusted_workflow_sha, token)):
         raise ValueError("Fresh Core receipt is not from the authorized current campaign")
     before = regular_file_inventory(worker, allow_empty=True)
     if sdk_apple_validation_policy is not None:

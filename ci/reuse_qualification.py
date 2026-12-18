@@ -2362,12 +2362,14 @@ def issue_sdk_checkpoint(work, selectors, token, *, preceding_selector=""):
     elif preceding_selector:
         checkpoint_selection(policy, previous)  # Explicit invalid input never falls back.
     scope = producer_scope.current_pull_request(os.environ)
+    attempt = int(os.environ.get("GITHUB_RUN_ATTEMPT", "0"))
     if (os.environ.get("GITHUB_REPOSITORY") != REPOSITORY
             or os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
             or scope is None or producer.get("event") != "pull_request" or producer.get("pullRequest") != scope
             or os.environ.get("GITHUB_SHA") != producer.get("commit")
             or os.environ.get("GITHUB_RUN_ID") != str(producer.get("runId"))
-            or os.environ.get("GITHUB_RUN_ATTEMPT") != str(producer.get("runAttempt"))
+            or not producer["runAttempt"] <= attempt <= 51
+            or os.environ.get("GITHUB_RUN_ATTEMPT") != str(attempt)
             or os.environ.get("GITHUB_JOB") != "completed-sdk-checkpoint"):
         raise ValueError("Checkpoint source differs from the actual executing CI attempt")
     if preceding_selector == "auto":
@@ -2381,6 +2383,7 @@ def issue_sdk_checkpoint(work, selectors, token, *, preceding_selector=""):
         raise ValueError("Checkpoint frozen policy differs from its native source")
     report = issue_checkpoint(policy, inputs["source"], inputs["controlArtifact"], work,
         root=root, revision=commit, frozen=load_canonical_json_bytes(frozen_bytes), token=token, previous=previous,
+        issuer_attempt=attempt,
         **({"history": history, "current_policy": current_policy, "_previous_archive_bytes": archive_bytes}
            if historical else {}))
     if any(read_regular_file_bytes(path, max_bytes=LIMIT, reject_symlink_parents=True) != raw for path, raw in held):
@@ -2402,7 +2405,7 @@ def issue_sdk_checkpoint(work, selectors, token, *, preceding_selector=""):
         subject = read_regular_file_bytes(work / "completion.json", max_bytes=LIMIT, reject_symlink_parents=True)
         output = {"kind": "sdk-checkpoint", "source": inputs["source"],
             "subjectSha256": sha256_bytes(subject), "issuerCommit": commit,
-            "artifactName": report["checkpointArtifactName"]}
+            "issuerAttempt": attempt, "artifactName": report["checkpointArtifactName"]}
     write_canonical_json(work / "checkpoint-issue.json", {"report": report, "output": output})
     github_output(Path(os.environ["GITHUB_OUTPUT"]), {"issue": str(not reused).lower(),
         "artifact_name": "" if reused else output["artifactName"]})
@@ -2430,7 +2433,7 @@ def sdk_checkpoint_job_output(work, artifact_id, artifact_sha256, github_output_
         producer = record["source"]["producer"]
         output = {"kind": "sdk-checkpoint", "source": record["source"], "subjectSha256": record["subjectSha256"],
             "native": {"artifactId": identity, "artifactSha256": digest, "runId": producer["runId"],
-                "runAttempt": producer["runAttempt"], "signerCommit": record["issuerCommit"],
+                "runAttempt": record["issuerAttempt"], "signerCommit": record["issuerCommit"],
                 "sourceCommit": producer["commit"]}}
     else:
         raise ValueError("Unsupported checkpoint job result")

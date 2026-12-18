@@ -54,7 +54,7 @@ PARITY_JOB = "product-validation / sdk-parity / sdk-parity"
 PARITY_PREFIX = "codex-agent-sdk-binding-parity-"
 PLAN_PREFIX = "codex-agent-ci-plan-control-"
 MAX_RUNS = 30
-MAX_ATTEMPTS = 3
+MAX_ATTEMPTS = 51
 MAX_TRIALS = 4
 PLAN_LIMIT = 4 * 1024 * 1024
 _OID = re.compile(r"[0-9a-f]{40}")
@@ -251,41 +251,71 @@ def _candidate(run, pull_request, branch, trusted_workflow_sha, api_json, jobs, 
             or run.get("head_branch") != branch):
         raise ParityCandidateRejected("Parity candidate is not this PR's CI run")
     run_id = run["id"]
-    artifacts = api_json(f"{_API}/actions/runs/{run_id}/artifacts?per_page=100").get("artifacts")
-    if not isinstance(artifacts, list):
-        raise ValueError("GitHub response is missing artifacts")
-    live = [row for row in artifacts if isinstance(row, dict) and row.get("expired") is False
-            and isinstance(row.get("name"), str)]
-    parity = [row for row in live if row["name"].startswith(PARITY_PREFIX)]
-    if len(parity) != 1:
-        raise ParityCandidateRejected("Parity candidate has no single unexpired parity upload")
-    parity = parity[0]
+    base = f"{_API}/actions/runs/{run_id}"
+    live = []
+    for page in range(1, 101):
+        suffix = f"&page={page}" if page > 1 else ""
+        artifacts = api_json(f"{base}/artifacts?per_page=100{suffix}").get("artifacts")
+        if not isinstance(artifacts, list):
+            raise ValueError("GitHub response is missing artifacts")
+        live.extend(row for row in artifacts if isinstance(row, dict) and row.get("expired") is False
+                    and isinstance(row.get("name"), str))
+        if len(artifacts) < 100:
+            break
+    else:
+        raise ParityCandidateRejected("Parity candidate artifact listing exceeds its bound")
+    latest = run.get("run_attempt")
+    if type(latest) is not int or not 1 <= latest <= MAX_ATTEMPTS:
+        raise ParityCandidateRejected("Parity candidate run attempt is malformed")
+    observed = {}
+
+    def upload(name, rows):
+        # The jobs API projects retained successes with new IDs and old times.
+        # A new execution supersedes the old one, even when it uploaded nothing.
+        projected = None
+        for attempt in range(latest, 0, -1):
+            url = f"{base}/attempts/{attempt}"
+            if attempt not in observed:
+                observed[attempt] = (api_json(url), jobs(url + "/jobs"))
+            current, attempt_jobs = observed[attempt]
+            producer_scope.require_same_repository_run(current)
+            selected = producer_scope._successful_job(attempt_jobs, name, current, "job")
+            if (type(current.get("run_attempt")) is not int or current["run_attempt"] != attempt
+                    or type(selected.get("run_attempt")) is not int or selected["run_attempt"] != attempt
+                    or type(selected.get("id")) is not int or selected["id"] < 1
+                    or any(current.get(k) != run[k] for k in ("id", "head_sha", "path", "event", "head_branch"))):
+                raise ParityCandidateRejected("Parity candidate job differs from its attempt")
+            window = _time(selected.get("started_at")), _time(selected.get("completed_at"))
+            boundary = _time(current.get("run_started_at"))
+            if (projected is not None and window != projected) or window[0] > window[1]:
+                raise ParityCandidateRejected("Parity candidate execution changed between attempts")
+            if window[0] >= boundary:
+                matches = [row for row in rows if window[0] <= _time(row.get("created_at")) <= window[1]]
+                if (len(matches) != 1 or type(matches[0].get("id")) is not int or matches[0]["id"] < 1
+                        or not isinstance(matches[0].get("workflow_run"), dict)
+                        or matches[0]["workflow_run"].get("id") != run_id):
+                    raise ParityCandidateRejected("Parity candidate lacks a unique upload from " + name)
+                return matches[0], attempt, selected["id"], attempt_jobs
+            if window[1] >= boundary:
+                raise ParityCandidateRejected("Parity candidate execution spans attempts")
+            projected = window
+        raise ParityCandidateRejected("Parity candidate has no original execution for " + name)
+
+    parity, attempt, job_id, attempt_jobs = upload(PARITY_JOB,
+        [row for row in live if row["name"].startswith(PARITY_PREFIX)])
     tree = parity["name"].removeprefix(PARITY_PREFIX)
     if _OID.fullmatch(tree) is None:
         raise ParityCandidateRejected("Parity candidate upload does not name its tree")
-    plans = [row for row in live if row["name"] == PLAN_PREFIX + tree]
-    if len(plans) != 1:
-        raise ParityCandidateRejected("Parity candidate lacks its unexpired plan")
-    commit = _read_plan(download(plans[0]), tree=tree, pull_request=pull_request)
-    created = _time(parity.get("created_at"))
-    latest = run.get("run_attempt")
-    if type(latest) is not int or latest < 1:
-        raise ParityCandidateRejected("Parity candidate run attempt is malformed")
-    for attempt in range(latest, max(0, latest - MAX_ATTEMPTS), -1):
-        attempt_jobs = jobs(f"{_API}/actions/runs/{run_id}/attempts/{attempt}/jobs")
-        selected = [job for job in attempt_jobs if isinstance(job, dict) and job.get("name") == PARITY_JOB]
-        if (len(selected) == 1 and selected[0].get("status") == "completed"
-                and selected[0].get("conclusion") == "success" and type(selected[0].get("id")) is int
-                and _time(selected[0].get("started_at")) <= created <= _time(selected[0].get("completed_at"))):
-            policy = {"schemaVersion": 1, "kind": "completed-sdk-parity", "producer": {
-                "repository": producer_scope.REPOSITORY, "workflowPath": producer_scope.CI_WORKFLOW,
-                "commit": commit, "tree": tree, "event": "pull_request", "pullRequest": pull_request,
-                "runId": run_id, "runAttempt": attempt},
-                "workflowSha": trusted_workflow_sha, "jobId": selected[0]["id"],
-                "artifactId": parity["id"], "artifactSha256": parity["digest"]}
-            evidence = _admit(policy, attempt_jobs, parity, pull_request, api_json, association_fetch, consumer)
-            return policy, evidence
-    raise ParityCandidateRejected("Parity candidate has no successful parity job for its upload")
+    plan, *_ = upload("product-validation / plan", [row for row in live if row["name"] == PLAN_PREFIX + tree])
+    commit = _read_plan(download(plan), tree=tree, pull_request=pull_request)
+    policy = {"schemaVersion": 1, "kind": "completed-sdk-parity", "producer": {
+        "repository": producer_scope.REPOSITORY, "workflowPath": producer_scope.CI_WORKFLOW,
+        "commit": commit, "tree": tree, "event": "pull_request", "pullRequest": pull_request,
+        "runId": run_id, "runAttempt": attempt},
+        "workflowSha": trusted_workflow_sha, "jobId": job_id,
+        "artifactId": parity["id"], "artifactSha256": parity["digest"]}
+    evidence = _admit(policy, attempt_jobs, parity, pull_request, api_json, association_fetch, consumer)
+    return policy, evidence
 
 
 def discover(root: Path, state: Any, *, environ: Mapping[str, str], token: str, trusted_workflow_sha: str,

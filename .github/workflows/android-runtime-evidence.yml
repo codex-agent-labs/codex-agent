@@ -12,6 +12,12 @@ on:
       artifactName:
         required: true
         type: string
+      artifactId:
+        default: ''
+        type: string
+      planArtifactId:
+        default: ''
+        type: string
       planArtifact:
         required: true
         type: string
@@ -46,6 +52,7 @@ jobs:
     outputs:
       trusted_source_commit: ${{ steps.trusted-source.outputs.commit }}
       trusted_source_tree: ${{ steps.trusted-source.outputs.tree }}
+      raw_artifact_id: ${{ steps.upload-artifact-1.outcome == 'success' && steps.upload-artifact-1.outputs.artifact-id || steps.upload-artifact-1-retry.outputs.artifact-id }}
       candidate_tree: ${{ steps.candidate.outputs.tree }}
       protected_android_authority: ${{ steps.authority.outputs.policy }}
     env:
@@ -54,6 +61,8 @@ jobs:
       - name: Validate trusted pre-merge identity
         id: candidate
         env:
+          ARTIFACT_ID: ${{ inputs.artifactId }}
+          PLAN_ARTIFACT_ID: ${{ inputs.planArtifactId }}
           ARTIFACT_NAME: ${{ inputs.artifactName }}
           PLAN_ARTIFACT: ${{ inputs.planArtifact }}
           CANDIDATE_COMMIT: ${{ inputs.candidateCommit }}
@@ -70,6 +79,8 @@ jobs:
           [[ "$PLAN_ARTIFACT" =~ ^codex-agent-ci-plan-[0-9a-f]{40}$ ]]
           tree=${PLAN_ARTIFACT#codex-agent-ci-plan-}
           if [ "$APK_CONSUMER" = true ]; then
+            [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+            [[ "$PLAN_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
             test "$ARTIFACT_NAME" = "codex-agent-sdk-android-apk-$tree"
           else
             test "$APK_CONSUMER" = false
@@ -194,13 +205,17 @@ jobs:
         with:
           run-id: ${{ inputs.ciRunId }}
           github-token: ${{ github.token }}
-          name: ${{ inputs.planArtifact }}
+          name: ${{ !inputs.planArtifactId && inputs.planArtifact || '' }}
+          artifact-ids: ${{ inputs.planArtifactId }}
+          merge-multiple: true
           path: build/ci/plan
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           run-id: ${{ inputs.ciRunId }}
           github-token: ${{ github.token }}
-          name: ${{ inputs.artifactName }}
+          name: ${{ !inputs.artifactId && inputs.artifactName || '' }}
+          artifact-ids: ${{ inputs.artifactId }}
+          merge-multiple: true
           path: build/ci/android
       - id: evidence
         if: '!inputs.apkConsumer'
@@ -382,9 +397,11 @@ jobs:
           ref: ${{ needs.firebase-arm64-runtime.outputs.trusted_source_commit }}
       - name: Verify the same trusted checkout before executing its helpers
         env:
+          RAW_ID: ${{ needs.firebase-arm64-runtime.outputs.raw_artifact_id }}
           SOURCE_COMMIT: ${{ needs.firebase-arm64-runtime.outputs.trusted_source_commit }}
           SOURCE_TREE: ${{ needs.firebase-arm64-runtime.outputs.trusted_source_tree }}
         run: |
+          [[ "$RAW_ID" =~ ^[1-9][0-9]*$ ]]
           [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
           [[ "$SOURCE_TREE" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
@@ -393,19 +410,24 @@ jobs:
         with:
           run-id: ${{ inputs.ciRunId }}
           github-token: ${{ github.token }}
-          name: ${{ inputs.planArtifact }}
+          name: ${{ !inputs.planArtifactId && inputs.planArtifact || '' }}
+          artifact-ids: ${{ inputs.planArtifactId }}
+          merge-multiple: true
           path: build/ci/plan
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           run-id: ${{ inputs.ciRunId }}
           github-token: ${{ github.token }}
-          name: ${{ inputs.artifactName }}
+          name: ${{ !inputs.artifactId && inputs.artifactName || '' }}
+          artifact-ids: ${{ inputs.artifactId }}
+          merge-multiple: true
           path: build/ci/android
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           run-id: ${{ inputs.ciRunId }}
           github-token: ${{ github.token }}
-          name: codex-agent-ci-android-firebase-${{ inputs.candidateCommit }}
+          artifact-ids: ${{ needs.firebase-arm64-runtime.outputs.raw_artifact_id }}
+          merge-multiple: true
           path: build/ci/firebase
       - name: Require the exact protected submission before attaching results
         env:

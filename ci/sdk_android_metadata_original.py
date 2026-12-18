@@ -85,7 +85,8 @@ def verify_completed_android_metadata(envelope, validation_envelopes, *, plan, d
     workflow = trusted_workflow_sha
     context = {"repositoryRoot": "/home/runner/work/codex-agent/codex-agent",
         "metadataRequest": "/home/runner/work/codex-agent/codex-agent/build/sdk-android-metadata-worker/metadata-request.json"}
-    if receipt["producer"] != consumer:
+    from ci.sdk_facade_original_inputs import _same_campaign_original
+    if not _same_campaign_original(receipt, consumer, trusted_workflow_sha, token):
         origin = retained_core_origin("metadata", receipt["buildKey"], consumer, component="sdk-android", target="android")
         if (origin is None or origin["producer"] != receipt["producer"]
                 or origin["artifact_id"] != artifact["id"] or origin["artifact_sha256"] != artifact["digest"]

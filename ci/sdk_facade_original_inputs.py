@@ -38,6 +38,34 @@ from products.restore import verification_session
 _FRESH_INSTANCE = PhaseInstanceId("sdk", "sdk-core", "metadata", "common")
 
 
+def _same_campaign_original(receipt, consumer, trusted_workflow_sha, token):
+    """Check a carried Core/Android job. The original upload and bytes still need admission."""
+    producer = receipt["producer"]
+    if producer == consumer:
+        return True
+    if "runId" not in producer or producer["runId"] != consumer.get("runId"):
+        return False  # Only separately reviewed historical pins may allow another run.
+    from sdk_apple_upload_locator import resolve_job_origin, products
+    from sdk_campaign_original_locator import fresh_sdk_worker_route
+    products._same_run_state_consumer({"kind": "ci", "producer": consumer}, producer)
+    instance = PhaseInstanceId(*(receipt[key] for key in ("product", "component", "phase", "target")))
+    workflow = {
+        ("sdk-core", "validation"): ".github/workflows/sdk-core-validation.yml",
+        ("sdk-core", "metadata"): ".github/workflows/sdk-core-metadata-validation.yml",
+        ("sdk-android", "validation"): ".github/workflows/sdk-android-validation.yml",
+        ("sdk-android", "metadata"): ".github/workflows/sdk-android-metadata-validation.yml",
+    }[instance.component, instance.phase]
+    job, _ = fresh_sdk_worker_route(instance, receipt)
+    current, = products._observe_ci_producer_jobs({"relay": consumer}, jobs_by_phase={"relay": job},
+        trusted_workflows_by_phase={"relay": {"path": workflow, "sha": trusted_workflow_sha}},
+        build_keys_by_phase={"relay": receipt["buildKey"]}, token=token)
+    original, _ = resolve_job_origin(consumer, current, job=job, trusted_workflow_sha=trusted_workflow_sha,
+        workflow_path=workflow, expected_build_key=receipt["buildKey"], token=token)
+    if original != producer:
+        raise ValueError("Core or Android receipt does not match the latest successful execution")
+    return True
+
+
 def _retained_validation_origin(raw, consumer):
     from sdk_campaign_original_locator import retained_core_origin
     receipt = load_canonical_json_bytes(raw)
@@ -271,7 +299,9 @@ def _held_captured_facade_metadata_policy(plan, discovery, state, *, expected_bu
                     policy["validations"][target].update(pins)
                     continue
                 replay_locators[target] = {**policy["validations"][target], **pins}
-            origin = _retained_validation_origin(receipts[target], elected.producer)
+            origin = (None if _same_campaign_original(load_canonical_json_bytes(receipts[target]),
+                      elected.producer, trusted_workflow_sha, token)
+                      else _retained_validation_origin(receipts[target], elected.producer))
             workflow = trusted_workflow_sha if origin is None else origin["workflow_sha"]
             locator = locate_original_facade_upload(path, expected_receipt_sha256=sha256_bytes(receipts[target]),
                 trusted_workflow_sha=workflow, token=token)

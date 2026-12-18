@@ -356,6 +356,9 @@ def main(argv=None):
             github_output(output, {"sdk_matrix": canonical_json_bytes({"include": rows}).decode().strip(),
                 "sdk_workers_required": bool(rows)})
     except (OSError, ValueError, KeyError) as error:
+        from products.gradle_bootstrap import FetchExhausted
+        if isinstance(error, FetchExhausted) and os.environ.get("GITHUB_OUTPUT") and os.environ.get("BUILD_KEY"):
+            return error.report()
         parser.error(str(error))
     return 0
 

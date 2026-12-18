@@ -186,3 +186,16 @@ runs:
           exit 1
         fi
         { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+    - name: Report transfer status after failure
+      if: ${{ failure() }}
+      shell: bash
+      env:
+        PREPARE: ${{ steps.prepare.outcome }}
+        FIRST: ${{ steps.upload-first.outcome }}
+        RETRY: ${{ steps.upload-retry.outcome }}
+      run: |
+        status='failure skipped'
+        if [[ "$PREPARE:$FIRST:$RETRY" == success:failure:failure ]]; then
+          status='success failure'
+        fi
+        printf 'transfer-%s prepare-sdk-apple-signing %s\n' ended "$status"

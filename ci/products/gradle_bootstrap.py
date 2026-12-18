@@ -523,6 +523,58 @@ def _seed_missing_at_central(text: str) -> bool:
     return any(url.startswith(f"https://{_CENTRAL_HOST}/maven2/") for url in _searched_locations(text))
 
 
+def _lane_retry():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("codex_gradle_retry",
+        Path(__file__).resolve().parents[2] / ".github/actions/run-ci-lane/gradle_retry.py")
+    retry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(retry)
+    return retry
+
+
+def _seed_failure_tail(path: Path) -> tuple[str | None, bool]:
+    """Return (tail, truncated), vetoing retry with None on a failed check anywhere."""
+    failed_check = _lane_retry()._failed_check
+    tail = bytearray()
+    overlap = ""
+    truncated = False
+    with path.open("rb") as log:
+        while chunk := log.read(64 * 1024):
+            # Only the test count in "tests completed, N failed" has variable
+            # width. Fold digits for the check scan so even a split count fits
+            # in the overlap. Keep the original bytes for fetch classification.
+            scan = re.sub(r"[0-9]+", "0", overlap + chunk.decode("utf-8", "replace"))
+            if failed_check(scan):
+                return None, False
+            overlap = scan[-64:]
+            tail.extend(chunk)
+            if len(tail) > _SEED_LOG_SCAN_BYTES:
+                truncated = True
+                del tail[:-_SEED_LOG_SCAN_BYTES]
+    return tail.decode("utf-8", "replace"), truncated
+
+
+class FetchExhausted(ValueError):
+    """The strict seed failed exclusively on positively identified transport errors."""
+
+    def report(self):
+        import sys
+        key = require_sha256(os.environ.get("BUILD_KEY"), "elected worker")
+        print(self, file=sys.stderr)
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            output.write("fetch=transport\n")
+        print("fetch-exhausted", key, file=sys.stderr, flush=True)
+        return 75
+
+
+@contextmanager
+def worker_fetch_exit():
+    try:
+        yield
+    except FetchExhausted as error:
+        raise SystemExit(error.report()) from None
+
+
 def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path, failure: str,
                            stdin=None) -> None:
     """Run one strictly verified online dependency seed against the repositories the offline product uses.
@@ -534,6 +586,24 @@ def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path
         raise ValueError("An online dependency seed must be strictly verified")
     log_path = destination / "gradle.log"
     started = time.monotonic()
+    transport_only = True
+    # Only the build-logic seed is warmed by cache-warm.yml. A cache hit is
+    # a routing hint. The same pinned fixture still resolves under strict verification.
+    if (environment.get("CODEX_SDK_MODULE_CACHE_RESTORED") == "true"
+            and "resolveSdkBuildDependencies" in command):
+        with log_path.open("xb") as log:
+            result = subprocess.run([*command, "--offline"], cwd=cwd, env=dict(environment), stdin=stdin,
+                                    stdout=log, stderr=subprocess.STDOUT, check=False)
+        if not result.returncode:
+            return
+        text, truncated = _seed_failure_tail(log_path)
+        if (result.returncode != 1 or text is None or "FAILURE: Build failed" not in text
+                or _lane_retry().served_from_cache(result.returncode, text)):
+            print_log_tail(log_path)
+            raise ValueError(f"{failure} during strict offline resolution; see {log_path}")
+        transport_only = not truncated
+        os.link(log_path, destination / "gradle-offline.log")
+        log_path.unlink()
     attempt, retries, mirrored, refresh = 0, 0, False, False
     while True:
         attempt += 1
@@ -549,10 +619,15 @@ def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path
                                     stderr=subprocess.STDOUT, check=False)
         if not result.returncode:
             return
-        with open(log_path, "rb") as handle:
-            handle.seek(max(0, log_path.stat().st_size - _SEED_LOG_SCAN_BYTES))
-            text = handle.read().decode("utf-8", "replace")
-        # Only Central itself can give a final answer: any failure on the mirror route goes back to it.
+        text, truncated = _seed_failure_tail(log_path)
+        if text is None:
+            transport_only = False
+            break
+        # The tail selects the local retry schedule. Relay requires complete evidence for every attempt.
+        transport_only &= (not truncated and result.returncode == 1 and _seed_refused_fetch(text)
+                           and "Could not resolve" in text and (_SEED_REFUSED_FETCH.search(text) is not None
+                           or any(marker in text for marker in _SEED_NETWORK_FAILURES)))
+        # A missing module on the mirror still gets a direct Central read.
         refused = (mirrored and not refresh) or _seed_refused_fetch(text)
         schedule = _SEED_REFUSAL_DELAYS if refused else _SDK_SEED_RETRY_DELAYS
         if retries >= len(schedule) or (refused and time.monotonic() - started + schedule[retries]
@@ -570,7 +645,8 @@ def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path
               f" retrying in {delay}s", file=sys.stderr, flush=True)
         time.sleep(delay)
     print_log_tail(log_path)
-    raise ValueError(f"{failure} after {attempt} attempts; see {log_path}")
+    error = FetchExhausted if transport_only else ValueError
+    raise error(f"{failure} after {attempt} attempts; see {log_path}")
 
 
 def run_unverified_root_build(command, *, cwd: Path, environment, log) -> tuple[int, list[str]]:
@@ -578,12 +654,8 @@ def run_unverified_root_build(command, *, cwd: Path, environment, log) -> tuple[
 
     Returns its exit code and the command that produced it; a healthy build runs exactly once, as given.
     """
-    import importlib.util
     root = Path(cwd).resolve(strict=True)
-    spec = importlib.util.spec_from_file_location("codex_gradle_retry",
-        Path(__file__).resolve().parents[2] / ".github/actions/run-ci-lane/gradle_retry.py")
-    retry = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(retry)
+    retry = _lane_retry()
     ran = []
 
     def execute(argv):
@@ -1023,7 +1095,10 @@ def main(argv=None):
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--native-archive', type=Path)
     arguments = vars(parser.parse_args(argv))
-    prepare_core_consumer_dependencies(**arguments, environment=os.environ)
+    try:
+        prepare_core_consumer_dependencies(**arguments, environment=os.environ)
+    except FetchExhausted as error:
+        return error.report()
     return 0
 
 

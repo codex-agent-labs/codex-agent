@@ -182,3 +182,18 @@ runs:
           exit 1
         fi
         { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+    - name: Report transfer status after failure
+      if: ${{ failure() }}
+      shell: bash
+      env:
+        PREPARATION: ${{ steps.preparation.outcome }}
+        CAPTURE: ${{ steps.capture.outcome }}
+        SIGN: ${{ steps.sign.outcome }}
+        FIRST: ${{ steps.upload-first.outcome }}
+        RETRY: ${{ steps.upload-retry.outcome }}
+      run: |
+        status='failure skipped'
+        if [[ "$PREPARATION:$CAPTURE:$SIGN:$FIRST:$RETRY" == success:success:success:failure:failure ]]; then
+          status='success failure'
+        fi
+        printf 'transfer-%s attest-sdk-apple-validation %s\n' ended "$status"

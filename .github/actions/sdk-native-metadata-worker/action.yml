@@ -208,6 +208,7 @@ runs:
             output.write('key_hex=' + os.environ['BUILD_KEY'].removeprefix('sha256:') + '\n')
         PY
     - uses: ./.github/actions/setup-kmp
+      id: worker_setup
       with:
         cache-read-only: 'true'
         product-worker: 'true'
@@ -235,6 +236,7 @@ runs:
         TRUSTED_WORKFLOW_SHA: ${{ inputs.trusted-workflow-sha }}
         GITHUB_TOKEN: ${{ github.token }}
       run: |
+        printf 'verdict-started %s\n' "$BUILD_KEY"
         python3 -B - <<'PY'
         import os, subprocess, sys
         from pathlib import Path
@@ -292,9 +294,15 @@ runs:
             fields['--retained-sdk-inputs-source'] = os.environ['CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE']
         command = [sys.executable, '-B', '-m', 'ci.sdk_workflow', 'native-metadata']
         command += [part for flag, value in fields.items() for part in (flag, value)]
-        subprocess.run(command, cwd=root, check=True)
+        try:
+            subprocess.run(command, cwd=root, check=True)
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 75:
+                raise SystemExit(75) from None
+            raise
         PY
     - name: Retain native metadata worker diagnostics
+      id: worker_diagnostics
       if: always() && steps.identity.outcome == 'success'
       shell: bash
       run: |
@@ -351,3 +359,18 @@ runs:
         include-hidden-files: true
         compression-level: 0
         retention-days: 90
+
+    - name: Report the failed worker stage
+      if: failure()
+      shell: bash
+      env:
+        KEY: ${{ inputs.build-key }}
+        IDENTITY: ${{ steps.worker_diagnostics.outcome == 'success' && steps.identity.outcome || 'skipped' }}
+        SETUP: ${{ steps.worker_setup.outcome || 'skipped' }}
+        ANDROID: skipped
+        SEED: skipped
+        FETCH: ${{ steps.execute.outputs.fetch || 'none' }}
+        EXECUTION: ${{ steps.execute.outcome || 'skipped' }}
+        RETRY: ${{ steps.upload-artifact-1-retry.outcome || 'skipped' }}
+      run: |
+        printf 'worker-ended %s %s %s %s %s %s %s %s\n' "$KEY" "$IDENTITY" "$SETUP" "$ANDROID" "$SEED" "$FETCH" "$EXECUTION" "$RETRY"

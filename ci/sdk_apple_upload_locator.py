@@ -1,6 +1,7 @@
 """Locate fixed Apple uploads; never admit or download product contents."""
 
 import argparse
+from datetime import datetime, timedelta
 import os
 from pathlib import Path
 import re
@@ -13,7 +14,7 @@ if __package__:
 import product_reuse as products
 from products.inventory import (
     canonical_json_bytes, load_canonical_json_bytes, read_regular_file_bytes,
-    require_integer, require_sha256,
+    require_integer, require_sha256, require_string,
 )
 from products.signing_isolation import require_no_signing_secret
 from reuse import github_output
@@ -182,14 +183,68 @@ def observe_retained_validation_attestation(target, build_key, consumer, *, toke
     return {**origin, "artifact": artifact, "observed": observed}
 
 
+def resolve_job_origin(producer, observation, *, job, trusted_workflow_sha, token,
+                       expected_build_key=None, workflow_path=".github/workflows/product-validation.yml"):
+    """Trace a success from _observe_ci_producer_jobs to its actual execution.
+
+    GitHub reissues the job ID and attempt on every retained success. Follow
+    only identical execution windows through authenticated consecutive attempts.
+    The caller must still check the exact original upload, window and contents.
+    """
+    def utc(value):
+        stamp = datetime.fromisoformat(require_string(value, "Job retry timestamp").replace("Z", "+00:00"))
+        if stamp.utcoffset() != timedelta(0):
+            raise ValueError("Job retry requires UTC timestamps")
+        return stamp
+
+    projected = None
+    while True:
+        run = observation["run"]
+        attempt = require_integer(producer["runAttempt"], "Job retry attempt", 1)
+        matches = products._matching_ci_jobs(observation["jobs"], job, expected_build_key=expected_build_key)
+        if len(matches) != 1:
+            raise ValueError("Job retry original is missing or ambiguous")
+        selected, = matches
+        require_integer(selected.get("id"), "Job retry ID", 1)
+        if (run.get("run_attempt") != attempt or run.get("id") != producer["runId"]
+                or selected.get("run_id") != producer["runId"] or selected.get("head_sha") != run["head_sha"]
+                or selected.get("status") != "completed" or selected.get("conclusion") != "success"):
+            raise ValueError("Job retry differs from its successful original")
+        if projected is None and "run_started_at" not in run and "run_attempt" not in selected:
+            # Legacy observations can only authorize the exact current suffix.
+            return producer, observation
+        if (require_integer(selected.get("run_attempt"), "Job retry attempt", 1) != attempt or
+                projected is not None and any(selected.get(field) != projected[field]
+                    for field in ("name", "started_at", "completed_at", "head_sha", "run_id"))):
+            raise ValueError("Job retry changed or superseded its original")
+        start, finish = utc(selected.get("started_at")), utc(selected.get("completed_at"))
+        boundary = utc(run.get("run_started_at"))
+        if finish < start:
+            raise ValueError("Job retry execution window is invalid")
+        if start >= boundary:
+            return producer, observation
+        if attempt <= 1 or finish >= boundary:
+            raise ValueError("Job retry does not identify an earlier execution")
+        projected = selected
+        producer = {**producer, "runAttempt": attempt - 1}
+        observation = products._observe_ci_producer_jobs({"relay": producer},
+            jobs_by_phase={"relay": job}, trusted_workflows_by_phase={
+                "relay": {"path": workflow_path, "sha": trusted_workflow_sha}}, token=token,
+            **({"build_keys_by_phase": {"relay": expected_build_key}} if expected_build_key is not None else {}))[0]
+
+
 def _locate(producer, *, phase, job, name, token, trusted_workflow_sha=None,
-            trusted_workflows_by_phase=None, expected_build_key=None, expected_job_id=None):
+            trusted_workflows_by_phase=None, expected_build_key=None, expected_job_id=None, relay=False):
     """Shared fixed-callsite observation/list/detail/window checks, no downloads."""
     producer_bytes = canonical_json_bytes(producer)
     observation = products._observe_ci_producer_jobs({phase: producer},
         jobs_by_phase={phase: job}, trusted_workflow_sha=trusted_workflow_sha,
         trusted_workflows_by_phase=trusted_workflows_by_phase, token=token,
         **({"build_keys_by_phase": {phase: expected_build_key}} if expected_build_key is not None else {}))[0]
+    if relay:
+        original, observation = resolve_job_origin(producer, observation, job=job,
+            trusted_workflow_sha=trusted_workflow_sha, token=token, expected_build_key=expected_build_key)
+        name = name.rsplit("-attempt-", 1)[0] + f"-attempt-{original['runAttempt']}"
     if expected_build_key is not None:
         matching = products._matching_ci_jobs(observation["jobs"], job, expected_build_key=expected_build_key)
         if len(matching) != 1:
@@ -310,7 +365,7 @@ def locate_apple_upload(plan_path, candidate_root, *, mode, target,
                     f"{producer['tree']}-attempt-{producer['runAttempt']}")
         result = _locate(producer, phase=mode, job=job, name=name,
                          trusted_workflow_sha=origin["workflow_sha"] if origin else trusted_workflow_sha, token=token,
-                         expected_build_key=expected_build_key,
+                         expected_build_key=expected_build_key, relay=origin is None,
                          **({"expected_job_id": origin["job_id"]} if origin else {}))
         if origin is not None and result != {name: origin[name] for name in ("artifact_id", "artifact_sha256")}:
             raise ValueError("Apple original upload differs from its reviewed successful artifact")

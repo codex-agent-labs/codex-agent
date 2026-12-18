@@ -75,7 +75,8 @@ def _held_core_metadata_policy(plan, discovery, before_state, after_state,
     current = product_reuse._validate_plan(Path(plan), root)
     consumer = product_reuse._consumer(current, environ)["producer"]
     metadata_workflow = trusted_workflow_sha
-    if receipt["producer"] != consumer:
+    from ci.sdk_facade_original_inputs import _same_campaign_original
+    if not _same_campaign_original(receipt, consumer, trusted_workflow_sha, token):
         origin = retained_core_origin("metadata", expected_build_key, consumer)
         if (origin is None or origin.get("producer") != receipt["producer"]
                 or origin.get("artifact_id") != expected_artifact_id

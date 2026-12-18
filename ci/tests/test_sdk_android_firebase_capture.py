@@ -95,7 +95,9 @@ class AndroidFirebaseCaptureTest(unittest.TestCase):
         }
         common = {"run_id": 101, "head_sha": "f" * 40,
                   "status": "completed", "conclusion": "success"}
-        self.observation = {"run": {"head_sha": "f" * 40}, "jobs": [{
+        self.observation = {"run": {"head_sha": "f" * 40, "id": 101, "run_attempt": 2,
+            "referenced_workflows": [dict(path=capture.upload_locator.ANDROID_WORKFLOW_REFERENCE, sha=self.android_pin)]},
+            "jobs": [{
             **common, "id": 81, "name": capture.upload_locator.FIREBASE_JOB,
             "started_at": "2026-09-11T09:00:00Z", "completed_at": "2026-09-11T10:00:00Z",
         }]}
@@ -110,7 +112,7 @@ class AndroidFirebaseCaptureTest(unittest.TestCase):
                 archive.writestr(path.relative_to(self.original).as_posix(), path.read_bytes())
         self.raw = stream.getvalue()
 
-    def call(self, **changes):
+    def call(self, *, stale=(), **changes):
         arguments = {
             "trusted_workflow_sha": self.workflow_pin,
             "trusted_android_workflow_sha": self.android_pin,
@@ -125,11 +127,18 @@ class AndroidFirebaseCaptureTest(unittest.TestCase):
                 patch.object(capture.products, "_observe_ci_producer_jobs",
                              return_value=(self.observation,)), \
                 patch.object(capture.products, "paginated_items",
-                             return_value=[deepcopy(self.artifact)]), \
+                             return_value=[*stale, deepcopy(self.artifact)]), \
                 patch.object(capture.products, "api_json", return_value=deepcopy(self.artifact)), \
                 patch.object(capture, "download_artifact", return_value=self.raw):
             return capture.capture_android_firebase_evidence(
                 self.plan_path, self.root, self.final_capture, self.output, **arguments)
+
+    def test_firebase_success_beats_stale_same_name_upload(self):
+        self.observation["run"].update(run_started_at="2026-09-11T08:00:00Z")
+        self.observation["jobs"][0]["run_attempt"] = 2
+        stale = dict(self.artifact, id=699, created_at="2026-09-11T07:15:00Z")
+        result = self.call(stale=[stale])
+        self.assertEqual(702, result["locator"]["artifact_id"])
 
     def test_exact_unsorted_zip_empty_streams_and_final_linkage_are_retained_without_admission(self):
         final_before = regular_file_inventory(self.final_capture, allow_empty=True)

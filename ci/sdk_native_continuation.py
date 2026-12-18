@@ -429,7 +429,7 @@ def context(environment):
         ('runAttempt', 'GITHUB_RUN_ATTEMPT'))}
 
 
-def _decisions(value, expected):
+def _decisions(value, expected, *, retained_sdk=False):
     keys = {'schemaVersion', 'producer', 'workflowSha', 'ready', 'preparation', 'runtime'}
     if type(value) is dict and 'androidValidation' in value:
         keys.add('androidValidation')
@@ -443,6 +443,19 @@ def _decisions(value, expected):
             raise ValueError('Invalid routing Android authority')
     require_exact_keys(value, keys, 'Routing decisions')
     producer = validate_producer(value['producer'])
+    # Only a needs hint. The exact plan, locator and workflow remain bound.
+    # Admission replays state and observes originals independently.
+    if retained_sdk and str(producer['runAttempt']) != str(expected['runAttempt']):
+        import producer_scope
+        attempt = os.environ.get('GITHUB_RUN_ATTEMPT', '')
+        if (attempt.isdecimal() and attempt == str(expected['runAttempt'])
+                and producer['runAttempt'] < int(attempt) <= 51
+                and producer['event'] == 'pull_request'
+                and producer_scope.current_pull_request(os.environ) == producer['pullRequest']
+                and os.environ.get('GITHUB_RUN_ID') == str(producer['runId'])
+                and os.environ.get('GITHUB_SHA') == producer['commit']
+                and os.environ.get('GITHUB_REPOSITORY') == producer['repository']):
+            expected = dict(expected, runAttempt=producer['runAttempt'])
     if (type(value['schemaVersion']) is not int or value['schemaVersion'] != 1 or value['workflowSha'] != expected['workflowSha']
             or any(str(producer[key]) != str(expected[key]) for key in
                    ('repository', 'commit', 'tree', 'runId', 'runAttempt'))):
@@ -499,7 +512,7 @@ def select(value, locator, expected, *, family):
     if (type(value['schemaVersion']) is not int or value['schemaVersion'] != 1 or value['planId'] != expected['planId']
             or value['locator'] != _locator(locator) or not value['locator']['artifact_id']):
         raise ValueError('Routing plan or immutable state locator changed')
-    decisions = _decisions(value['decisions'], expected)
+    decisions = _decisions(value['decisions'], expected, retained_sdk=family != 'runtime')
     if family == 'runtime':
         if type(decisions['runtime']) is not dict:
             raise ValueError('Runtime transition still needs authenticated continuation')
