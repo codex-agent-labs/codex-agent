@@ -1463,7 +1463,11 @@ jobs:
           if retained_node:
               matrix = [row for row in matrix if row['lane'] != 'node-js']
           contracts = [row for row in matrix if row['lane'] == 'contracts']
-          if native_contract == 'true' and miss != 'true':
+          # The native Contract signs product phases. The ordinary retained gate
+          # still requires a contracts source receipt for the selected actions.
+          current_checks = (os.environ['ORDINARY_MODE'] == 'true' and miss == 'false'
+              and os.environ['VALIDATION_REUSED'] == 'false' and native_flags == ['true', 'true'])
+          if native_contract == 'true' and miss != 'true' and not current_checks:
               contracts = []
           if len(contracts) > 1:
               raise ValueError('Contract product lane is duplicated')

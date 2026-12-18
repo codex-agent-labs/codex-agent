@@ -27,8 +27,6 @@ from products.sdk_campaign_selection import SDK_CAMPAIGN_INSTANCES
 from products.signing_isolation import require_no_signing_secret
 
 
-RETAINED_CORE_BINARY_KEY = "sha256:296617d18df79576fe74240e0668ba2541f297aa84fb37c3c1f6fde0c0cfbb97"
-RETAINED_CORE_PACKAGE_KEY = "sha256:6179fe876ee780222026ed9aaea33369fae8a65b927555c854c11e4151df5670"
 RETAINED_CORE_METADATA_KEY = "sha256:7b8511fe614ab935af4333da9210808083d5f134a89ac013085dff52c0aefc5a"
 RETAINED_CORE_ANDROID_VALIDATION_KEY = "sha256:671c8786babf765a4260487e0e7c0f189e32baad1f58f12be68baaf14aaddda0"
 RETAINED_ANDROID_BINARY_KEY = "sha256:9205c174e60f6bc6ef02676aa030aeaebe24b33c6171a888ea618201b6d6e06c"
@@ -93,31 +91,22 @@ def retained_native_validation_records():
 def retained_core_binary_origin(build_key, consumer):
     """Select one successful original; collection still authenticates/adopts it."""
     producer = {"repository": "codex-agent-labs/codex-agent", "workflowPath": ".github/workflows/ci.yml",
-        "commit": "91993201e0421db2ae419f183fc84a99318fbd3b", "tree": "b5c395d2de21c9c21ca800470635579266bcb4c9",
-        "event": "pull_request", "runId": 38687858579, "runAttempt": 1, "pullRequest": 31}
-    current = build_key == REQUALIFIED_CORE_BINARY_KEY
-    if current:
-        producer.update(commit="10ff035ee3c7d122067c2a6f65ce7bc86a2c82cb",
-            tree="eb290ed3d74147ac28447bd6ff3fed03e5727c72", runId=38898687246)
-    if (build_key not in (RETAINED_CORE_BINARY_KEY, REQUALIFIED_CORE_BINARY_KEY)
+        "commit": "10ff035ee3c7d122067c2a6f65ce7bc86a2c82cb", "tree": "eb290ed3d74147ac28447bd6ff3fed03e5727c72",
+        "event": "pull_request", "runId": 38898687246, "runAttempt": 1, "pullRequest": 31}
+    if (build_key != REQUALIFIED_CORE_BINARY_KEY
             or any(consumer.get(name) != producer[name] for name in ("repository", "workflowPath", "event", "pullRequest"))
             or any(type(consumer.get(name)) is not int or consumer[name] < 1 for name in ("runId", "runAttempt"))
             or (consumer["runId"], consumer["runAttempt"]) <= (producer["runId"], producer["runAttempt"])):
         return None
-    origin = {"producer": producer, "artifact_id": 11951616809,
-        "artifact_sha256": "sha256:86563e64953aafc96835c1ce849b8aee7ce55520d1f53466a70f08c43517ab74",
-        "job_id": 116269992538, "workflow_sha": "128c9dda322497674ba9d2cbef9963010f26e2dc",
+    return {"producer": producer, "artifact_id": 12047025486,
+        "artifact_sha256": "sha256:8c504b3b5fba0a4eb955cdde4f9f3a53fb485713688da803a7a6cbdf2d9a50d9",
+        "receipt_sha256": "sha256:87651283dfe5b0f03f862ce7acacf384243484cc70cba8ed67248f93aafc4322",
+        "object_sha256": "sha256:e84f6739b6db11649f0686c04797264a6f2bc8edd5bea0eb572c4daf205c9cce",
+        "job_id": 116969956407, "workflow_sha": "1dfb48e6ce8e5c042ebc13ad1c1969f326354371",
         "workflow_path": ".github/workflows/sdk-core-binary-validation.yml",
         "job_name": "product-validation / sdk-core-binary-wave / sdk-core-binary-common",
         "context": {"repositoryRoot": "/Users/runner/work/codex-agent/codex-agent",
             "workerRoot": "/Users/runner/work/codex-agent/codex-agent/build/sdk-core-maven-worker"}}
-    if current:
-        origin.update(artifact_id=12047025486,
-            artifact_sha256="sha256:8c504b3b5fba0a4eb955cdde4f9f3a53fb485713688da803a7a6cbdf2d9a50d9",
-            receipt_sha256="sha256:87651283dfe5b0f03f862ce7acacf384243484cc70cba8ed67248f93aafc4322",
-            object_sha256="sha256:e84f6739b6db11649f0686c04797264a6f2bc8edd5bea0eb572c4daf205c9cce",
-            job_id=116969956407, workflow_sha="1dfb48e6ce8e5c042ebc13ad1c1969f326354371")
-    return origin
 
 
 def retained_core_origin(phase, build_key, consumer, *, target="common", component="sdk-core"):
@@ -322,22 +311,7 @@ def retained_core_origin(phase, build_key, consumer, *, target="common", compone
             "job_name": "product-validation / sdk-core-metadata-wave / sdk-core-metadata-common",
             "context": {"repositoryRoot": "/home/runner/work/codex-agent/codex-agent",
                 "metadataRequest": "/tmp/core-metadata-inputs-yxs0r4ag/metadata-request.json"}}
-    producer = {"repository": "codex-agent-labs/codex-agent", "workflowPath": ".github/workflows/ci.yml",
-        "commit": "42cee47db4198cc8de71ccef1c0c01758e325482", "tree": "ce3b15db4547f0261d16db9b7efc324a436fc51e",
-        "event": "pull_request", "runId": 38715748096, "runAttempt": 1, "pullRequest": 31}
-    if (phase != "package" or build_key != RETAINED_CORE_PACKAGE_KEY
-            or any(consumer.get(name) != producer[name] for name in ("repository", "workflowPath", "event", "pullRequest"))
-            or any(type(consumer.get(name)) is not int or consumer[name] < 1 for name in ("runId", "runAttempt"))
-            or (consumer["runId"], consumer["runAttempt"]) <= (producer["runId"], producer["runAttempt"])):
-        return None
-    return {"producer": producer, "artifact_id": 11964185144,
-        "artifact_sha256": "sha256:e458b4b10b0de81ebb80cb95387b9d9a46a1749e26429402026cfa3a051ffded",
-        "job_id": 116359065578, "workflow_sha": "f09abcc6e6783bec2bea31d8c3db93c861d3a9cb",
-        "workflow_path": ".github/workflows/sdk-core-package-validation.yml",
-        "job_name": "product-validation / sdk-core-package-wave / sdk-core-package-common",
-        "context": {"repositoryRoot": "/home/runner/work/codex-agent/codex-agent",
-            "workerRoot": "/home/runner/work/codex-agent/codex-agent/build/sdk-core-maven-worker",
-            "compatibilityRequest": "/tmp/sdk-consumer-inputs-vz5aacgm/capture/original/sdk-inputs/sdk-compatibility-request.json"}}
+    return None
 
 
 def locate_retained_core_binary_upload(plan_path, candidate_root, *, expected_build_key, token, environ=None,
