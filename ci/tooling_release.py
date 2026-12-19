@@ -28,25 +28,11 @@ from products.signatures import load_keyring, private_key_bytes, public_key_for_
 from products.tooling import ATTESTATION, INPUT_NAMES, JAR, _value, _verify_capture, _verify_original, _verify_tooling_policy
 
 
-# Exact successful unsigned toolkit retained after its independent signing job failed.
-# This reviewed locator selects originals; official jobs/uploads and full source gates
-# still authenticate them before the private key is read.
-RETAINED_UNSIGNED_TOOLING = {'artifactBytes': 7064336,
- 'artifactId': 12651863924,
- 'artifactSha256': 'sha256:1de1f8268edb317293a1402588a82d73bd78f4ec3048a43ccf134c2e38f82467',
- 'planArtifactBytes': 4443230,
- 'planArtifactId': 12653575634,
- 'planArtifactSha256': 'sha256:0ab81f7dc84d6561eccd3928ec741897aa609d2961949024840a64ebbdbed72b',
- 'planSha256': 'sha256:6fa5c15ee141dfee980d17346c8968ec61e4f374385d87b160614ba4b8c89719',
- 'producer': {'commit': '5e33e5d32b6a9b269c8bd2c29fe47bad28d8e2bd',
-              'event': 'pull_request',
-              'pullRequest': 31,
-              'repository': 'codex-agent-labs/codex-agent',
-              'runAttempt': 1,
-              'runId': 40328167995,
-              'tree': 'ec20edb8ed46eafc35d207055323b00bc5dd3400',
-              'workflowPath': '.github/workflows/ci.yml'},
- 'workflowSha': '3606be244faaba7db78a8af6eb27f478bc00a053'}
+# PR 31's unsigned recovery pair no longer matches the reviewed compiler and
+# resources. A discovery miss must elect a fresh build. Keep the verifier for
+# any future explicitly reviewed original, with no active signing grant.
+RETAINED_UNSIGNED_TOOLING = None
+
 
 def attest_tooling_ci(repository_root, plan_path, destination, *, trusted_source_sha,
                      trusted_workflow_sha, transport_producer, event_payload,
@@ -68,7 +54,8 @@ No executable or product bytes are built, executed or repacked here.
     if purpose == "runtime-package" and (original_tooling is not None or
             trusted_workflow_path is None or trusted_job_name is None):
         raise ValueError("Runtime package tooling requires an exact original workflow/job; no SDK recovery locator")
-    if original_tooling is not None and original_tooling != RETAINED_UNSIGNED_TOOLING:
+    if original_tooling is not None and (
+            RETAINED_UNSIGNED_TOOLING is None or original_tooling != RETAINED_UNSIGNED_TOOLING):
         raise ValueError("Unsigned tooling recovery differs from the reviewed original locator")
     producer = caller_producer if original_tooling is None else original_tooling["producer"]
     original_locator_bytes = canonical_json_bytes(original_tooling)

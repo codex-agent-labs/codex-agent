@@ -1,5 +1,6 @@
 import java.io.File
 import java.util.zip.ZipFile
+import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -13,6 +14,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.gradle.testkit.runner.GradleRunner
 import org.gradle.testkit.runner.TaskOutcome
+import org.gradle.testkit.runner.UnexpectedBuildFailure
+import org.w3c.dom.Element
 
 class ContractIsolationFixtureTest {
     private val gradleUserHome = System.getenv("GRADLE_USER_HOME")
@@ -78,8 +81,10 @@ class ContractIsolationFixtureTest {
 
     @Test
     fun `copied Contract publishes and proves canonical behavior without downstream sources`() {
-        val fixture = createTempDirectory("contract-isolation").toFile()
-        try {
+        withContractIsolation(
+            System.getenv("GITHUB_STEP_SUMMARY")?.let(::File),
+            System.getenv("GITHUB_OUTPUT")?.let(::File),
+        ) { fixture, init, retry ->
             copyDirectory("gradle/release/contract-isolation-fixture", fixture)
             copyFile("gradle/release/versions/contract.txt", fixture)
             val contractVersion = fixture.resolve("gradle/release/versions/contract.txt").readText().trim()
@@ -148,7 +153,7 @@ class ContractIsolationFixtureTest {
             val result = GradleRunner.create()
                 .withProjectDir(fixture)
                 .withArguments(
-                    "verifyContract",
+                    "verifyContract", "--init-script", init.absolutePath,
                     "--gradle-user-home", gradleUserHome,
                     "-Pkotlin.daemon.jvmargs=-Xmx2g",
                     "--offline",
@@ -158,6 +163,7 @@ class ContractIsolationFixtureTest {
                 )
                 .build()
 
+            if (retry) assertEquals(TaskOutcome.SUCCESS, result.task(CORE_TEST)?.outcome, CORE_TEST)
             val contractPublications = listOf(
                 "KotlinMultiplatform",
                 "Android",
@@ -262,7 +268,7 @@ class ContractIsolationFixtureTest {
                     "deleteLegacyContractDevelopmentKey",
                 ).forEachIndexed { index, selector ->
                     val arguments = mutableListOf(
-                        selector,
+                        selector, "--init-script", init.absolutePath,
                         "--gradle-user-home", gradleUserHome,
                         "-Pkotlin.daemon.jvmargs=-Xmx2g",
                         "--offline",
@@ -344,8 +350,6 @@ class ContractIsolationFixtureTest {
                 result.tasks.none { it.path in forbiddenContractTasks },
                 "Executed non-Contract parity tasks: ${result.tasks.map { it.path }.filter { it in forbiddenContractTasks }}",
             )
-        } finally {
-            fixture.deleteRecursively()
         }
     }
 
@@ -415,5 +419,100 @@ class ContractIsolationFixtureTest {
         val output = process.inputStream.bufferedReader().use { it.readText() }
         check(process.waitFor() == 0) { "git ${arguments.joinToString(" ")} failed:\n$output" }
         return output.trim()
+    }
+}
+
+// D56. Only the copied Contract's JVM task gets a deadline. Use the same init script for
+// the dirty-input probes so they must still reuse the positive build's configuration cache.
+private const val CORE_TEST = ":codex-agent-core:jvmTest"
+private const val BUFFER_TEST = "fullEventBufferFailsExplicitlyWithoutBlockingTheRuntimeReader"
+private const val CONNECTION = "io.github.codex_agent_labs.codexagent.appserver.client.AppServerConnectionTest"
+
+private fun onlyBufferStall(fixture: File): Boolean {
+    val reports = fixture.resolve("codex-agent-core/build/test-results/jvmTest")
+    val xml = DocumentBuilderFactory.newInstance().apply {
+        setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+    }.newDocumentBuilder()
+    var found = false
+    for (file in reports.listFiles() ?: return false) {
+        if (!file.name.startsWith("TEST-") || file.extension != "xml") continue
+        val suite = xml.parse(file).documentElement
+        val failures = suite.getElementsByTagName("failure")
+        if (suite.tagName != "testsuite" || suite.getAttribute("errors") != "0" ||
+            suite.getElementsByTagName("error").length != 0 ||
+            suite.getAttribute("failures") != failures.length.toString()
+        ) return false
+        if (failures.length == 0) continue
+        if (found || failures.length != 1) return false
+        val failure = failures.item(0) as Element
+        val case = failure.parentNode as Element
+        val stack = failure.textContent.lines().map(String::trim)
+        val cause = stack.singleOrNull { it.startsWith("Caused by:") } ?: return false
+        // JDK stack frames can include the module version or a class-loader name (e.g. app//).
+        val frames = stack.filter { it.startsWith("at ") }.map { it.removePrefix("at ").substringAfterLast('/') }
+        if (case.tagName != "testcase" || case.getAttribute("classname") != CONNECTION ||
+            case.getAttribute("name") != "$BUFFER_TEST()[jvm]" ||
+            failure.getAttribute("type") != "java.util.concurrent.TimeoutException" ||
+            stack.first() != "java.util.concurrent.TimeoutException: $BUFFER_TEST() timed out after 2 minutes" ||
+            !cause.startsWith("Caused by: org.junit.jupiter.api.AssertTimeoutPreemptively\$ExecutionTimeoutException: ") ||
+            stack.any { "Assertion" in it || it.startsWith("Suppressed:") } ||
+            frames.none { it.startsWith("jdk.internal.misc.Unsafe.park(") } ||
+            frames.none { it.startsWith("java.util.concurrent.locks.LockSupport.parkNanos(") } ||
+            frames.none { it.startsWith("kotlinx.coroutines.BlockingCoroutine.joinBlocking(") } ||
+            frames.none { it.startsWith("kotlinx.coroutines.BuildersKt.runBlocking(") } ||
+            "$CONNECTION.$BUFFER_TEST(AppServerConnectionTest.kt:161)" !in frames
+        ) return false
+        found = true
+    }
+    return found
+}
+
+internal fun withContractIsolation(summary: File?, output: File? = null, run: (File, File, Boolean) -> Unit) {
+    fun report(message: String) {
+        System.err.println("D56 $message")
+        summary?.appendText("**D56** $message\n\n")
+    }
+    for (retry in listOf(false, true)) {
+        val temp = createTempDirectory("contract-isolation").toFile()
+        try {
+            val fixture = temp.resolve("checkout").apply { check(mkdir()) }
+            val init = temp.resolve("timeout.init.gradle")
+            init.writeText(
+                """
+                gradle.projectsEvaluated {
+                    if (gradle.parent == null && gradle.rootProject.name == 'codex-agent-contract-isolation') {
+                        gradle.rootProject.project(':codex-agent-core').tasks.named('jvmTest') {
+                            // Capture the parked stack before cancellation can trip assertFailsWith in the coroutine.
+                            systemProperty 'junit.jupiter.execution.timeout.thread.mode.default', 'separate_thread'
+                            systemProperty 'junit.jupiter.execution.timeout.test.method.default', '2 m'
+                        }
+                    }
+                }
+                """.trimIndent(),
+            )
+            try {
+                run(fixture, init, retry)
+                if (retry) {
+                    report("Contract isolation passed on the second attempt.")
+                } else {
+                    output?.appendText("d56_retries=0\n")
+                    summary?.appendText("**D56** Contract isolation retries 0/1.\n\n")
+                }
+                return
+            } catch (failure: UnexpectedBuildFailure) {
+                val build = failure.buildResult
+                if (retry || build.taskPaths(TaskOutcome.FAILED) != listOf(CORE_TEST) ||
+                    build.output.lineSequence().filter { it.startsWith("FAILURE:") }.singleOrNull() !=
+                        "FAILURE: Build failed with an exception." ||
+                    "Execution failed for task '$CORE_TEST'." !in build.output ||
+                    !onlyBufferStall(fixture)
+                ) throw failure
+                // Record before retrying so a second park cannot hide the first.
+                output?.appendText("d56_retries=1\n")
+                report("$CORE_TEST $BUFFER_TEST parked at line 161 for two minutes. Fresh fixture, retry 1/1.")
+            }
+        } finally {
+            temp.deleteRecursively()
+        }
     }
 }

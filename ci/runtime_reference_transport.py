@@ -18,6 +18,7 @@ import json
 import sys
 import time
 import shutil
+import stat
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -162,7 +163,10 @@ def token_for(url, fallback):
 
 
 def api_json(url, token):
-    return reuse.api_json(url, token_for(url, token))
+    # D48: immutable historical reads come from the reuse-authority pins when the job provides them,
+    # before any credential is chosen; everything else is read live.
+    pinned = pinned_read(url)
+    return pinned if pinned is not None else reuse.api_json(url, token_for(url, token))
 
 
 def paginated_items(url, key, token, *, request_json=None):
@@ -1199,3 +1203,197 @@ def resolve_original_reference_handoff(original, value, capture_source, *, selec
         raise ValueError("Resolved original reference inventory differs from its frozen bytes")
     (Path(original) / ORIGINAL_REFERENCE_NAME).unlink()
     return inventory
+
+
+# --- D48: authority-pinned immutable GitHub reads -------------------------------------------------
+# Authority-pinned responses for immutable GitHub REST reads (D48).
+#
+# Every validation job used to re-observe the same completed historical CI attempts, which emptied the
+# shared 5000/h installation quota in about 17 minutes (S72). The coordinator now fetches those reads once
+# per rotation, checks that each response is immutable, and commits the exact response bytes, digested by
+# sha256, to the protected reuse-authority branch. The branch reaches every job through the
+# restore-reuse-qualification action checkout, so serving a pinned read costs no REST quota.
+#
+# Only these historical observations can be pinned or served:
+#
+# - a completed workflow run attempt, and its exact pages of completed jobs;
+# - a completed job;
+# - a Git commit addressed by its own SHA.
+# Pull requests stay live even after merge. The observers read branch and repository fields.
+#
+# Everything else, such as artifacts, comparisons, commit associations and live runs, is always read live. A
+# missing or unconfigured pin falls back to the live read. The executing run keeps its fresh
+# observations, including when a partial rerun reconciles older attempts.
+
+PINNED_READS_ENVIRONMENT = "CODEX_AGENT_PINNED_READS"
+_PINNED_REPOSITORY = "codex-agent-labs/codex-agent"
+PINNED_READS_MANIFEST = "manifest.json"
+# The approved verifier independently binds the reviewed index. A previous
+# step can replace BOTH job environment values. Refresh this pin before
+# sealing the verifier whenever the protected response set changes.
+PINNED_READS_SHA256 = "f46cb8dded09e0e00a9f87d18e9bfbdc1cd27d6c85d922e7b83d211d36dcf130"
+_PINNED_SCHEMA_VERSION = 1
+_PINNED_MAX_BODY_BYTES = 16 * 1024 * 1024
+_PINNED_MAX_READS = 4096
+
+_PINNED_PREFIX = f"/repos/{_PINNED_REPOSITORY}/"
+_PINNED_PAGE = r"\?per_page=100&page=[1-9][0-9]{0,3}"
+_PINNED_SHAPES = (
+    ("attempt", re.compile(r"actions/runs/([1-9][0-9]{0,19})/attempts/([1-9][0-9]{0,3})")),
+    ("attempt-jobs", re.compile(r"actions/runs/([1-9][0-9]{0,19})/attempts/([1-9][0-9]{0,3})/jobs" + _PINNED_PAGE)),
+    ("job", re.compile(r"actions/jobs/([1-9][0-9]{0,19})")),
+    ("commit", re.compile(r"git/commits/([0-9a-f]{40})")),
+)
+
+_pinned_lock = Lock()
+_pinned_loaded: tuple[tuple[str, str], dict[str, str], Path] | None = None
+_pinned_reported: set[str] = set()
+
+
+def pinnable_key(url: str) -> tuple[str, str, tuple[str, ...]] | None:
+    """The exact pinnable request key (path?query), its shape and captured identities, or None."""
+    parts = urllib.parse.urlsplit(url)
+    if (parts.scheme != "https" or parts.netloc != "api.github.com" or parts.fragment
+            or not parts.path.startswith(_PINNED_PREFIX)):
+        return None
+    relative = parts.path[len(_PINNED_PREFIX):] + (f"?{parts.query}" if parts.query else "")
+    for shape, pattern in _PINNED_SHAPES:
+        match = pattern.fullmatch(relative)
+        if match is not None:
+            return parts.path + (f"?{parts.query}" if parts.query else ""), shape, match.groups()
+    return None
+
+
+def _pinned_completed(value: object) -> bool:
+    return isinstance(value, dict) and value.get("status") == "completed" and value.get("conclusion") is not None
+
+
+def check_immutable_read(url: str, body: bytes) -> object:
+    """Parse a response and prove it has one of the immutable pinnable shapes; raise otherwise."""
+    key = pinnable_key(url)
+    if key is None:
+        raise ValueError("GitHub read is not a pinnable immutable shape")
+    _, shape, identity = key
+    if len(body) > _PINNED_MAX_BODY_BYTES:
+        raise ValueError("Pinned GitHub response is too large")
+    value = json.loads(body)
+    if not isinstance(value, dict):
+        raise ValueError("Pinned GitHub response is not an object")
+    if shape == "attempt":
+        if (not _pinned_completed(value) or value.get("id") != int(identity[0])
+                or value.get("run_attempt") != int(identity[1])):
+            raise ValueError("Pinned run attempt is not the exact completed attempt")
+        # GitHub changes the live PR head and drops the association on merge.
+        # Never keep an old live binding that could bypass durable association checks.
+        if value.get("pull_requests"):
+            raise ValueError("Pinned attempt carries a mutable PR association")
+    elif shape == "attempt-jobs":
+        jobs = value.get("jobs")
+        count = value.get("total_count")
+        offset = (int(url.rsplit("=", 1)[1]) - 1) * 100
+        if (not isinstance(jobs, list) or type(count) is not int or count < offset
+                or len(jobs) != min(100, count - offset)
+                or any(not _pinned_completed(job) or job.get("run_id") != int(identity[0])
+                       or job.get("run_attempt") != int(identity[1]) for job in jobs)):
+            raise ValueError("Pinned job page is not the exact completed attempt's jobs")
+    elif shape == "job":
+        if (not _pinned_completed(value) or value.get("id") != int(identity[0])
+                or any(type(value.get(k)) is not int or value[k] < 1 for k in ("run_id", "run_attempt"))):
+            raise ValueError("Pinned job is not the exact completed job")
+    elif shape == "commit":
+        if value.get("sha") != identity[0]:
+            raise ValueError("Pinned Git commit is not addressed by its own SHA")
+    return value
+
+
+def _pinned_regular(path: Path) -> bytes:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > _PINNED_MAX_BODY_BYTES:
+        raise ValueError("Pinned GitHub read is not a bounded regular file")
+    return path.read_bytes()
+
+
+def _pinned_load() -> tuple[dict[str, str], Path] | None:
+    global _pinned_loaded
+    configured = os.environ.get(PINNED_READS_ENVIRONMENT, "")
+    if not configured:
+        return None
+    digest = PINNED_READS_SHA256
+    if os.environ.get("CODEX_AGENT_PINNED_READS_SHA256") != digest:
+        raise ValueError("Pinned read manifest differs from the approved verifier")
+    with _pinned_lock:
+        if _pinned_loaded is not None and _pinned_loaded[0] == (configured, digest):
+            return _pinned_loaded[1], _pinned_loaded[2]
+        root = Path(configured)
+        if (not root.is_absolute() or not root.is_dir()
+                or os.path.normcase(str(root.resolve(strict=True))) != os.path.normcase(str(root))):
+            raise ValueError("Pinned GitHub reads must be an exact absolute directory")
+        raw = _pinned_regular(root / PINNED_READS_MANIFEST)
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError("Pinned GitHub read manifest differs from protected approval")
+        manifest = json.loads(raw)
+        reads = manifest.get("reads") if isinstance(manifest, dict) else None
+        if (set(manifest) != {"schemaVersion", "repository", "reads"}
+                or manifest["schemaVersion"] != _PINNED_SCHEMA_VERSION or manifest["repository"] != _PINNED_REPOSITORY
+                or not isinstance(reads, dict) or len(reads) > _PINNED_MAX_READS
+                or any(pinnable_key("https://api.github.com" + key) is None
+                       or pinnable_key("https://api.github.com" + key)[0] != key
+                       or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                       for key, digest in reads.items())):
+            raise ValueError("Pinned GitHub read manifest is malformed")
+        _pinned_loaded = (configured, digest), dict(reads), root
+        return _pinned_loaded[1], _pinned_loaded[2]
+
+
+def pinned_read(url: str) -> object | None:
+    """The pinned immutable response for this exact read, or None to read live."""
+    key = pinnable_key(url)
+    if key is None:
+        return None
+    current_run = os.environ.get("GITHUB_RUN_ID")
+    if key[1] in ("attempt", "attempt-jobs") and key[2][0] == current_run:
+        return None
+    loaded = _pinned_load()
+    if loaded is None:
+        return None
+    reads, root = loaded
+    digest = reads.get(key[0])
+    if digest is None:
+        with _pinned_lock:
+            report = key[0] not in _pinned_reported
+            _pinned_reported.add(key[0])
+        if report:
+            # Harvested by the coordinator's next rotation; the read itself proceeds live.
+            print(f"github-pinnable-miss path={key[0]}", file=sys.stderr, flush=True)
+        return None
+    body = _pinned_regular(root / f"{digest}.json")
+    if hashlib.sha256(body).hexdigest() != digest:
+        raise ValueError("Pinned GitHub response differs from its authority digest")
+    value = check_immutable_read(url, body)
+    if key[1] == "job" and str(value.get("run_id")) == current_run:
+        return None
+    # A page can be complete while later jobs have yet to be scheduled. Only the exact
+    # completed attempt can make that page historical. Missing parent pins cost a live GET.
+    if key[1] == "attempt-jobs" and pinned_read(url.split("/jobs?", 1)[0]) is None:
+        return None
+    return value
+
+
+def build_pinned_reads(entries: dict[str, bytes], destination: Path) -> dict[str, object]:
+    """Write a pinned-read directory from exact live responses; every entry must prove immutable."""
+    if len(entries) > _PINNED_MAX_READS:
+        raise ValueError("Too many pinned GitHub reads")
+    destination.mkdir(parents=True, exist_ok=False)
+    reads = {}
+    for url, body in sorted(entries.items()):
+        check_immutable_read(url, body)
+        key = pinnable_key(url)[0]
+        digest = hashlib.sha256(body).hexdigest()
+        target = destination / f"{digest}.json"
+        if not target.exists():
+            target.write_bytes(body)
+        reads[key] = digest
+    manifest = {"schemaVersion": _PINNED_SCHEMA_VERSION, "repository": _PINNED_REPOSITORY, "reads": reads}
+    (destination / PINNED_READS_MANIFEST).write_bytes(
+        json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode() + b"\n")
+    return manifest

@@ -746,10 +746,10 @@ jobs:
       needs.plan.outputs.remote_build_authorized == 'true'
     needs: [plan, contract-validation]
     runs-on: ubuntu-24.04
-    # Normally 13-14 minutes; fail a starved or hung runner fast instead of burning an hour. The job bound
-    # leaves room for setup and for the prefetch step's refusal retries (at most about 20 minutes), so the
-    # 25-minute test step timeout still fires first and keeps diagnostics.
-    timeout-minutes: 55
+    # Keep the 30-minute margin for setup and prefetch above the bounded fixture step.
+    timeout-minutes: 65
+    outputs:
+      d56_retries: ${{ steps.build-logic.outputs.d56_retries }}
     steps:
       - id: checkout-7
         continue-on-error: true
@@ -805,8 +805,8 @@ jobs:
         run: python3 -B .github/actions/run-ci-lane/build-logic-tests.py --prefetch-dependencies --repository-root "$GITHUB_WORKSPACE"
       - name: Verify standalone build logic and isolated offline fixtures
         id: build-logic
-        # Normally 10-12 minutes; a step timeout (unlike a lost runner) still preserves diagnostics.
-        timeout-minutes: 25
+        # D56 adds at most one retry. Reserve 2 minutes for the park and 8 for a fresh Contract.
+        timeout-minutes: 35
         if: '!inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && needs.plan.outputs.event_authorized == ''true'' && needs.plan.outputs.remote_build_authorized == ''true'''
         env:
           TEST_TOOLING_POLICY: ${{ steps.test-tooling.outputs.tooling-policy }}
@@ -816,6 +816,10 @@ jobs:
           --repository-root "$GITHUB_WORKSPACE"
           --tooling-policy "$TEST_TOOLING_POLICY"
           --policy-revision "$TEST_POLICY_REVISION"
+      # The jobs API exposes step conclusions to the watcher even when tests fail.
+      - name: D56 Contract isolation retry 1/1
+        if: always() && steps.build-logic.outputs.d56_retries == '1'
+        run: echo '::notice::D56 Contract isolation retry 1/1'
       - id: upload-artifact-2
         name: Preserve build-logic test diagnostics
         if: always() && steps.build-logic.outcome != 'success' && steps.build-logic.outcome != 'skipped' && hashFiles('gradle/build-logic/build/test-results/test/TEST-*.xml', 'runtime/build-logic/build/test-results/test/TEST-*.xml') != ''
@@ -1057,7 +1061,7 @@ jobs:
               )
               recovery_inputs = _COMPILER_INPUTS + _INSPECTOR_INPUTS + retained_resources
               recovery = None
-              if selected is None and purpose == 'full':
+              if selected is None and purpose == 'full' and RETAINED_UNSIGNED_TOOLING is not None:
                   _ensure_original_source(repository, RETAINED_UNSIGNED_TOOLING['producer'])
                   if git_inventory(repository, RETAINED_UNSIGNED_TOOLING['producer']['commit'], recovery_inputs) == git_inventory(repository, revision, recovery_inputs):
                       recovery = RETAINED_UNSIGNED_TOOLING

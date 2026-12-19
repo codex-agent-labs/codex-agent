@@ -29,9 +29,9 @@ OBJECT = dict(IDENTITY,
     buildKey="sha256:7647170b124a64ea1a161b843e73e7136d2add3a3fef7f68cc438ce7f5d16fcb",
     receiptSha256="sha256:c939473a93d4013d97c312c438117324099fbb03a09d7a117ba0fe07363a6ee5",
     objectSha256="sha256:677e44a4d0e8612c55fd48c375fbbad2fcaa94ec1ecfb588f5a0e75543905ff4")
-ORIGINAL = dict(IDENTITY, artifactId=13220870283,
-    artifactSha256="sha256:ac1e81a4d6644422e386fcd51fa18cc8e74985e1c5af07239b68b7b532b6a74e",
-    jobId=125815314274, workflowSha="48b25312f41467e98fe8faf810102ee9f0b70204")
+# The PR 31-only experiment ended when that PR merged. No later event
+# may borrow its authority. Keep the consumer available for local tests.
+ORIGINAL = None
 OBJECT_BYTES = 1365422
 
 
@@ -169,6 +169,8 @@ def consume(label, archive, envelope, consumer, parent):
 
 
 def run(root, policy_path, output, environ):
+    if ORIGINAL is None:
+        raise ValueError("The PR 31 storage consumer has been retired")
     import product_reuse as products
     import reuse_qualification as native
     from products.signing_isolation import require_no_signing_secret

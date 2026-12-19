@@ -91,7 +91,9 @@ def _original_tooling_workflow(producer, current_sha, token, *, repository_root=
         # Protected parent and downstream SDK orchestration are not tooling. Original
         # child authority remains exact; capture still checks every compiler
         # input and actual JAR resource against current caller Git policy.
-        if set(changed.split(b'\0')) - {b'', b'.reuse/approvals.json', b'.reuse/workflow-publication.json',
+        # D48: authority-pinned immutable GitHub reads are protected data, never tooling inputs.
+        if {name for name in changed.split(b'\0') if not name.startswith(b'.reuse/pinned-reads/')} - {
+                                      b'', b'.reuse/approvals.json', b'.reuse/workflow-publication.json',
                                       b'.reuse/completed-reuse.json',
                                       b'.github/workflows/product-validation.yml',
                                       b'.github/workflows/sdk-validation.yml',

@@ -131,12 +131,19 @@ def completed_android_authority(origin, token):
             "trustedSourceCommit": binding["trustedSourceCommit"], "trustedSourceTree": binding["trustedSourceTree"]}
 
 
+# PR 31 is closed. No fresh validation can elect those historical device
+# captures. Refuse an obsolete receipt before it can fall through to a
+# lookup against the validation producer instead of its capture producer.
+_RETIRED_DEVICE_KEYS = {
+    ("validation", "sha256:2ff282b398d370be407038bdbf3e4cace0ef024c1c9d2e2f0fca5ba20a228637"),
+    ("validation", "sha256:812589fb951acd978bded008066d57eb59113c597a4ebbef66873cada8332571"),
+    ("metadata", "sha256:a0b5893e50c08d2f0386781d732032a075d4032717fe36648becd8c43e22b93d"),
+}
+_REVIEWED_DEVICE_CAPTURES = {}
+
+
 def retained_android_evidence_origin(build_key, consumer, *, phase="validation"):
     """Select reviewed device evidence, not a validation verdict or new producer."""
-    fixture_authority = {"schemaVersion": 1,
-        "trustedAndroidWorkflowSha": "50b21ae250d6a515f29a2d067628ad4e0bf6f213",
-        "trustedSourceCommit": "d8fff91c7fde6e3721fe4979fe911e2020dc7eda",
-        "trustedSourceTree": "678cbafb596df74e698560c4ff6e8319883fb8a6"}
     if phase == "metadata" and build_key in {
             "sha256:6390796ea14dbff3a02840ccbe8683f08976985da6dbc3a4dec533d8937c50ba",
             "sha256:0cb03e6e5ea0f2b262139a8ff9ec37a88a7502892923e2af6f3d5d65caf7b83d"}:
@@ -144,46 +151,23 @@ def retained_android_evidence_origin(build_key, consumer, *, phase="validation")
         origin = retained_core_origin(phase, build_key, consumer, component="sdk-android", target="android")
         if origin is None:
             return None
-        # Both metadata originals consumed the same protected Firebase run.
-        # The later metadata producer has its own distinct workflow and tree.
-        return {"authority": fixture_authority}
-    fixture_validation = (phase == "validation" and
-        build_key == "sha256:812589fb951acd978bded008066d57eb59113c597a4ebbef66873cada8332571")
-    producer = {"repository": REPOSITORY, "workflowPath": ".github/workflows/ci.yml",
-        "commit": "986d173ae4c05cf3ec456bef463641376a65e6d3",
-        "tree": "554dee42106c5c00e0114d166fb2c52b2a5aa1e0", "event": "pull_request",
-        "runId": 39012954522, "runAttempt": 2, "pullRequest": 31}
-    expected = {"validation": "sha256:2ff282b398d370be407038bdbf3e4cace0ef024c1c9d2e2f0fca5ba20a228637",
-                "metadata": "sha256:a0b5893e50c08d2f0386781d732032a075d4032717fe36648becd8c43e22b93d"}
-    if fixture_validation:
-        producer = {**producer, "commit": "db89763a59757d36b72da56117f5498efe02acd6",
-            "tree": "678cbafb596df74e698560c4ff6e8319883fb8a6", "runId": 40140521274}
-        expected = {"validation": build_key}
-    if (phase not in expected or build_key != expected[phase]
-            or any(consumer.get(name) != producer[name]
-                   for name in ("repository", "workflowPath", "event", "pullRequest"))
+        return {"authority": {"schemaVersion": 1,
+            "trustedAndroidWorkflowSha": "50b21ae250d6a515f29a2d067628ad4e0bf6f213",
+            "trustedSourceCommit": "d8fff91c7fde6e3721fe4979fe911e2020dc7eda",
+            "trustedSourceTree": "678cbafb596df74e698560c4ff6e8319883fb8a6"}}
+    origin = _REVIEWED_DEVICE_CAPTURES.get((phase, build_key))
+    if origin is None:
+        if consumer.get("pullRequest") == 31 and (phase, build_key) in _RETIRED_DEVICE_KEYS:
+            raise ValueError("Cannot substitute another producer for retired PR 31 Firebase captures")
+        return None
+    producer = origin["producer"]
+    if (any(consumer.get(name) != producer[name]
+            for name in ("repository", "workflowPath", "event", "pullRequest"))
             or any(type(consumer.get(name)) is not int or consumer[name] < 1
                    for name in ("runId", "runAttempt"))
             or (consumer["runId"], consumer["runAttempt"]) <= (producer["runId"], producer["runAttempt"])):
         return None
-    if fixture_validation:
-        return {"producer": producer,
-            "workflowSha": fixture_authority["trustedAndroidWorkflowSha"],
-            "authority": fixture_authority,
-            "final": {"artifact_id": 12579597166,
-                "artifact_sha256": "sha256:d3c5d81e248085b1801a931853d76904f0ec4306b7cda1cbac8566be83ab9aab"},
-            "protected": {"artifact_id": 12579348524,
-                "artifact_sha256": "sha256:decfa84a095914eb4a7231f05f88bcbdef95fe987e36b796adc079531998fd6c"}}
-    return {"producer": producer,
-        "workflowSha": "26622ad8247c4c411890d22bc3519332ad11fb25",
-        "authority": {"schemaVersion": 1,
-            "trustedAndroidWorkflowSha": "26622ad8247c4c411890d22bc3519332ad11fb25",
-            "trustedSourceCommit": "acb00a8f065d86e96ec047b17db7fc33fd2b2992",
-            "trustedSourceTree": "554dee42106c5c00e0114d166fb2c52b2a5aa1e0"},
-        "final": {"artifact_id": 12094264612,
-            "artifact_sha256": "sha256:a04694b9c916300ba3e68db3665f132894a8b5e8fdfd14787e68d2f4434eec38"},
-        "protected": {"artifact_id": 12094334017,
-            "artifact_sha256": "sha256:731bbd6c9795735f1bcbe629fb2433c69c5ed74b18804bd6e6a47187be4fb113"}}
+    return load_canonical_json_bytes(canonical_json_bytes(origin))
 
 
 def require_retained_android_authority(origin, *, trusted_source_commit, trusted_source_tree,

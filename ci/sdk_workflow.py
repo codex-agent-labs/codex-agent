@@ -637,9 +637,14 @@ def _completed_apple_parity_files(verified, destination, *, token):
             or not any(job["id"] == source["jobId"]
                        for observation in observed for job in observation["jobs"])):
         raise ValueError("Compact Apple parity changes its independently qualified upload")
+    from sdk_apple_upload_locator import is_archived_apple_upload, history_bytes
     files = {}
     with ExitStack() as stack:
-        if not matches:
+        if is_archived_apple_upload(artifact):
+            if not matches:
+                raise ValueError("Unregistered historical Apple parity input")
+            stream = None
+        elif not matches:
             stream = None
             reports, report_records = stack.enter_context(
                 _whole_apple_parity_upload(artifact, token, upload_size))
@@ -650,7 +655,15 @@ def _completed_apple_parity_files(verified, destination, *, token):
         for record in report_records:
             name = Path(record["relativePath"]).name
             destination_file = destination / name
-            copy_reference_member(reports, record["relativePath"], destination_file, record)
+            if is_archived_apple_upload(artifact):
+                raw = history_bytes(record["sha256"])
+                if len(raw) != record["bytes"]:
+                    raise ValueError("Historical Apple report size changed")
+                destination_file.parent.mkdir(parents=True, exist_ok=True)
+                with destination_file.open("xb") as output:
+                    output.write(raw)
+            else:
+                copy_reference_member(reports, record["relativePath"], destination_file, record)
             files[name] = destination_file
         if stream is not None:
             count("appleParityOriginalRangeBytes", stream.transferred)
@@ -1105,50 +1118,21 @@ def _routed_selection(plan, repository_root, environ, trusted_workflow_sha, rout
     return validated, selection
 
 
-# Reviewed transport locators only; the ordinary capture below authenticates
-# the complete original upload and current Runtime/SDK compatibility afresh.
-_RETAINED_SDK_INPUT_RECOVERY = {'historicalSource': {'artifactId': 12020869488,
-                      'artifactSha256': 'sha256:6d01390908eccb403a068ef4717d6d3f9a3a68dea07bea7a252877c159d89f27',
-                      'producer': {'commit': 'b1f647efebe105abba89bcb31de3a8d25b580406',
-                                   'event': 'pull_request',
-                                   'pullRequest': 31,
-                                   'repository': 'codex-agent-labs/codex-agent',
-                                   'runAttempt': 1,
-                                   'runId': 38835706077,
-                                   'tree': '3fe366739c0dbf3c11f305d77609e9509262093d',
-                                   'workflowPath': '.github/workflows/ci.yml'},
-                      'workflowSha': 'b0947995481dec088fce8e9490a17a3399e9dc2b'},
- 'runtimeSource': {'artifactId': 12433452038,
-                   'artifactSha256': 'sha256:a51cad9fe390a6579b6ce40f1245f5020730db5b44c44ff2a2453472982ab225',
-                   'buildKey': 'sha256:38f5f548b4fc926e8be981bc5df81569e3422820c37a83b024f2772b46da6a45',
-                   'metadataReceiptSha256': 'sha256:eb826c1b4634c5ba010e3fec385f27393310af5252ccb98ab6aaff644dfb3a26',
-                   'producer': {'commit': 'c8400811dca2e4f8c23f7c459b1abe6ad78d5348',
-                                'event': 'pull_request',
-                                'pullRequest': 31,
-                                'repository': 'codex-agent-labs/codex-agent',
-                                'runAttempt': 1,
-                                'runId': 39745656910,
-                                'tree': 'e2c1b2686acbd4471f9f5d3ef7a78df3e9a505c7',
-                                'workflowPath': '.github/workflows/ci.yml'},
-                   'workflowSha': 'd2243aac89368df2776b6617fd5a623bd6754cb2'},
- 'compatibleSource': {'artifactId': 12521408629,
-                      'artifactSha256': 'sha256:824a00f4f54cbd37103031c8d0ef5a2ff7a82bdd57cf4e748ba2d4be2e2368d6',
-                      'producer': {'commit': 'fc5b6c5ad9d4912d27b9c63e5a1627d4a13bef1b',
-                                   'event': 'pull_request',
-                                   'pullRequest': 31,
-                                   'repository': 'codex-agent-labs/codex-agent',
-                                   'runAttempt': 1,
-                                   'runId': 39995416657,
-                                   'tree': 'c04648a952d38c9fc2d67c2cfc4ae1e5d3591e26',
-                                   'workflowPath': '.github/workflows/ci.yml'},
-                      'workflowSha': '4552e2da1684d5af0b86386bf94e5113326761c5'}}
+# X9 pins both inputs from the same PR 40 run. No replacement is approved.
+_RETAINED_SDK_INPUT_RECOVERY = None
 
 
 def retained_sdk_input_source(source, runtime_source):
     """Select the reviewed compatible transport; ordinary capture still grants trust."""
-    if (source == _RETAINED_SDK_INPUT_RECOVERY["historicalSource"]
-            and runtime_source == _RETAINED_SDK_INPUT_RECOVERY["runtimeSource"]):
-        return _RETAINED_SDK_INPUT_RECOVERY["compatibleSource"]
+    bridge = _RETAINED_SDK_INPUT_RECOVERY
+    if bridge is not None:
+        if source == bridge["historicalSource"] and runtime_source == bridge["runtimeSource"]:
+            return bridge["compatibleSource"]
+    elif (source.get("producer", {}).get("runId") == 38835706077
+            and runtime_source.get("producer", {}).get("runId") == 39745656910):
+        # The older SDK upload could not serve the later Runtime. Never fall
+        # through to its original members now that the bridge has retired.
+        raise ValueError("Incompatible inputs require the retired PR 31 SDK transport")
     return source
 
 
