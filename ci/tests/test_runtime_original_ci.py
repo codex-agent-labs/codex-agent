@@ -75,6 +75,31 @@ class RuntimeOriginalCiTest(unittest.TestCase):
                 "run_id": 71, "run_attempt": 2, "head_sha": self.run["head_sha"], "status": "completed",
                 "conclusion": "success", "started_at": "2026-09-06T10:00:00Z", "completed_at": "2026-09-06T10:30:00Z"})
 
+    def test_replacing_both_pin_variables_cannot_authorize_another_commit_tree(self):
+        import hashlib
+        import runtime_reference_transport as pins
+        # The producer's expected Git fields would pass with the forged response.
+        url = f"https://api.github.com/repos/{fixture.REPOSITORY}/git/commits/{self.producer['commit']}"
+        folder = self.root.resolve() / 'unapproved'
+        pins.build_pinned_reads({url: json.dumps(self.commit).encode()}, folder)
+        redirected = {pins.PINNED_READS_ENVIRONMENT: str(folder),
+                      "CODEX_AGENT_PINNED_READS_SHA256": hashlib.sha256(
+                          (folder / "manifest.json").read_bytes()).hexdigest()}
+        self.commit["tree"]["sha"] = "7" * 40
+        job = self.jobs[0]
+
+        def observe():
+            adapter._observe_ci_producer_jobs({"original": self.producer},
+                jobs_by_phase={"original": job["name"]}, trusted_workflow_sha=self.pin,
+                token="not-a-real-token", native_job_ids_by_phase={"original": job["id"]})
+
+        with mock.patch("reuse.api_request", side_effect=self.api()), \
+                mock.patch.dict(os.environ, {pins.PINNED_READS_ENVIRONMENT: ""}):
+            with self.assertRaisesRegex(ValueError, "commit/tree differs"):
+                observe()
+            with mock.patch.dict(os.environ, redirected), self.assertRaisesRegex(ValueError, "approved verifier"):
+                observe()
+
     def test_native_artifact_batch_keeps_full_metadata_checks_and_fresh_scope(self):
         sources = [{"receipt": json.loads(self.receipts[phase].read_bytes()),
                     "artifactId": self.artifacts[phase]["id"]} for phase in fixture.PHASES]

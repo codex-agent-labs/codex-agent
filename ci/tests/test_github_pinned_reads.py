@@ -33,7 +33,6 @@ LIVE = {
                                              "status": "completed", "conclusion": "success"}]}),
     JOB: body({"id": 7, "run_id": 45493386510, "run_attempt": 1, "status": "completed", "conclusion": "failure"}),
     COMMIT: body({"sha": SHA, "tree": {"sha": "b" * 40}}),
-    PULL: body({"number": 31, "state": "closed", "merged": True, "merge_commit_sha": "c" * 40}),
 }
 
 
@@ -52,6 +51,8 @@ class PinnedReadsTest(unittest.TestCase):
 
     def authorize_manifest(self):
         digest = hashlib.sha256((self.root / pins.PINNED_READS_MANIFEST).read_bytes()).hexdigest()
+        # Synthetic approved verifier for fixture-only response sets.
+        patch.object(pins, "PINNED_READS_SHA256", digest).start()
         patch.dict("os.environ", {pins.PINNED_READS_ENVIRONMENT: str(self.root),
                                   "CODEX_AGENT_PINNED_READS_SHA256": digest}).start()
 
@@ -60,6 +61,17 @@ class PinnedReadsTest(unittest.TestCase):
         with patch.object(reuse, "api_request", side_effect=AssertionError("network")):
             for url, raw in LIVE.items():
                 self.assertEqual(json.loads(raw), transport.api_json(url, "token"))
+
+    def test_merged_pull_with_changed_base_is_always_live(self):
+        old = {"number": 31, "state": "closed", "merged": True,
+               "merge_commit_sha": SHA, "base": {"ref": "main"}}
+        with self.assertRaisesRegex(ValueError, "not a pinnable"):
+            pins.check_immutable_read(PULL, body(old))
+        self.configure()
+        fresh = dict(old, base={"ref": "changed"})
+        with patch.object(reuse, "api_request", return_value=body(fresh)) as live:
+            self.assertEqual(fresh, transport.api_json(PULL, "token"))
+        live.assert_called_once_with(PULL, "token")
 
     def test_a_pinned_hit_chooses_no_credential(self):
         self.configure()

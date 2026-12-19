@@ -1214,12 +1214,12 @@ def resolve_original_reference_handoff(original, value, capture_source, *, selec
 # sha256, to the protected reuse-authority branch. The branch reaches every job through the
 # restore-reuse-qualification action checkout, so serving a pinned read costs no REST quota.
 #
-# Only these immutable shapes are ever pinned or served:
+# Only these historical observations can be pinned or served:
 #
 # - a completed workflow run attempt, and its exact pages of completed jobs;
 # - a completed job;
-# - a Git commit, addressed by its own SHA;
-# - a merged pull request.
+# - a Git commit addressed by its own SHA.
+# Pull requests stay live even after merge. The observers read branch and repository fields.
 #
 # Everything else, such as artifacts, comparisons, commit associations and live runs, is always read live. A
 # missing or unconfigured pin falls back to the live read. The executing run keeps its fresh
@@ -1228,6 +1228,10 @@ def resolve_original_reference_handoff(original, value, capture_source, *, selec
 PINNED_READS_ENVIRONMENT = "CODEX_AGENT_PINNED_READS"
 _PINNED_REPOSITORY = "codex-agent-labs/codex-agent"
 PINNED_READS_MANIFEST = "manifest.json"
+# The approved verifier independently binds the reviewed index. A previous
+# step can replace BOTH job environment values. Refresh this pin before
+# sealing the verifier whenever the protected response set changes.
+PINNED_READS_SHA256 = "f46cb8dded09e0e00a9f87d18e9bfbdc1cd27d6c85d922e7b83d211d36dcf130"
 _PINNED_SCHEMA_VERSION = 1
 _PINNED_MAX_BODY_BYTES = 16 * 1024 * 1024
 _PINNED_MAX_READS = 4096
@@ -1239,7 +1243,6 @@ _PINNED_SHAPES = (
     ("attempt-jobs", re.compile(r"actions/runs/([1-9][0-9]{0,19})/attempts/([1-9][0-9]{0,3})/jobs" + _PINNED_PAGE)),
     ("job", re.compile(r"actions/jobs/([1-9][0-9]{0,19})")),
     ("commit", re.compile(r"git/commits/([0-9a-f]{40})")),
-    ("pull", re.compile(r"pulls/([1-9][0-9]{0,9})")),
 )
 
 _pinned_lock = Lock()
@@ -1300,10 +1303,6 @@ def check_immutable_read(url: str, body: bytes) -> object:
     elif shape == "commit":
         if value.get("sha") != identity[0]:
             raise ValueError("Pinned Git commit is not addressed by its own SHA")
-    elif shape == "pull":
-        if (value.get("number") != int(identity[0]) or value.get("merged") is not True
-                or value.get("state") != "closed" or not isinstance(value.get("merge_commit_sha"), str)):
-            raise ValueError("Pinned pull request is not the exact merged pull request")
     return value
 
 
@@ -1319,7 +1318,9 @@ def _pinned_load() -> tuple[dict[str, str], Path] | None:
     configured = os.environ.get(PINNED_READS_ENVIRONMENT, "")
     if not configured:
         return None
-    digest = os.environ.get("CODEX_AGENT_PINNED_READS_SHA256", "")
+    digest = PINNED_READS_SHA256
+    if os.environ.get("CODEX_AGENT_PINNED_READS_SHA256") != digest:
+        raise ValueError("Pinned read manifest differs from the approved verifier")
     with _pinned_lock:
         if _pinned_loaded is not None and _pinned_loaded[0] == (configured, digest):
             return _pinned_loaded[1], _pinned_loaded[2]
