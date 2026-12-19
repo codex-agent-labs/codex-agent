@@ -16,7 +16,48 @@ from ci import sdk_apple_upload_locator as locator
 from ci.tests import test_runtime_aggregate_upload as fixture
 
 
+PR31_UPLOADS = {
+    "ios-arm64": (
+        "sha256:1bbea1cdeb61cbd908f49480fb89fffa58c3da28de34cc42a7d0e58559ecad16",
+        11934933559, "sha256:4f1ce4fc26eeb622978509d5e1a937d1f6729041694393dc8667befb6ccf14d0", 116144183690),
+    "ios-simulator-arm64": (
+        "sha256:e7958fc10f983e5ddc41714a80587eacf8cd9ccd715b1829873113fd606917b7",
+        11935475988, "sha256:1b4e95d83b250735dd0892127b89769cff1800d54993394bc89f2ffe03d67de8", 116144183702),
+}
+
+PR31_ATTESTATIONS = {
+    "ios-arm64": (11939829176, "sha256:9d3a933a94186474d41c5bb648d683e4182d9cbb7ee73d98ab1a0990bc376f6e",
+        3225406781, 116186904230, "sha256:f4d24e7f2f09630811e0d930a86f1f8964711898b6577ee48e386d86b8926be0"),
+    "ios-simulator-arm64": (11939862672, "sha256:2a98b32a3f2f1494c0259c9db060bea29ef15f549e1ad7a10572860b6ef99526",
+        3225851351, 116186904368, "sha256:0088a74dbd328828ba42ca6bf83d166f09aa1f50eceb206bea94659af97243c4"),
+}
+
+
 class AppleUploadLocatorTest(unittest.TestCase):
+    def test_archived_projection_survives_checkpoint_and_compact_control_serialization(self):
+        # Actual immutable metadata from the three PR 31 original uploads.
+        rows = (
+            (12036959536, '8af970dc9662b6292025b94abef904e4eed34193', '2026-10-16T09:31:38Z', 1612280404,
+             38876624521, 'bf9d64ecba9c23bfa9e31707a40034dd477c9493'),
+            (12550528177, '13a5909b47c9e36c1a919b690afca220b0a1bbf7', '2026-10-24T06:14:17Z', 1612283219,
+             40056247062, 'e2ce2c08897ae0d7e16e4d40a4739c510778102e'),
+            (13212931745, '3d98d91bdeb41ec2591b7c110526982fb8b66c76', '2026-11-03T07:37:29Z', 1612397909,
+             41590657348, '7a9c1c7535f524469da223e0e3709a713fb89ad8'),
+        )
+        for aid, tree, stamp, size, run, head in rows:
+            source = locator.APPLE_HISTORY[aid][0]
+            key = source["buildKey"][7:]
+            metadata = dict(id=aid, size_in_bytes=size, created_at=stamp, digest=source["artifactSha256"],
+                name=f"codex-agent-sdk-worker-sdk-ios-validation-ios-arm64-{key}-{tree}-attempt-1",
+                workflow_run=dict(id=run, repository_id=1320780624, head_repository_id=1320780624,
+                                  head_branch="architecture/codex-agent-core", head_sha=head))
+            for value in (metadata, json.loads(locator.canonical_json_bytes([metadata]))[0]):
+                self.assertTrue(locator.is_archived_apple_upload(value))
+                for field in value:
+                    self.assertFalse(locator.is_archived_apple_upload(dict(value, **{field: None})))
+                self.assertFalse(locator.is_archived_apple_upload(dict(value, archive_download_url="live")))
+                self.assertIsNone(locator.archived_apple_upload(source, {}, None, None, None))
+
     def setUp(self):
         self.f = fixture.RuntimeAggregateUploadTest(methodName="runTest")
         self.addCleanup(self.f.doCleanups)
@@ -70,7 +111,19 @@ class AppleUploadLocatorTest(unittest.TestCase):
                     self.assertEqual(plan_bytes, self.f.plan_path.read_bytes())
                     self.assertFalse(self.f.output.exists())
 
+    def test_closed_pr31_worker_and_signer_aliases_cannot_be_selected(self):
+        self.assertEqual(set(PR31_UPLOADS), set(PR31_ATTESTATIONS))
+        for target, (key, *_) in PR31_UPLOADS.items():
+            for pr in (31, 40, 42):
+                consumer = {**self.f.producer, "pullRequest": pr, "runId": 38660614467, "runAttempt": 1}
+                with self.subTest(target=target, pr=pr):
+                    self.assertIsNone(locator.retained_validation_origin(target, key, consumer))
+                    self.assertIsNone(locator.retained_validation_attestation_origin(target, key, consumer))
+                    self.assertIsNone(locator.observe_retained_validation_attestation(
+                        target, key, consumer, token="no-network"))
+
     def test_retained_selection_is_exact_and_strictly_prior_in_the_same_pr(self):
+        self.enterContext(patch.dict(locator.RETAINED_VALIDATION_UPLOADS, PR31_UPLOADS))
         consumer = {**self.f.producer, "runId": 38649218073, "runAttempt": 1}
         keys = {"ios-arm64": "sha256:1bbea1cdeb61cbd908f49480fb89fffa58c3da28de34cc42a7d0e58559ecad16",
                 "ios-simulator-arm64": "sha256:e7958fc10f983e5ddc41714a80587eacf8cd9ccd715b1829873113fd606917b7"}

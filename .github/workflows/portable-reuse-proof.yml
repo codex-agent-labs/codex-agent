@@ -11,9 +11,7 @@ permissions:
 jobs:
   storage-diagnostics:
     if: >-
-      (github.event.label.name == 'ci:storage-diagnostics' ||
-       github.event.label.name == 'ci:storage-consumer-diagnostics' ||
-       github.event.label.name == 'ci:storage-consumer-macos-x64') &&
+      github.event.label.name == 'ci:storage-diagnostics' &&
       github.repository == 'codex-agent-labs/codex-agent' &&
       github.event.pull_request.base.ref == 'main' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -21,7 +19,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(github.event.label.name == 'ci:storage-consumer-macos-x64' && '[{"profile":"macos-x64","runner":"macos-26-intel"}]' || '[{"profile":"macos-arm64","runner":"macos-26"},{"profile":"macos-x64","runner":"macos-26-intel"},{"profile":"linux-arm64","runner":"ubuntu-24.04-arm"},{"profile":"linux-x64","runner":"ubuntu-24.04"},{"profile":"windows-x64","runner":"windows-2025"}]') }}
+        include:
+          - {profile: macos-arm64, runner: macos-26}
+          - {profile: macos-x64, runner: macos-26-intel}
+          - {profile: linux-arm64, runner: ubuntu-24.04-arm}
+          - {profile: linux-x64, runner: ubuntu-24.04}
+          - {profile: windows-x64, runner: windows-2025}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     env:
@@ -36,7 +39,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-          fetch-depth: ${{ github.event.label.name == 'ci:storage-diagnostics' && 1 || 0 }}
+          fetch-depth: 1
       - name: Wait before retrying a checkout lost to the runner network
         if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
         shell: bash
@@ -49,7 +52,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-          fetch-depth: ${{ github.event.label.name == 'ci:storage-diagnostics' && 1 || 0 }}
+          fetch-depth: 1
       - id: storage
         if: github.event.label.name == 'ci:storage-diagnostics'
         name: Observe actual staging filesystems and isolated copy behavior
@@ -141,32 +144,6 @@ jobs:
                   json.dump(report, stream, sort_keys=True, indent=2)
                   stream.write('\n')
           assert successful, 'Storage diagnostics failed; inspect preserved raw observations and test outcomes'
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        if: github.event.label.name == 'ci:storage-consumer-diagnostics' || github.event.label.name == 'ci:storage-consumer-macos-x64'
-        with:
-          python-version: '3.11'
-      - uses: codex-agent-labs/codex-agent/.github/actions/restore-reuse-qualification@reuse-authority
-        if: github.event.label.name == 'ci:storage-consumer-diagnostics' || github.event.label.name == 'ci:storage-consumer-macos-x64'
-        with:
-          authority-read-token: ${{ secrets.REUSE_AUTHORITY_READ_TOKEN }}
-      - id: consumer
-        name: Measure one qualified original through first and repeat private consumers
-        if: github.event.label.name == 'ci:storage-consumer-diagnostics' || github.event.label.name == 'ci:storage-consumer-macos-x64'
-        continue-on-error: true
-        shell: bash
-        env:
-          EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha }}
-          GITHUB_TOKEN: ${{ github.token }}
-          CODEX_AGENT_THROUGHPUT_TRACE: '1'
-          TMPDIR: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
-          TEMP: ${{ runner.temp }}
-        run: |
-          set -euo pipefail
-          test -n "$CODEX_AGENT_COMPLETED_REUSE_POLICY"
-          python3 -B .github/actions/run-ci-lane/storage-diagnostic.py \
-            --completed-frozen-policy "$CODEX_AGENT_COMPLETED_REUSE_POLICY" \
-            --output "$RUNNER_TEMP/storage-diagnostics"
       - id: upload-artifact-1
         name: Preserve filesystem observations and all test outcomes
         if: always()
@@ -198,7 +175,7 @@ jobs:
         if: always()
         shell: python
         env:
-          STORAGE_OUTCOME: ${{ (github.event.label.name == 'ci:storage-consumer-diagnostics' || github.event.label.name == 'ci:storage-consumer-macos-x64') && steps.consumer.outcome || steps.storage.outcome }}
+          STORAGE_OUTCOME: ${{ steps.storage.outcome }}
         run: |
           import os
           assert os.environ['STORAGE_OUTCOME'] == 'success'
@@ -1232,7 +1209,8 @@ jobs:
           source = auth.subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
           assert source == os.environ['EXPECTED_SOURCE']
           auth.configure_read_app()
-          url = 'https://api.github.com/repos/codex-agent-labs/codex-agent/actions/artifacts/12125719858'
+          ARTIFACT_ID = 16853500809
+          url = f'https://api.github.com/repos/codex-agent-labs/codex-agent/actions/artifacts/{ARTIFACT_ID}'
           observations = []
           counters = {}
           scope = auth._MEASUREMENTS.set((counters,))
@@ -1245,7 +1223,8 @@ jobs:
                   request = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + token})
                   with urllib.request.urlopen(request, timeout=60) as response:
                       artifact = json.load(response)
-                      assert artifact['id'] == 12125719858 and not artifact['expired']
+                      assert artifact['id'] == ARTIFACT_ID and not artifact['expired']
+                      assert artifact['digest'] == 'sha256:ce7e6ff30dadd2f984f1721c4e31a6ce177825217a224a4b7baf259dfa683011'
                       quota = {name: int(response.headers['x-ratelimit-' + name]) for name in ('limit', 'remaining', 'used')}
                       assert quota['limit'] >= 5000
                       observations.append(quota)

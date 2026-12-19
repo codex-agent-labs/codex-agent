@@ -1489,6 +1489,18 @@ class CompletedFrozenReuse:
             else:
                 artifact, _, _ = self.observe_sdk(plan=plan, producer=producer, token=token)
                 member = self.sdk_original()["proof"]["member"]
+            from sdk_apple_upload_locator import APPLE_HISTORY, is_archived_apple_upload, history_bytes
+            if is_archived_apple_upload(artifact):
+                body = APPLE_HISTORY[artifact["id"]][3]
+                if member["sha256"] != body:
+                    raise ValueError("Historical Apple object differs from the signed member")
+                raw = history_bytes(body)
+                if len(raw) != member["bytes"]:
+                    raise ValueError("Historical Apple object size changed")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with destination.open("xb") as output:
+                    output.write(raw)
+                return
             import hydrated_evidence
             with tempfile.TemporaryDirectory(prefix="completed-sdk-body-cache-") as temporary:
                 cache_controls = Path(temporary).resolve()

@@ -189,10 +189,22 @@ class RequalifiedFrozenReuseTest(unittest.TestCase):
             git("init")
             old = root / "ci/tests/data/hosted-frozen-reuse.json"
             old.parent.mkdir(parents=True)
-            old.write_text("{}\n")
+            import hosted_reuse_proof as proof
+            original = "ci/tests/data/sdk-ios-qualification.json"
+            replacement = "ci/tests/data/requalified-sdk-ios-qualification.json"
+            baseline = Path(__file__).parent / "data"
+            old.write_bytes((baseline / old.name).read_bytes())
+            (root / original).write_bytes((baseline / Path(original).name).read_bytes())
+            self.assertEqual(11641964270, products.load_canonical_json_bytes((root / original).read_bytes())["artifactId"])
+            contract = root / ("codex-agent-core/src/commonMain/kotlin/io/github/"
+                               "codex_agent_labs/codexagent/agent/CodexAgentClient.kt")
+            contract.parent.mkdir(parents=True)
+            contract.write_text("// original\n")
             git("add", ".")
             git("commit", "-m", "historical fixture")
             before = git("rev-parse", "HEAD")
+            contract.write_text("// changed Contract input\n")
+            (root / replacement).write_bytes((baseline / Path(replacement).name).read_bytes())
             (root / issuer._REQUALIFIED_FROZEN_SPEC).write_text("{}\n")
             successor = "ci/tests/data/requalified-sdk-completed-resume.json"
             (root / successor).write_text("{}\n")
@@ -205,6 +217,12 @@ class RequalifiedFrozenReuseTest(unittest.TestCase):
             self.assertEqual(old.relative_to(root).as_posix(), qualification._frozen_spec_path(root, before))
             self.assertEqual(successor, qualification._sdk_completed_spec_path(root, after))
             self.assertEqual(qualification._SDK_COMPLETED_SPEC, qualification._sdk_completed_spec_path(root, before))
+            self.assertEqual(original, qualification._sdk_original_spec_path(root, before))
+            self.assertEqual(replacement, qualification._sdk_original_spec_path(root, after))
+            frozen = products.load_canonical_json_bytes(old.read_bytes())
+            with patch.object(proof, "ROOT", root), self.assertRaisesRegex(
+                    ValueError, "Frozen product inventory changed: .*contract"):
+                proof.verify_frozen_inventories(before, frozen["expectedResult"]["phases"])
             qualification._ensure_native_issuer_commit(root, after, "fixture")
             git("replace", after, before)
             with self.assertRaisesRegex(ValueError, "Git replacements"):

@@ -15,6 +15,25 @@ from ci.products.tooling import INPUT_NAMES, JAR, verified_tooling_capture
 from ci.tests.test_tooling_release import ToolingReleaseTest, WORKFLOW_PIN
 
 
+# Exact PR 31 tuple used only to prove rejection by the current protected caller.
+RETIRED = {'artifactBytes': 7064336,
+ 'artifactId': 12651863924,
+ 'artifactSha256': 'sha256:1de1f8268edb317293a1402588a82d73bd78f4ec3048a43ccf134c2e38f82467',
+ 'planArtifactBytes': 4443230,
+ 'planArtifactId': 12653575634,
+ 'planArtifactSha256': 'sha256:0ab81f7dc84d6561eccd3928ec741897aa609d2961949024840a64ebbdbed72b',
+ 'planSha256': 'sha256:6fa5c15ee141dfee980d17346c8968ec61e4f374385d87b160614ba4b8c89719',
+ 'producer': {'commit': '5e33e5d32b6a9b269c8bd2c29fe47bad28d8e2bd',
+              'event': 'pull_request',
+              'pullRequest': 31,
+              'repository': 'codex-agent-labs/codex-agent',
+              'runAttempt': 1,
+              'runId': 40328167995,
+              'tree': 'ec20edb8ed46eafc35d207055323b00bc5dd3400',
+              'workflowPath': '.github/workflows/ci.yml'},
+ 'workflowSha': '3606be244faaba7db78a8af6eb27f478bc00a053'}
+
+
 @unittest.skipUnless(shutil.which('ssh-keygen'), 'OpenSSH signing tool unavailable')
 class UnsignedToolingRecoveryTest(unittest.TestCase):
     setUp = ToolingReleaseTest.setUp
@@ -89,6 +108,16 @@ class UnsignedToolingRecoveryTest(unittest.TestCase):
                 required_trust_domain='release',keyring=policy_root/self.keyring.name,keys_directory=policy_root/'keys') as jar:
             self.assertEqual((self.lane/JAR).read_bytes(),jar.read_bytes())
         self.assertGreater(self.environment.secret_reads,0)
+
+    def test_retired_pr31_tooling_pair_is_rejected_before_observation_or_key_read(self):
+        _, caller, _, _, _ = self.recovery()
+        self.environment.forbid_secret = True
+        with mock.patch.object(tooling_release, '_observe_ci_producer_jobs',
+                               side_effect=AssertionError('No observation permitted')):
+            with self.assertRaisesRegex(ValueError, 'reviewed original locator'):
+                self.invoke(caller, RETIRED)
+        self.assertEqual(0, self.environment.secret_reads)
+        self.assertFalse(self.destination.exists())
 
     def test_wrong_original_locator_rejects_before_secret_or_retrieval(self):
         locator,caller,_,_,_=self.recovery()

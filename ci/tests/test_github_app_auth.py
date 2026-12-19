@@ -123,6 +123,9 @@ class GitHubAppAuthTest(unittest.TestCase):
         self.assertIn("github.event.label.name == 'ci:github-read-app-proof'", proof)
         self.assertIn('environment: product-read', proof)
         self.assertIn('forcedExpiryBoundary=True', proof)
+        self.assertIn("ARTIFACT_ID = 16853500809", proof)
+        self.assertIn("artifact['id'] == ARTIFACT_ID", proof)
+        self.assertNotIn("12125719858", proof)
         self.assertNotIn('gradlew', proof)
         issuer = (root / '.github/workflows/reuse-qualification.yml').read_text().split(
             '  completed-sdk:\n', 1)[1]

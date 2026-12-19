@@ -19,7 +19,51 @@ from products.registry import PhaseInstanceId
 from products.restore import PHASE_PLAN_KEYS, finalize_phase_object
 
 
+_HISTORICAL_COHORTS = (
+    "retained-native-sdk-validations.json",
+    "retained-native-sdk-validations-39943202903.json",
+    "retained-native-sdk-validations-39995416657.json",
+)
+
+
+class ClosedPrWorkerOriginsTest(TestCase):
+    def test_closed_pr_cannot_skip_native_or_core_validation(self):
+        # The native worker's initial candidate step reads this list before PR admission.
+        self.assertEqual([], locator.retained_native_validation_records()["originals"])
+        with patch.object(locator, "_RETAINED_NATIVE_VALIDATION_COHORTS", _HISTORICAL_COHORTS):
+            native = locator.retained_native_validation_records()["originals"]
+        rows = load_canonical_json_bytes(
+            (Path(__file__).parent / "data/retired-pr31-worker-originals.json").read_bytes())["siblings"]
+        self.assertEqual(10, len(rows))
+        self.assertEqual(47, len(native))
+        rows.extend((row["component"], "validation", row["target"], row["buildKey"], row) for row in native)
+        for component, phase, target, key, row in rows:
+            for pr in (31, 40, 42):
+                with self.subTest(component=component, target=target, key=key, pr=pr):
+                    consumer = dict(row["producer"], pullRequest=pr, runId=50484606208)
+                    self.assertIsNone(locator.retained_core_origin(
+                        phase, key, consumer, target=target, component=component))
+
+    def test_only_the_signed_extension_can_supply_closed_pr_worker_receipts(self):
+        rows = load_canonical_json_bytes(
+            (Path(__file__).parent / "data/retired-pr31-worker-originals.json").read_bytes())["worker"]
+        self.assertEqual({12047025486, 12068740640, 12079777755, 12093573697,
+                          12096069461, 12098433883, 12571769774, 12580069782},
+                         {row["artifact_id"] for *_, row in rows})
+        for component, phase, target, key, row in rows:
+            for pr in (31, 40, 42):
+                with self.subTest(upload=row["artifact_id"], pr=pr):
+                    consumer = dict(row["producer"], pullRequest=pr, runId=50484606208)
+                    self.assertIsNone(locator.retained_core_origin(
+                        phase, key, consumer, target=target, component=component))
+                    if (component, phase) == ("sdk-core", "binary"):
+                        self.assertIsNone(locator.retained_core_binary_origin(key, consumer))
+
+
 class NativeValidationCohortTest(TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(locator, "_RETAINED_NATIVE_VALIDATION_COHORTS", _HISTORICAL_COHORTS))
+
     def test_additive_cohort_preserves_all_originals_and_distinct_keys(self):
         directory = Path(locator.__file__).parent / "tests/data"
         old_raw = (directory / "retained-native-sdk-validations.json").read_bytes()
@@ -557,6 +601,12 @@ class SdkCampaignOriginalLocatorTest(TestCase):
             observe.assert_not_called()
 
     def setUp(self):
+        historical = load_canonical_json_bytes(
+            (Path(__file__).parent / "data/retired-pr31-worker-originals.json").read_bytes())
+        self.enterContext(patch.object(locator, "_RETAINED_NATIVE_VALIDATION_COHORTS", _HISTORICAL_COHORTS))
+        self.enterContext(patch.dict(locator._REVIEWED_WORKERS,
+            {(component, phase, target, key): row
+             for component, phase, target, key, row in historical["worker"] + historical["siblings"]}))
         self.fixture = fixture_module.SdkWorkerCollectionTest()
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)

@@ -135,12 +135,29 @@ class ExpiryTest(unittest.TestCase):
             self.assertEqual({12433452038: ["ci/policy.py:1"], 11271945915: [".github/workflows/x.yml:1"]},
                              canary.pinned_artifact_ids(root))
 
+    def test_apple_history_is_content_bound_and_separate_from_expiring_downloads(self):
+        from ci import sdk_apple_upload_locator as apple
+        ids = {12036959536, 12550528177, 13212931745}
+        self.assertEqual(ids, set(apple.APPLE_HISTORY))
+        self.assertTrue(ids.isdisjoint(canary.pinned_artifact_ids()))
+        self.assertTrue({14717662879, 14872631531} <= canary.pinned_artifact_ids().keys())
+        self.assertEqual(12, len(apple.apple_history_files()))
+        for digest, limit in apple.apple_history_files().items():
+            with self.assertRaises(ValueError):
+                apple.require_history_bytes(digest, b"")
+            with self.assertRaises(ValueError):
+                apple.require_history_bytes(digest, b"x" * min(limit, 1024))
+        with self.assertRaises(ValueError):
+            apple.require_history_bytes("sha256:" + "0" * 64, b"x")
+
     def test_no_fixed_watch_on_a_re_produced_record(self) -> None:
         # Source-check records are re-produced per campaign; a fixed ID would go stale and alarm falsely.
         self.assertEqual((), canary.WATCHED_ARTIFACTS)
 
     def test_the_repository_pins_include_the_aggregate_handoff_original(self) -> None:
-        self.assertIn(12433452038, canary.pinned_artifact_ids())
+        pins = canary.pinned_artifact_ids()
+        self.assertTrue(any(path.startswith(".github/workflows/ci.yml:") for path in pins[16853500809]))
+        self.assertTrue(pins.keys().isdisjoint({12020869488, 12433452038, 12521408629}))
 
 
 if __name__ == "__main__":

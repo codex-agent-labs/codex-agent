@@ -346,7 +346,13 @@ class CompletedCheckpointFlatIssuerTest(unittest.TestCase):
                 if url == f'https://api.github.com/repos/{native.REPOSITORY}/actions/jobs/{job["id"]}':
                     f.urls.append(url)
                     return json.dumps({**deepcopy(job), 'run_attempt': f.producer['runAttempt']}).encode()
-            return original_api(url, token)
+            raw = original_api(url, token)
+            if '/attempts/' in url and '/jobs?' in url:
+                # D10: native locators read the attempt listing; GitHub listings carry run_attempt.
+                value = json.loads(raw)
+                value['jobs'] = [{'run_attempt': f.producer['runAttempt'], **row} for row in value['jobs']]
+                raw = json.dumps(value).encode()
+            return raw
         f.api = api
 
     @contextmanager

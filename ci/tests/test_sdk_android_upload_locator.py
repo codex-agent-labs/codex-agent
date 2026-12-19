@@ -15,6 +15,22 @@ from ci import sdk_android_upload_locator as locator
 from ci.tests import test_runtime_aggregate_upload as fixture
 
 
+class ClosedPrDeviceOriginsTest(unittest.TestCase):
+    def test_no_firebase_fallback_for_obsolete_pr31_capture_producers(self):
+        retired = json.loads((Path(__file__).parent / "data/retired-pr31-worker-originals.json").read_bytes())
+        self.assertEqual({12094264612, 12094334017, 12579348524, 12579597166},
+                         {row[k]["artifact_id"] for _, _, row in retired["device"] for k in ("final", "protected")})
+        for phase, key, row in retired["device"]:
+            for pr in (31, 40, 42):
+                with self.subTest(phase=phase, key=key, pr=pr):
+                    later = dict(row["producer"], pullRequest=pr, runId=50484606208)
+                    if pr == 31:
+                        with self.assertRaisesRegex(ValueError, "retired PR 31"):
+                            locator.retained_android_evidence_origin(key, later, phase=phase)
+                    else:
+                        self.assertIsNone(locator.retained_android_evidence_origin(key, later, phase=phase))
+
+
 class AndroidUploadLocatorTest(unittest.TestCase):
     def test_completed_validation_routes_original_firebase_pins_to_metadata(self):
         import zipfile
@@ -317,6 +333,13 @@ class AndroidUploadLocatorTest(unittest.TestCase):
                 opened.assert_not_called()
 
     def setUp(self):
+        import sdk_campaign_original_locator as origins
+        historical = json.loads((Path(__file__).parent / "data/retired-pr31-worker-originals.json").read_bytes())
+        self.enterContext(patch.dict(origins._REVIEWED_WORKERS,
+            {(component, phase, target, key): row
+             for component, phase, target, key, row in historical["worker"]}))
+        self.enterContext(patch.dict(locator._REVIEWED_DEVICE_CAPTURES,
+            {(phase, key): row for phase, key, row in historical["device"]}))
         self.f = fixture.RuntimeAggregateUploadTest(methodName="runTest")
         self.addCleanup(self.f.doCleanups)
         self.f.setUp()

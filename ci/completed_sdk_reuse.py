@@ -264,9 +264,12 @@ def observe_original(original, receipt, token, *, native_locator=None, _fresh_ob
         raise ValueError("Incremental SDK original job is missing or ambiguous")
     name = (products._worker_artifact_prefix("sdk", instance) +
             f"{receipt['buildKey'][7:]}-{producer['tree']}-attempt-{producer['runAttempt']}")
-    artifact = products._contract_ci_upload_metadata(original["artifactId"], original["artifactSha256"],
-        name, producer, observed[0]["run"], token,
-        **({"upload_limit": products._IOS_PACKAGE_UPLOAD_LIMIT} if instance in products._LARGE_SDK_UPLOADS else {}))
+    from sdk_apple_upload_locator import archived_apple_upload
+    artifact = archived_apple_upload(original, receipt, native_locator, name, observed[0]["run"].get("head_sha"))
+    if artifact is None:
+        artifact = products._contract_ci_upload_metadata(original["artifactId"], original["artifactSha256"],
+            name, producer, observed[0]["run"], token,
+            **({"upload_limit": products._IOS_PACKAGE_UPLOAD_LIMIT} if instance in products._LARGE_SDK_UPLOADS else {}))
     products._require_artifact_job_window(observed[0], matches[0]["name"], artifact)
     locator = products._runtime_original_locator(
         artifact, original["workflowSha"], instance, matches[0])

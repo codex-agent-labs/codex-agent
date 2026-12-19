@@ -28,44 +28,27 @@ class HostedStorageDiagnosticTest(unittest.TestCase):
                         receiptSha256=value.receipt_sha256, objectSha256=stored["objectSha256"])
         return value, stored, envelope
 
-    def test_consumer_temp_alignment_is_step_scoped_to_measured_runner_volume(self):
-        workflow = collapse((ROOT / ".github/workflows/portable-reuse-proof.yml").read_text())
-        before, consumer = workflow.split("      - id: consumer\n", 1)
-        consumer, after = consumer.split("      - name: Preserve filesystem observations", 1)
-        environment = consumer.split("        env:\n", 1)[1].split("        run: |\n", 1)[0]
-        for name in ("TMPDIR", "TMP", "TEMP"):
-            binding = name + ": ${{ runner.temp }}"
-            self.assertIn("          " + binding + "\n", environment)
-            self.assertNotIn(binding, before)
-            self.assertNotIn(binding, after)
-        self.assertIn('--output "$RUNNER_TEMP/storage-diagnostics"', consumer)
-
-    def test_consumer_checkout_and_matrix_keep_legacy_and_select_only_requested_profile(self):
+    def test_retired_pr31_labels_cannot_claim_current_storage_authority(self):
         workflow = collapse((ROOT / ".github/workflows/portable-reuse-proof.yml").read_text())
         storage = workflow.split("  storage-diagnostics:\n", 1)[1].split(
             "  phase9-native-artifact-validation:\n", 1)[0]
-        self.assertEqual({"ci:storage-diagnostics", "ci:storage-consumer-diagnostics",
-                          "ci:storage-consumer-macos-x64"},
+        self.assertEqual({"ci:storage-diagnostics"},
                          set(re.findall(r"github.event.label.name == '([^']+)'",
                                         storage.split("    strategy:\n", 1)[0])))
-        self.assertIn("fetch-depth: ${{ github.event.label.name == 'ci:storage-diagnostics' && 1 || 0 }}",
-                      storage)
-        matrix = re.search(r"include: \$\{\{ fromJSON\(github.event.label.name == '([^']+)' && '([^']+)' \|\| '([^']+)'\) \}\}",
-                           storage)
-        self.assertIsNotNone(matrix)
-        self.assertEqual("ci:storage-consumer-macos-x64", matrix[1])
-        self.assertEqual([{"profile": "macos-x64", "runner": "macos-26-intel"}], json.loads(matrix[2]))
-        self.assertEqual([
-            {"profile": "macos-arm64", "runner": "macos-26"},
-            {"profile": "macos-x64", "runner": "macos-26-intel"},
-            {"profile": "linux-arm64", "runner": "ubuntu-24.04-arm"},
-            {"profile": "linux-x64", "runner": "ubuntu-24.04"},
-            {"profile": "windows-x64", "runner": "windows-2025"}], json.loads(matrix[3]))
-        consumer_condition = ("github.event.label.name == 'ci:storage-consumer-diagnostics' || "
-                              "github.event.label.name == 'ci:storage-consumer-macos-x64'")
-        self.assertEqual(3, storage.count("        if: " + consumer_condition + "\n"))
-        self.assertIn("${{ (" + consumer_condition + ") && steps.consumer.outcome || steps.storage.outcome }}",
-                      storage)
+        for retired in ('ci:storage-consumer-diagnostics', 'ci:storage-consumer-macos-x64',
+                        'restore-reuse-qualification', 'storage-diagnostic.py', 'secrets.'):
+            self.assertNotIn(retired, storage)
+        self.assertIn('STORAGE_OUTCOME: ${{ steps.storage.outcome }}', storage)
+        self.assertIn("assert os.environ['STORAGE_OUTCOME'] == 'success'", storage)
+        self.assertEqual(['macos-26', 'macos-26-intel', 'ubuntu-24.04-arm', 'ubuntu-24.04', 'windows-2025'],
+                         re.findall(r'runner: ([\w.-]+)', storage))
+
+    def test_retired_pr31_diagnostic_stops_before_requesting_authority(self):
+        self.assertIsNone(diagnostic.ORIGINAL)
+        with mock.patch.object(diagnostic, 'current_consumer') as consumer:
+            with self.assertRaisesRegex(ValueError, 'retired'):
+                diagnostic.run(ROOT, ROOT/'missing', ROOT, {})
+            consumer.assert_not_called()
 
     def test_current_consumer_accepts_only_two_exact_consumer_labels(self):
         import product_reuse as products
@@ -139,6 +122,7 @@ class HostedStorageDiagnosticTest(unittest.TestCase):
         self.assertFalse(list(value.root.glob("denied-*")))
         self.assertEqual(before, stored["path"].read_bytes())
 
+    @mock.patch.object(diagnostic, "ORIGINAL", dict(diagnostic.IDENTITY, artifactId=13220870283))
     def test_selected_original_rejects_wrong_identity_or_bulk_member_before_capture(self):
         extension = {"spec": {"schemaVersion": 4, "completedPhases": [diagnostic.OBJECT],
                               "originals": [diagnostic.ORIGINAL]},

@@ -89,6 +89,8 @@ class AppleAttestationCaptureTest(unittest.TestCase):
         self.assertEqual("3", environment["GITHUB_RUN_ATTEMPT"])
 
     def test_retained_cross_run_signer_keeps_original_producer_and_all_transport_gates(self):
+        from ci.tests.test_sdk_apple_upload_locator import PR31_UPLOADS
+        self.enterContext(patch.dict("sdk_apple_upload_locator.RETAINED_VALIDATION_UPLOADS", PR31_UPLOADS))
         f = self.fixture
         origin = {"producer": f.producer, "artifact_id": 701, "artifact_sha256": f.artifact["digest"],
                   "receipt_sha256": self.receipt_sha, "workflow_sha": f.pin,

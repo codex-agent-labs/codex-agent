@@ -330,7 +330,11 @@ class OriginalFacadeInputsTest(unittest.TestCase):
                     descriptor.write_bytes(b"changed")
 
     def test_retained_android_uses_original_workflow_and_upload_in_both_metadata_paths(self):
-        from sdk_campaign_original_locator import retained_core_origin, RETAINED_CORE_ANDROID_VALIDATION_KEY
+        from sdk_campaign_original_locator import _REVIEWED_WORKERS, retained_core_origin, RETAINED_CORE_ANDROID_VALIDATION_KEY
+        rows = load_canonical_json_bytes(
+            (Path(__file__).parent / "data/retired-pr31-worker-originals.json").read_bytes())["siblings"]
+        self.enterContext(patch.dict(_REVIEWED_WORKERS,
+            {(component, phase, target, key): row for component, phase, target, key, row in rows}))
         origin = retained_core_origin("validation", RETAINED_CORE_ANDROID_VALIDATION_KEY,
             self.producer, target="android")
         receipt = load_canonical_json_bytes(self.paths["android"].read_bytes())

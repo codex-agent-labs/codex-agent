@@ -1438,6 +1438,23 @@ class SdkWorkflowTest(unittest.TestCase):
         self.assertEqual(2, failed.exception.code)
 
 
+    def test_retired_pr31_input_bridge_rejects_mixed_runs_before_staging(self):
+        pins = _SDK_INPUT_RECOVERY_FIXTURE
+        with patch.object(workflow.sdk_handoff, "stage_sdk_input_binding") as binding, \
+                patch.object(workflow.sdk_handoff, "capture_reused_sdk_handoff") as capture:
+            with self.assertRaisesRegex(ValueError, "retired PR 31"):
+                self.stage(trusted_workflow_sha=self.upload["trusted_workflow_sha"],
+                    **_sdk_input_recovery_arguments(pins["historicalSource"], pins["runtimeSource"]))
+            binding.assert_not_called()
+            capture.assert_not_called()
+        historical = pins["historicalSource"]
+        self.assertEqual(historical, workflow.retained_sdk_input_source(historical, pins["historicalRuntime"]))
+        current = {"artifactId": 16853501428, "producer": {"runId": 49450360981, "pullRequest": 40}}
+        runtime = {"artifactId": 16853500809, "producer": current["producer"]}
+        self.assertEqual(current, workflow.retained_sdk_input_source(current, runtime))
+
+    @patch.object(workflow, "_RETAINED_SDK_INPUT_RECOVERY", {name: _SDK_INPUT_RECOVERY_FIXTURE[name]
+        for name in ("historicalSource", "runtimeSource", "compatibleSource")})
     def test_exact_pair_routes_binding_without_capture_and_preserves_current_policy(self):
         pins = _SDK_INPUT_RECOVERY_FIXTURE
         source, runtime = deepcopy(pins["historicalSource"]), deepcopy(pins["runtimeSource"])
@@ -1466,6 +1483,7 @@ class SdkWorkflowTest(unittest.TestCase):
         self.fresh.assert_not_called()
         self.released.assert_not_called()
 
+    @patch.object(workflow, "_RETAINED_SDK_INPUT_RECOVERY", _SDK_INPUT_RECOVERY_FIXTURE)
     def test_every_selector_pin_mutation_keeps_original_reference_route(self):
         pins = _SDK_INPUT_RECOVERY_FIXTURE
 

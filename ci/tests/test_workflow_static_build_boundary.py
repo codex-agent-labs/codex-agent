@@ -191,7 +191,14 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
                       '--repository-root "$GITHUB_WORKSPACE"', step)
         for forbidden in ("timeout-minutes", "continue-on-error", "--tooling-policy", "TEST_TOOLING_POLICY"):
             self.assertNotIn(forbidden, step)
-        self.assertIn("    timeout-minutes: 55\n", self.job)
+        # D56 reserves ten additional minutes for one fresh Contract fixture.
+        self.assertIn("d56_retries: ${{ steps.build-logic.outputs.d56_retries }}", self.job)
+        self.assertIn("      - name: D56 Contract isolation retry 1/1\n"
+                      "        if: always() && steps.build-logic.outputs.d56_retries == '1'\n", self.job)
+        self.assertIn("    timeout-minutes: 65\n", self.job)
+        bounded = self.job.split(verify, 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("        timeout-minutes: 35\n", bounded)
+        self.assertNotIn("continue-on-error", bounded)
 
     def test_android_firebase_and_apple_are_guarded_before_job_creation(self):
         for name, selector in (("android", "lane_android"),

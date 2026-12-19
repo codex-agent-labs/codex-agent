@@ -356,12 +356,24 @@ def source_checks(root, plan, destination):
     tasks = _check_tasks(value)
     with tempfile.TemporaryDirectory(prefix="android-source-checks-") as temporary:
         prepared = Path(temporary).resolve()
-        with (prepared / "source-checks.log").open("wb") as log:
+        with (prepared / "source-checks.log").open("w+b") as log:
             if tasks:
-                subprocess.run([str(root / "gradlew"), *tasks, "--build-cache", "--parallel", "--stacktrace",
-                    "-PcodexAgent.candidateCommit=" + producer["commit"],
-                    "-PcodexAgent.candidateTree=" + producer["tree"]], cwd=root,
-                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, check=True)
+                try:
+                    subprocess.run([str(root / "gradlew"), *tasks, "--build-cache", "--parallel", "--stacktrace",
+                        "-PcodexAgent.candidateCommit=" + producer["commit"],
+                        "-PcodexAgent.candidateTree=" + producer["tree"]], cwd=root,
+                        stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, check=True)
+                except subprocess.CalledProcessError:
+                    # S113b. The private directory vanishes on failure. Keep the original
+                    # verdict and read only this descriptor, never a path from the build.
+                    try:
+                        log.seek(max(0, log.seek(0, os.SEEK_END) - 65536))
+                        for line in log.read(65536).decode("utf-8", "replace").splitlines():
+                            text = line.replace("::", ": :").replace("##[", "# #[")
+                            print("android-source-checks |", text, file=sys.stderr)
+                    except OSError:
+                        pass
+                    raise
         for action, (_, pattern, _) in SOURCE_CHECKS.items():
             if not value["lanes"]["android"][action]:
                 continue

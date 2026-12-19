@@ -202,6 +202,8 @@ class IosValidationWorkerActionTest(unittest.TestCase):
 
     def test_retained_success_routes_only_a_locator_and_skips_all_worker_preparation(self):
         from ci import sdk_apple_upload_locator as locator
+        from ci.tests.test_sdk_apple_upload_locator import PR31_UPLOADS
+        self.enterContext(patch.dict(locator.RETAINED_VALIDATION_UPLOADS, PR31_UPLOADS))
         key = "sha256:1bbea1cdeb61cbd908f49480fb89fffa58c3da28de34cc42a7d0e58559ecad16"
         self.plan = self.root / "impact-plan.json"
         self.plan.write_text(json.dumps({"repository": "codex-agent-labs/codex-agent",
