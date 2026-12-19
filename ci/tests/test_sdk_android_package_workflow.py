@@ -54,7 +54,7 @@ class AndroidPackageWorkflowTest(unittest.TestCase):
         self.assertIn("ci.sdk_android_archive_provision", worker)
         archive_step = worker.split('      - id: android-archive\n', 1)[1].split('      - id: policy\n', 1)[0]
         self.assertIn('--plan "$GITHUB_WORKSPACE/${{ steps.selected.outputs.plan-path }}"', archive_step)
-        self.assertIn("metadata_build_key == '' && 'android' || 'all'", worker)
+        self.assertIn("(env.CODEX_AGENT_SDK_CHECKPOINT != '' || fromJSON(inputs.metadataWave).outputs.metadata_build_key == '') && 'android' || 'all'", worker)
         self.assertIn("ci.sdk_android_package_policy", worker)
         policy = worker.split('      - id: policy\n', 1)[1].split('      - id: native-archives\n', 1)[0]
         self.assertIn('GITHUB_TOKEN: ${{ github.token }}', policy.split('        run:', 1)[0])
@@ -128,7 +128,7 @@ print(sys.argv[sys.argv.index("--destination")+1])' "$@"
         self.assertNotIn('core14', qualified)
         for step in ('native-archives', 'core14', 'package'):
             block = worker.split('      - id: ' + step + '\n', 1)[1]
-            self.assertTrue(block.startswith("        if: fromJSON(inputs.metadataWave).outputs.metadata_build_key != ''\n"))
+            self.assertTrue(block.startswith("        if: env.CODEX_AGENT_SDK_CHECKPOINT == '' && fromJSON(inputs.metadataWave).outputs.metadata_build_key != ''\n"))
         outputs = worker.split('    outputs:', 1)[1].split('    steps:', 1)[0]
         self.assertIn("steps.qualified.outcome == 'success' && steps.qualified-upload.outcome == 'success'", outputs)
 

@@ -63,7 +63,7 @@ class CollectorProcessTest(unittest.TestCase):
             self.cap.check_consumer(self.fixture.c.consumer)
             self.assertEqual(self.plan,arguments['plan']);self.assertEqual(101,arguments['artifact_id'])
             self.kept()
-            self.assertEqual(10,arguments['sdk_state_wave']);self.assertEqual(self.output,arguments['github_output_path'])
+            self.assertEqual(int(self.arguments[self.arguments.index("--capture-sdk-state-wave")+1]),arguments['sdk_state_wave']);self.assertEqual(self.output,arguments['github_output_path'])
             if self.failure=='capture':raise ValueError('capture gate failed')
             return {'input_root':self.root/'captured/original'}
         def collect(**arguments):
@@ -85,6 +85,18 @@ class CollectorProcessTest(unittest.TestCase):
         self.assertEqual(1,self.calls)
         self.assertEqual(['authenticate','capture','policies','collect','native-exit'],self.events)
         with self.assertRaisesRegex(ValueError,'closed'):self.cap.completed_phases()
+
+    def test_android_collectors_hold_bodies_before_deferred_transport(self):
+        for wave,family in enumerate(("android-binary","android-package","android-validation"),15):
+            with self.subTest(wave=wave):
+                # The outer signature fixture is shared. Test real dispatch and lifetime, not a second signature.
+                for field,value in (("--wave",str(wave)),("--family",family),("--capture-sdk-state-wave",str(wave-1))):
+                    self.arguments[self.arguments.index(field)+1]=value
+                self.events.clear()
+                with self.boundaries():
+                    self.assertEqual({"fixture":"collection body stub"},workflow._workflow_main(self.arguments))
+                self.assertEqual(["authenticate","capture","policies","collect","native-exit"],self.events)
+                with self.assertRaisesRegex(ValueError,"closed"):self.cap.completed_phases()
 
     def test_incomplete_conflicting_or_unsafe_capture_options_reject_before_authentication(self):
         for case in ('partial','both-sources','overlap','wrong-output','missing-root','orphan-option'):

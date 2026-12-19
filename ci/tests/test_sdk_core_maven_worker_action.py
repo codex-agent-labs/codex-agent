@@ -206,7 +206,7 @@ class SdkCoreMavenWorkerActionTest(unittest.TestCase):
     def test_android_uses_shared_authenticated_controller_without_core_original_replay(self):
         from ci.products.inventory import sha256_file
         policy_script, identity_script, execute_script = (self.source(step) for step in ('policy', 'identity', 'execute'))
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(prefix='checkout-core14-') as temporary:
             root = Path(temporary).resolve()
             archive = root / 'android.tar.gz'
             archive.write_bytes(b'caller archive; the existing producer verifies the Git pin')
@@ -221,18 +221,32 @@ class SdkCoreMavenWorkerActionTest(unittest.TestCase):
             row = dict(product='sdk', component='sdk-android', phase='binary', target='android',
                        runner='ubuntu-24.04', runnerOs='Linux', runnerArch='X64', buildKey=KEY)
             values.update(MATRIX=json.dumps({'include': [row]}), REQUIRED='true', PLAN=str(plan),
-                          BUILD_KEY=KEY, TREE=TREE, POLICY_SHA256=pinned, GITHUB_WORKSPACE=str(ROOT),
+                          BUILD_KEY=KEY, TREE=TREE, POLICY_SHA256=pinned, GITHUB_WORKSPACE=str(root),
                           DISCOVERY=str(root / 'discovery'), STATE=str(root / 'state'), TRUSTED_WORKFLOW_SHA='c' * 40,
                           CODEX_AGENT_COMPLETED_REUSE_POLICY=str(root / 'native-policy.json'))
             with patch.dict(os.environ, values, clear=True), patch('native_wrappers.host_classifier', return_value='linux-x64'):
                 exec(compile(identity_script, 'android-identity', 'exec'), {})
                 with patch('subprocess.run') as run:
                     exec(compile(execute_script, 'android-execute', 'exec'), {})
-                command = run.call_args.args[0]
-                self.assertEqual('sdk-android', command[command.index('--component') + 1])
-                self.assertEqual(str(archive), command[command.index('--android-runtime-archive') + 1])
-                self.assertIn('--completed-frozen-policy', command)
-                self.assertNotIn('core14', ' '.join(command))
+                # Match argv, including the complete option set. A checkout path can contain "core14".
+                expected = [sys.executable, '-B', '-m', 'ci.sdk_workflow', 'maven-binary',
+                            '--plan', str(plan), '--discovery-root', values['DISCOVERY'], '--state-root', values['STATE'],
+                            '--destination', str(root / 'build/sdk-android-maven-worker'), '--repository-root', str(root),
+                            '--component', 'sdk-android', '--expected-build-key', KEY,
+                            '--trusted-workflow-sha', values['TRUSTED_WORKFLOW_SHA'],
+                            '--android-runtime-archive', str(archive),
+                            '--completed-frozen-policy', values['CODEX_AGENT_COMPLETED_REUSE_POLICY']]
+                run.assert_called_once_with(expected, cwd=root, check=True)
+                selector = '{"kind":"sdk-checkpoint","source":"literal ; $(false)"}'
+                os.environ.update(GITHUB_JOB='sdk-android-binary', CODEX_AGENT_SDK_CHECKPOINT=selector,
+                                  CODEX_AGENT_CHECKPOINT_OWNER_POLICY='/owner')
+                with patch('subprocess.run') as run:
+                    exec(compile(execute_script, 'android-signed', 'exec'), {})
+                run.assert_called_once_with(expected + ['--sdk-checkpoint-owner', '/owner', '--sdk-checkpoint', selector],
+                                            cwd=root, check=True)
+                os.environ['GITHUB_JOB'] = 'sdk-android-validation'
+                with self.assertRaisesRegex(ValueError, 'registered Core consumer'):
+                    exec(compile(execute_script, 'android-wrong-role', 'exec'), {})
                 archive.write_bytes(b'mutated')
                 with self.assertRaisesRegex(ValueError, 'policy changed'):
                     exec(compile(identity_script, 'android-mutated', 'exec'), {})
