@@ -18,8 +18,8 @@ JOBS = {
     'android-runtime-evidence.yml': {'firebase-arm64-runtime': 125, 'attach-evidence': 85},
     # Original Core joins / Android admissions may share a worker with a quota reset.
     'sdk-core-metadata-validation.yml': {'sdk-core-metadata': 300},
-    'sdk-android-binary-validation.yml': {'sdk-android-binary': 300},
-    'sdk-android-package-validation.yml': {'sdk-android-package': 300},
+    'sdk-android-binary-validation.yml': {'sdk-android-binary': 360},
+    'sdk-android-package-validation.yml': {'sdk-android-package': 360},
     'sdk-android-validation.yml': {'sdk-android-validation': 300},
     'sdk-android-metadata-validation.yml': {'sdk-android-metadata': 300},
 }

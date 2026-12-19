@@ -112,16 +112,20 @@ class CoreMetadataWorkflowTest(unittest.TestCase):
         for required in (False, True):
             needs = needs_for("core-metadata", required=required, state=locator("13", "0"))
             validation = needs.pop("sdk-core-validation-wave")
+            needs["sdk-checkpoint-14"] = {"result": "skipped", "outputs": {}}
             with self.subTest(required=required), tempfile.TemporaryDirectory() as temporary:
                 output = Path(temporary) / "output"
                 with patch.dict(os.environ, {"RESULTS": json.dumps(needs),
+                                          "SDK_CHECKPOINTS": "false",
                                           "VALIDATION_RESULT": json.dumps(validation),
                                           "GITHUB_OUTPUT": str(output)}, clear=True):
                     exec(compile(script, "sdk-core-metadata-result", "exec"), {})
                 values = dict(line.split("=", 1) for line in output.read_text().splitlines())
                 self.assertEqual("14" if required else "13", values["sdk_state_wave"])
+                self.assertEqual("", values["checkpoint"])
                 validation["result"] = "failure"
                 with patch.dict(os.environ, {"RESULTS": json.dumps(needs),
+                                          "SDK_CHECKPOINTS": "false",
                                           "VALIDATION_RESULT": json.dumps(validation),
                                           "GITHUB_OUTPUT": str(output)}, clear=True), self.assertRaises(ValueError):
                     exec(compile(script, "sdk-core-metadata-result", "exec"), {})

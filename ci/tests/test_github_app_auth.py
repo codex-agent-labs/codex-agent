@@ -154,6 +154,7 @@ class GitHubAppAuthTest(unittest.TestCase):
         self.assertEqual({('product-validation.yml', f'sdk-checkpoint-{wave}')
                           for wave in (4, 6, 7, 8, 9, 10)} |
                          {('sdk-core-binary-validation.yml', 'sdk-checkpoint-11'),
+                          ('sdk-core-metadata-validation.yml', 'sdk-checkpoint-14'),
                           ('sdk-android-validation.yml', 'sdk-checkpoint-17'),
                           ('sdk-android-metadata-validation.yml', 'sdk-checkpoint-18')}, checkpoint_edges)
         parent = (workflows / 'product-validation.yml').read_text().split(
@@ -164,6 +165,7 @@ class GitHubAppAuthTest(unittest.TestCase):
         self.assertIn('      PRODUCT_READ_APP_PRIVATE_KEY:\n', child)
         product = (workflows / 'product-validation.yml').read_text()
         for caller_job, next_job, child_workflow in (
+                ('sdk-core-metadata-wave', 'sdk-android-binary-result', 'sdk-core-metadata-validation.yml'),
                 ('sdk-android-validation-result', 'sdk-android-metadata-plan', 'sdk-android-validation.yml'),
                 ('sdk-android-metadata-result', 'sdk-completion', 'sdk-android-metadata-validation.yml')):
             caller = product.split(f'\n  {caller_job}:\n', 1)[1].split(f'\n  {next_job}:\n', 1)[0]

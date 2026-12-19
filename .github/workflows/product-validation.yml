@@ -9023,8 +9023,14 @@ jobs:
       (needs.sdk-core-validation-wave.result == 'success' || needs.sdk-core-validation-wave.result == 'cancelled' && needs.sdk-core-validation-wave.outputs.artifact_id != '') &&
       needs.sdk-core-validation-wave.outputs.artifact_id != ''
       )
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/sdk-core-metadata-validation.yml
     with:
+      sdkCheckpoints: ${{ inputs.sdkCheckpoints && vars.SDK_CHECKPOINT_14_ENABLED == 'true' }}
       planOutputs: ${{ toJSON(needs.plan.outputs) }}
       sdkPlan: ${{ toJSON(needs.sdk-plan) }}
       sdkInputs: ${{ toJSON(needs.sdk-inputs) }}
@@ -9032,6 +9038,7 @@ jobs:
       trustedWorkflowSha: ${{ needs.plan.outputs.publisher_sha }}
     secrets:
       authority_read_token: ${{ secrets.REUSE_AUTHORITY_READ_TOKEN }}
+      PRODUCT_READ_APP_PRIVATE_KEY: ${{ secrets.PRODUCT_READ_APP_PRIVATE_KEY }}
 
 
   sdk-android-binary-result:
@@ -9371,7 +9378,7 @@ jobs:
           retention-days: 90
 
   sdk-android-validation-result:
-    needs: [plan, sdk-plan, sdk-inputs, sdk-android-package-result, sdk-android-validation-plan, android-runtime-evidence]
+    needs: [plan, sdk-plan, sdk-inputs, sdk-core-metadata-wave, sdk-android-package-result, sdk-android-validation-plan, android-runtime-evidence]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
       always() && needs.plan.outputs.event_authorized == 'true' &&
@@ -9391,6 +9398,7 @@ jobs:
       planOutputs: ${{ toJSON(needs.plan.outputs) }}
       sdkPlan: ${{ toJSON(needs.sdk-plan) }}
       sdkInputs: ${{ toJSON(needs.sdk-inputs) }}
+      metadataWave: ${{ toJSON(needs.sdk-core-metadata-wave) }}
       packageWave: ${{ toJSON(needs.sdk-android-package-result) }}
       validationPlan: ${{ toJSON(needs.sdk-android-validation-plan) }}
       trustedWorkflowSha: ${{ needs.plan.outputs.publisher_sha }}

@@ -1877,14 +1877,19 @@ class CompletedFrozenReuseTest(unittest.TestCase):
         source = inspect.getsource(sdk_workflow)
         self.assertEqual(1, source.count(".keep_checkpoint_bodies("))
         families = re.search(r'arguments\.get\("family"\) in \{([^}]+)\}:\s+semantic\["completed_frozen"\]\.keep', source)
-        self.assertEqual({"ios-metadata", "core-binary", "core-package"}, set(re.findall(r'"([^"]+)"', families[1])))
+        self.assertEqual({"ios-metadata", "core-binary", "core-package", "android-binary", "android-package", "android-validation"}, set(re.findall(r'"([^"]+)"', families[1])))
         github = Path(__file__).resolve().parents[2] / ".github"
         collector = (github / "actions/collect-runtime-wave/action.yml").read_text()
         # Every checkpoint collector is listed here; only Android metadata feeds checkpoint-holding jobs.
         self.assertIn("ios-metadata:10:sdk-collect-10|core-binary:11:sdk-collect-11|core-package:12:sdk-collect-12) ;;", collector)
         self.assertIn("android-metadata:18:sdk-collect-18)", collector)
-        for name in ("sdk-core-validation", "sdk-core-metadata-validation", "sdk-android-binary-validation",
-                     "sdk-android-package-validation", "sdk-android-validation"):
+        for number,family,name,count in ((15,"android-binary","sdk-android-binary-validation",2),
+                                        (16,"android-package","sdk-android-package-validation",2),
+                                        (17,"android-validation","sdk-android-validation",1)):
+            self.assertIn(f'{family}:{number}:sdk-collect-{number})', collector)
+            workflow = (github / f"workflows/{name}.yml").read_text()
+            self.assertEqual(count, workflow.count("CODEX_AGENT_SDK_CHECKPOINT: ${{ vars.SDK_CHECKPOINT_14_UNAVAILABLE != 'true' && fromJSON(inputs.metadataWave).outputs.checkpoint || '' }}"))
+        for name in ("sdk-core-validation", "sdk-core-metadata-validation"):
             with self.subTest(name=name):
                 self.assertNotIn("CODEX_AGENT_SDK_CHECKPOINT", (github / f"workflows/{name}.yml").read_text())
 

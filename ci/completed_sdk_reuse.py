@@ -976,6 +976,9 @@ def issue_checkpoint(policy, source, control_selector, work, *, root, revision, 
                    if historical is not None else {})}}
         if identity["producer"] != source["producer"]:
             envelope["sourceCheckpoint"]["issuerAttempt"] = identity["producer"]["runAttempt"]
+        # A valid generic extension alone cannot authorize a Core metadata checkpoint.
+        if source["jobName"] == _CORE14_COLLECTOR:
+            _require_core14_coverage({"envelope": envelope})
         if len(canonical_json_bytes(envelope)) > LIMIT:
             raise ValueError("Checkpoint completion exceeds its bounded native subject")
         write_canonical_json(work / "completion.json", envelope)
@@ -1750,6 +1753,86 @@ def _checkpoint_core_package_edges(raw, binary_raw, package_raw, source_job, *, 
     return parent_sha, binary_sha, sha256_bytes(package_raw)
 
 
+_CORE14_COLLECTOR = "product-validation / sdk-core-metadata-wave / sdk-collect-14"
+_CORE14_WORKFLOW = CHECKPOINT_ROUTES[_CORE14_COLLECTOR].workflow_path
+_CORE14_JOBS = {
+    name: route
+    for route in CHECKPOINT_ROUTES.values()
+    if route.wave in {15, 16, 17}
+    for name in ((route.workers, route.collector) if route.wave != 17 else (route.collector,))
+}
+
+
+def _checkpoint_core14_edges(raw, metadata_raw, android_raw, job):
+    """One direct result selector from the approved metadata child to each downstream job."""
+    parent = _checkpoint_workflow_jobs(raw)
+    metadata, outputs = _checkpoint_workflow_control(metadata_raw)
+    android = _checkpoint_workflow_jobs(android_raw)
+    route = _CORE14_JOBS[job]
+    result, collector, signer = "sdk-core-metadata-result", "sdk-collect-14", "sdk-checkpoint-14"
+    _checkpoint_edges(metadata, collector, signer, result)
+    if (
+        parent.get("sdk-core-metadata-wave", {}).get("uses") != "./" + _CORE14_WORKFLOW
+        or _checkpoint_needs(metadata, signer) != [collector]
+        or _checkpoint_needs(metadata, result)
+        != ["sdk-core-metadata-plan", "sdk-core-metadata", collector, signer]
+        or metadata[signer].get("with")
+        != {"sdk-checkpoint": "${{ needs.sdk-collect-14.outputs.checkpoint_inputs || '{}' }}"}
+        or type(metadata[result].get("outputs")) is not dict
+        or metadata[result]["outputs"].get("checkpoint") != "${{ steps.result.outputs.checkpoint }}"
+        or outputs.get("checkpoint", {}).get("value")
+        != "${{ jobs.sdk-core-metadata-result.outputs.checkpoint }}"
+    ):
+        raise ValueError("Core14 checkpoint changes its protected collector, signer or result")
+    caller = parent.get(route.parent, {})
+    # The binary key is ready at 14. The package key depends on wave 15,
+    # so require a target-expanded display and leave key checks to election.
+    display = {
+        "sdk-android-binary": "sdk-android-binary-android",
+        "sdk-android-package": "sdk-android-package-${{ matrix.target }}",
+    }.get(job, job)
+    fields = android.get(job, {})
+    if (
+        caller.get("uses") != "./" + route.workflow_path
+        or "sdk-core-metadata-wave" not in _checkpoint_needs(parent, route.parent)
+        or type(caller.get("with")) is not dict
+        or caller["with"].get("metadataWave") != "${{ toJSON(needs.sdk-core-metadata-wave) }}"
+        or fields.get("name", job) != display
+        or type(fields.get("env")) is not dict
+        or fields["env"].get("CODEX_AGENT_SDK_CHECKPOINT")
+        != "${{ vars.SDK_CHECKPOINT_14_UNAVAILABLE != 'true' && fromJSON(inputs.metadataWave).outputs.checkpoint || '' }}"
+        or job == route.collector
+        and route.workers not in _checkpoint_needs(android, job)
+    ):
+        raise ValueError("Core14 checkpoint changes its direct Android consumer or selector")
+    return tuple(sha256_bytes(value) for value in (raw, metadata_raw, android_raw))
+
+
+def _require_core14_coverage(custody):
+    envelope = custody["envelope"]
+    controls = envelope["completion"]["controls"]
+    phases = _records(envelope["recipe"]["completedPhases"], "Signed Core14 phases")
+    admitted = _records(
+        controls["runtime-state/reuse-wave-request.json"]["availableObjects"], "Core14 inputs"
+    )
+    results = _records(controls["runtime-state/reuse-wave-result.json"]["phases"], "Core14 outputs")
+    for key in PHASE_INSTANCE_IDS:
+        if key.product != "sdk" or key.component != "sdk-core":
+            continue
+        if (
+            key not in phases
+            or key not in admitted
+            or key not in results
+            or results[key].get("state") not in {"retained", "reused"}
+            or any(
+                require_sha256(phases[key].get(name), "Signed Core14 " + name) != other[key].get(name)
+                for name in OBJECT
+                for other in (admitted, results)
+            )
+        ):
+            raise ValueError("Core14 checkpoint lacks the exact full Core closure")
+
+
 _ANDROID_VALIDATION_COLLECTOR = "product-validation / sdk-android-validation-result / sdk-collect-17"
 _ANDROID_METADATA_COLLECTOR = "product-validation / sdk-android-metadata-result / sdk-collect-18"
 _ANDROID_CHECKPOINT_WORKFLOWS = (".github/workflows/sdk-android-validation.yml",
@@ -2008,7 +2091,10 @@ def checkpoint_consumer(policy, output, work, *, root, consumer, job, token, _ne
     policy, output, consumer = (load_canonical_json_bytes(canonical_json_bytes(value))
                                for value in (policy, output, consumer))
     selection = checkpoint_selection(policy, output)
+    c14 = _CORE14_JOBS.get(job) if _next_source is None else None
     if selection is None:
+        if c14 is not None:
+            raise ValueError('Core14 selector must be a live signed checkpoint')
         yield None
         return
     arguments, identity = selection
@@ -2036,7 +2122,12 @@ def checkpoint_consumer(policy, output, work, *, root, consumer, job, token, _ne
     collecting = job in {"sdk-collect-10", "sdk-collect-11", "sdk-collect-12"} and _next_source is None
     core = job in {"sdk-core-binary", "sdk-collect-11"} and _next_source is None or nested or package
     binary_collector = "product-validation / sdk-core-binary-wave / sdk-collect-11"
-    if final:
+    if c14:
+        if source["jobName"] != _CORE14_COLLECTOR or _CORE14_COLLECTOR not in policy["collectors"]:
+            raise ValueError("Core14 checkpoint requires its approved metadata collector")
+        current_name = (c14.collector_job if job == c14.collector else
+                        f"product-validation / {c14.parent} / {job}-android")
+    elif final:
         if (source["jobName"] != _ANDROID_METADATA_COLLECTOR
                 or _ANDROID_METADATA_COLLECTOR not in policy["collectors"]):
             raise ValueError("Final checkpoint requires its exact approved Android18 collector")
@@ -2077,7 +2168,7 @@ def checkpoint_consumer(policy, output, work, *, root, consumer, job, token, _ne
                 or _next_source["producer"]["runAttempt"] < identity["producer"]["runAttempt"]):
             raise ValueError("Checkpoint predecessor is outside its registered next issuer edge")
         next_collector, current_name = expected_source.rsplit(" / ", 1)[1], next_identity["jobName"]
-    if (not core and not android and not final and (source["jobName"] != "product-validation / sdk-collect-9"
+    if (not c14 and not core and not android and not final and (source["jobName"] != "product-validation / sdk-collect-9"
             or next_collector is None and job not in {"sdk-ios-metadata", "sdk-collect-10"})
             or consumer["kind"] != "ci"):
         raise ValueError("Checkpoint is outside its registered current consumer edge")
@@ -2085,7 +2176,12 @@ def checkpoint_consumer(policy, output, work, *, root, consumer, job, token, _ne
     workflow = git_regular_blob_bytes(root, policy["collectorWorkflowSha"],
         ".github/workflows/product-validation.yml", max_bytes=1024 * 1024)
     child_paths = []
-    if final:
+    if c14:
+        child_paths.extend((_CORE14_WORKFLOW, c14.workflow_path))
+        child_bytes = [git_regular_blob_bytes(root, policy["collectorWorkflowSha"], path,
+                       max_bytes=1024 * 1024) for path in child_paths]
+        workflow_sha = _checkpoint_core14_edges(workflow, *child_bytes, job)
+    elif final:
         child_paths.extend(_ANDROID_CHECKPOINT_WORKFLOWS)
         child_bytes = [git_regular_blob_bytes(root, policy["collectorWorkflowSha"], path,
                        max_bytes=1024 * 1024) for path in child_paths]
@@ -2139,6 +2235,8 @@ def checkpoint_consumer(policy, output, work, *, root, consumer, job, token, _ne
         custody = _fetch_checkpoint_envelope(policy, source, arguments, identity, work, token, observation)
         if custody["subjectSha256"] != output["subjectSha256"]:
             raise ValueError("Checkpoint selector changes its exact native subject")
+        if c14:
+            _require_core14_coverage(custody)
         if final:
             controls = custody["envelope"]["completion"]["controls"]
             products._validate_reuse_result(controls["runtime-state/reuse-wave-result.json"],
@@ -2176,13 +2274,14 @@ def checkpoint_consumer(policy, output, work, *, root, consumer, job, token, _ne
         for child_path in child_paths:
             products._require_ci_workflow_reference(fresh["run"],
                 f"{native.REPOSITORY}/{child_path}@{policy['collectorWorkflowSha']}", policy["collectorWorkflowSha"])
-        # These three matrix jobs have a literal name, so GitHub lists each as "<name> (<build key>...".
+        # These four matrix jobs have a literal name, so GitHub lists each as "<name> (<build key>...".
         worker = {"sdk-core-binary": ("sdk-core", "binary", "common"),
                   "sdk-core-package": ("sdk-core", "package", "common"),
+                  "sdk-android-binary": ("sdk-android", "binary", "android"),
                   "sdk-android-metadata": ("sdk-android", "metadata", "android")}.get(job)
         expected_key = (None if worker is None or _next_source is not None
                         else _checkpoint_ready_key(custody, PhaseInstanceId("sdk", *worker),
-                                                   required=android))
+                                                   required=android or bool(c14)))
         matches = products._matching_ci_jobs(fresh["jobs"], current_name, expected_build_key=expected_key)
         if len(matches) != 1:
             raise ValueError("Checkpoint consumer job is missing or ambiguous")
@@ -2220,6 +2319,9 @@ def checkpoint_consumer(policy, output, work, *, root, consumer, job, token, _ne
             used_ids.add(result["id"])
             return result
 
+        if c14:
+            previous = successful("product-validation / sdk-core-metadata-wave / sdk-core-metadata-result",
+                                  _CORE14_WORKFLOW, policy["collectorWorkflowSha"])
         if final:
             previous = successful("product-validation / sdk-android-metadata-result / sdk-android-metadata-result",
                 _ANDROID_CHECKPOINT_WORKFLOWS[1], policy["collectorWorkflowSha"])
@@ -2567,6 +2669,8 @@ def _historical_checkpoint_scope(history, selection, work, *, root, current_poli
     require_exact_keys(consumer, {"kind", "producer"}, "Historical checkpoint current consumer")
     producer = validate_producer(consumer["producer"])
     source = output["source"]
+    if source["jobName"] == _CORE14_COLLECTOR:
+        raise ValueError("Core14 checkpoint requires its direct same-run Android consumers")
     current_name = "product-validation / " + job
     if _next_source is not None:
         _next_source = load_canonical_json_bytes(canonical_json_bytes(_next_source))

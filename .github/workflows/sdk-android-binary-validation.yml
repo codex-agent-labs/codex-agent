@@ -102,6 +102,8 @@ jobs:
           validation-tree: ${{ fromJSON(inputs.planOutputs).validation_tree }}
 
   sdk-android-binary:
+    env:
+      CODEX_AGENT_SDK_CHECKPOINT: ${{ vars.SDK_CHECKPOINT_14_UNAVAILABLE != 'true' && fromJSON(inputs.metadataWave).outputs.checkpoint || '' }}
     name: sdk-android-binary-android
     needs: [sdk-android-binary-plan]
     if: >-
@@ -125,7 +127,8 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.sdk-android-binary-plan.outputs.sdk_matrix || '{"include":[]}') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 300
+    # Full Core admission can exceed five hours on the explicit fallback.
+    timeout-minutes: 360
     outputs:
       binary_build_key: ${{ (steps.retained.outputs.artifact_id != '' || steps.binary.outputs.binary-artifact-id != '' || steps.qualified.outputs.binary-artifact-id != '') && matrix.buildKey || '' }}
       binary_original_context: ${{ steps.retained.outputs.original_context || steps.qualified.outputs.binary-original-context || steps.binary.outputs.binary-original-context }}
@@ -155,6 +158,7 @@ jobs:
       - uses: codex-agent-labs/codex-agent/.github/actions/restore-reuse-qualification@reuse-authority
         with:
           authority-read-token: ${{ secrets.authority_read_token }}
+          checkpoint-owner: ${{ env.CODEX_AGENT_SDK_CHECKPOINT != '' && 'true' || 'false' }}
       - name: Select installed caller Java
         run: |
           set -euo pipefail
@@ -175,7 +179,7 @@ jobs:
       # Discovery is only a hint. The collector still authenticates the exact
       # original job/upload/receipt/object before granting any phase authority.
       - id: retained
-        if: fromJSON(inputs.metadataWave).outputs.metadata_build_key == ''
+        if: (env.CODEX_AGENT_SDK_CHECKPOINT != '' || fromJSON(inputs.metadataWave).outputs.metadata_build_key == '')
         name: Locate retained Android original before archive or state transfers
         shell: bash
         env:
@@ -204,9 +208,9 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/sdk-archive-cache-v1
-          key: sdk-archives-v1-${{ fromJSON(inputs.metadataWave).outputs.metadata_build_key == '' && 'android' || 'all' }}-${{ hashFiles('gradle.properties', 'gradle/libs.versions.toml', '**/verification-metadata.xml') }}
+          key: sdk-archives-v1-${{ (env.CODEX_AGENT_SDK_CHECKPOINT != '' || fromJSON(inputs.metadataWave).outputs.metadata_build_key == '') && 'android' || 'all' }}-${{ hashFiles('gradle.properties', 'gradle/libs.versions.toml', '**/verification-metadata.xml') }}
       - id: native-archives
-        if: fromJSON(inputs.metadataWave).outputs.metadata_build_key != ''
+        if: env.CODEX_AGENT_SDK_CHECKPOINT == '' && fromJSON(inputs.metadataWave).outputs.metadata_build_key != ''
         env:
           CODEX_SDK_ARCHIVE_CACHE: ${{ runner.temp }}/sdk-archive-cache-v1
         name: Provision Git-pinned Core native compiler archives
@@ -230,7 +234,7 @@ jobs:
             echo "windows_x86_64=$windows_x86_64"
           } >> "$GITHUB_OUTPUT"
       - id: core14
-        if: fromJSON(inputs.metadataWave).outputs.metadata_build_key != ''
+        if: env.CODEX_AGENT_SDK_CHECKPOINT == '' && fromJSON(inputs.metadataWave).outputs.metadata_build_key != ''
         uses: ./.github/actions/sdk-android-core14-caller
         with:
           plan-id: ${{ fromJSON(inputs.planOutputs).plan_id }}
@@ -273,7 +277,7 @@ jobs:
       # Routing is a hint only: the shared worker independently authenticates
       # the complete state/native proof and exact Android election before setup.
       - id: qualified
-        if: fromJSON(inputs.metadataWave).outputs.metadata_build_key == '' && steps.retained.outputs.reused != 'true'
+        if: (env.CODEX_AGENT_SDK_CHECKPOINT != '' || fromJSON(inputs.metadataWave).outputs.metadata_build_key == '') && steps.retained.outputs.reused != 'true'
         uses: ./.github/actions/sdk-core-maven-worker
         with:
           component: sdk-android
@@ -290,7 +294,7 @@ jobs:
           sdk-validation-tooling: ${{ steps.tooling.outputs.tooling-policy }}
           sdk-apple-validation-policy: ${{ steps.tooling.outputs.apple-policy }}
       - id: binary
-        if: fromJSON(inputs.metadataWave).outputs.metadata_build_key != ''
+        if: env.CODEX_AGENT_SDK_CHECKPOINT == '' && fromJSON(inputs.metadataWave).outputs.metadata_build_key != ''
         uses: ./.github/actions/sdk-android-maven-worker
         with:
           phase: binary
@@ -319,6 +323,8 @@ jobs:
           sdk-apple-validation-policy: ${{ steps.tooling.outputs.apple-policy }}
 
   sdk-collect-15:
+    env:
+      CODEX_AGENT_SDK_CHECKPOINT: ${{ vars.SDK_CHECKPOINT_14_UNAVAILABLE != 'true' && fromJSON(inputs.metadataWave).outputs.checkpoint || '' }}
     needs: [sdk-android-binary-plan, sdk-android-binary]
     if: >-
       always() && fromJSON(inputs.planOutputs).event_authorized == 'true' &&
@@ -357,6 +363,7 @@ jobs:
       - uses: codex-agent-labs/codex-agent/.github/actions/restore-reuse-qualification@reuse-authority
         with:
           authority-read-token: ${{ secrets.authority_read_token }}
+          checkpoint-owner: ${{ env.CODEX_AGENT_SDK_CHECKPOINT != '' && 'true' || 'false' }}
       - name: Select installed caller Java
         run: |
           set -euo pipefail

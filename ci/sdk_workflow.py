@@ -2015,9 +2015,9 @@ def _workflow_main(argv, *, _continuation=None):
                 arguments["plan"] = incoming["plan"]
                 semantic = held.enter_context(completed_frozen_options(arguments))
                 arguments.pop("plan")
-                # Waves 13-17 follow these collectors with only the pinned bootstrap.
+                # State consumers may have only the bootstrap, including when a signer is disabled.
                 if "completed_frozen" in semantic and arguments.get("family") in {
-                        "ios-metadata", "core-binary", "core-package"}:
+                        "ios-metadata", "core-binary", "core-package", "android-binary", "android-package", "android-validation"}:
                     semantic["completed_frozen"].keep_checkpoint_bodies(
                         arguments["repository_root"], os.environ.get("GITHUB_TOKEN", ""))
                 paths = capture_transport(**incoming, github_output_path=output,
