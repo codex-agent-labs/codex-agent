@@ -42,8 +42,7 @@ class PinnedReadsTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve() / "pinned-reads"
         self.addCleanup(patch.stopall)
-        patch.object(pins, "_pinned_loaded", None).start()
-        patch.object(pins, "_pinned_reported", set()).start()
+        patch.object(pins, "_pinned_state", pins._PinnedReadState()).start()
 
     def configure(self, entries=LIVE):
         pins.build_pinned_reads(dict(entries), self.root)
@@ -55,6 +54,84 @@ class PinnedReadsTest(unittest.TestCase):
         patch.object(pins, "PINNED_READS_SHA256", digest).start()
         patch.dict("os.environ", {pins.PINNED_READS_ENVIRONMENT: str(self.root),
                                   "CODEX_AGENT_PINNED_READS_SHA256": digest}).start()
+
+    def test_reads_and_worker_activity_preserve_the_isolated_verifier(self):
+        import os
+        import shutil
+        import subprocess
+        import product_reuse as products
+        from products.verified_evidence import _source_identity
+
+        def isolated(digest):
+            # Supply the same synthetic approved manifest in both interpreters.
+            program = ("import sys; sys.path.insert(0,sys.argv[1]); "
+                       "import runtime_reference_transport as pins; "
+                       "pins.PINNED_READS_SHA256=sys.argv[2]; "
+                       "from products.verified_evidence import _source_identity; "
+                       "print(_source_identity(portable=True))")
+            return subprocess.check_output(
+                [sys.executable, "-I", "-S", "-B", "-c", program, str(ROOT / "ci"), digest],
+                text=True, timeout=60).strip()
+
+        original = pins.PINNED_READS_SHA256
+        original_identity = isolated(original)
+        self.assertEqual(original_identity, _source_identity(portable=True))
+        self.configure()
+        expected = isolated(pins.PINNED_READS_SHA256)
+        self.assertNotEqual(original_identity, expected)
+
+        def stable(step):
+            self.assertEqual(expected, _source_identity(portable=True), step)
+
+        stable("before load")
+        pins._pinned_load()
+        stable("manifest load")
+        self.assertEqual(json.loads(LIVE[JOBS]), pins.pinned_read(JOBS))
+        stable("historical page and parent")
+        miss = API + "git/commits/" + "f" * 40
+        with patch("sys.stderr", io.StringIO()) as log:
+            for _ in range(2):
+                self.assertIsNone(pins.pinned_read(miss))
+        self.assertEqual(1, log.getvalue().count("github-pinnable-miss"))
+        stable("miss and repeated miss")
+        other = self.root.with_name("copy")
+        shutil.copytree(self.root, other)
+        with patch.dict(os.environ, {pins.PINNED_READS_ENVIRONMENT: str(other)}), \
+                self.assertRaisesRegex(ValueError, "configuration changed"):
+            pins.pinned_read(COMMIT)
+        self.assertEqual(json.loads(LIVE[COMMIT]), pins.pinned_read(COMMIT))
+        stable("refused directory switch")
+
+        import sdk_apple_upload_locator as apple
+        body = b"fixture receipt"
+        digest = apple.sha256_bytes(body)
+        (other / digest[7:]).write_bytes(body)
+        history = dict(apple.APPLE_HISTORY)
+        key = next(iter(history))
+        row = history[key]
+        history[key] = (dict(row[0], receiptSha256=digest), *row[1:])
+        with patch.object(apple, "APPLE_HISTORY", history), \
+                patch.dict(os.environ, {"CODEX_AGENT_APPLE_HISTORY": str(other)}):
+            self.assertEqual(body, apple.history_bytes(digest))
+        stable("Apple history")
+        with patch.object(products, "time", spec=products.time) as clock, \
+                patch.object(reuse, "api_request", side_effect=[TimeoutError(), b'{"ok":true}']):
+            self.assertEqual({"ok": True}, products.api_json(miss, "fixture"))
+            clock.sleep.assert_called_once_with(1)
+        stable("live retry")
+        for family, members in products.SDK_FAMILY_INSTANCES.items():
+            for member in members:
+                self.assertTrue(products._sdk_family_worker_instance(member, family))
+        with self.assertRaisesRegex(ValueError, "family"):
+            products._sdk_family_worker_instance(None, "unknown")
+        stable("family election and refusal")
+        with patch.object(pins, "_PINNED_SHAPES", pins._PINNED_SHAPES[:-1]):
+            self.assertNotEqual(expected, _source_identity(portable=True))
+        with patch.object(pins, "pinned_read", lambda url: None):
+            self.assertNotEqual(expected, _source_identity(portable=True))
+        with patch.object(pins._PinnedReadState, "first_miss", lambda self, key: False):
+            self.assertNotEqual(expected, _source_identity(portable=True))
+        stable("policy restored")
 
     def test_every_pinned_shape_is_served_exactly_and_without_a_request(self):
         self.configure()
@@ -144,7 +221,7 @@ class PinnedReadsTest(unittest.TestCase):
         self.authorize_manifest()
         with self.assertRaisesRegex(ValueError, "manifest is malformed"):
             pins.pinned_read(COMMIT)
-        patch.object(pins, "_pinned_loaded", None).start()
+        patch.object(pins, "_pinned_state", pins._PinnedReadState()).start()
         patch.dict("os.environ", {pins.PINNED_READS_ENVIRONMENT: "relative/pinned-reads"}).start()
         with self.assertRaisesRegex(ValueError, "exact absolute directory"):
             pins.pinned_read(COMMIT)
@@ -200,7 +277,6 @@ class PinnedReadsTest(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "manifest differs"):
             transport.pinned_read(COMMIT)
         manifest.write_bytes(body(dict(json.loads(manifest.read_bytes()), reads={})))
-        patch.object(pins, "_pinned_loaded", None).start()
         with patch.dict("os.environ", {"CODEX_AGENT_PINNED_READS_SHA256": digest}), \
                 self.assertRaisesRegex(ValueError, "manifest differs"):
             transport.pinned_read(COMMIT)

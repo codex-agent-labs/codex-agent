@@ -1245,9 +1245,24 @@ _PINNED_SHAPES = (
     ("commit", re.compile(r"git/commits/([0-9a-f]{40})")),
 )
 
-_pinned_lock = Lock()
-_pinned_loaded: tuple[tuple[str, str], dict[str, str], Path] | None = None
-_pinned_reported: set[str] = set()
+
+class _PinnedReadState:
+    """Process bookkeeping only. Never supply verifier policy or response digests."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.configuration: tuple[str, str] | None = None
+        self.reported: set[str] = set()
+
+    def first_miss(self, key: str) -> bool:
+        with self.lock:
+            if key in self.reported:
+                return False
+            self.reported.add(key)
+            return True
+
+
+_pinned_state = _PinnedReadState()
 
 
 def pinnable_key(url: str) -> tuple[str, str, tuple[str, ...]] | None:
@@ -1314,16 +1329,17 @@ def _pinned_regular(path: Path) -> bytes:
 
 
 def _pinned_load() -> tuple[dict[str, str], Path] | None:
-    global _pinned_loaded
     configured = os.environ.get(PINNED_READS_ENVIRONMENT, "")
     if not configured:
         return None
     digest = PINNED_READS_SHA256
     if os.environ.get("CODEX_AGENT_PINNED_READS_SHA256") != digest:
         raise ValueError("Pinned read manifest differs from the approved verifier")
-    with _pinned_lock:
-        if _pinned_loaded is not None and _pinned_loaded[0] == (configured, digest):
-            return _pinned_loaded[1], _pinned_loaded[2]
+    with _pinned_state.lock:
+        if _pinned_state.configuration not in (None, (configured, digest)):
+            raise ValueError("Pinned read configuration changed during verification")
+        # Revalidate the small index. No mutable mapping in the running process
+        # can become an alternative source of approved response hashes.
         root = Path(configured)
         if (not root.is_absolute() or not root.is_dir()
                 or os.path.normcase(str(root.resolve(strict=True))) != os.path.normcase(str(root))):
@@ -1341,8 +1357,8 @@ def _pinned_load() -> tuple[dict[str, str], Path] | None:
                        or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
                        for key, digest in reads.items())):
             raise ValueError("Pinned GitHub read manifest is malformed")
-        _pinned_loaded = (configured, digest), dict(reads), root
-        return _pinned_loaded[1], _pinned_loaded[2]
+        _pinned_state.configuration = configured, digest
+        return reads, root
 
 
 def pinned_read(url: str) -> object | None:
@@ -1359,10 +1375,7 @@ def pinned_read(url: str) -> object | None:
     reads, root = loaded
     digest = reads.get(key[0])
     if digest is None:
-        with _pinned_lock:
-            report = key[0] not in _pinned_reported
-            _pinned_reported.add(key[0])
-        if report:
+        if _pinned_state.first_miss(key[0]):
             # Harvested by the coordinator's next rotation; the read itself proceeds live.
             print(f"github-pinnable-miss path={key[0]}", file=sys.stderr, flush=True)
         return None
