@@ -5514,6 +5514,27 @@ def _same_run_state_consumer(current_consumer, original_producer):
     return {"kind": "ci", "producer": original}
 
 
+def _require_core14_state(prior, environment, completed_frozen):
+    # The Android matrix projection alone cannot authenticate its off-graph Core evidence.
+    if not environment.get("CODEX_AGENT_SDK_CHECKPOINT"):
+        return
+    from completed_sdk_reuse import _CheckpointConsumer, _CORE14_COLLECTOR, _CORE14_JOBS
+    if environment.get("GITHUB_JOB") not in _CORE14_JOBS:
+        return
+    from reuse_qualification import CompletedFrozenReuse
+    if (type(completed_frozen) is not CompletedFrozenReuse
+            or type(completed_frozen._checkpoint) is not _CheckpointConsumer
+            or completed_frozen.sdk_extension()["spec"]["source"]["jobName"] != _CORE14_COLLECTOR):
+        raise ValueError("Android consumer requires same-run Core14 authority")
+    rows = {_identity(row): row for row in prior["phases"]}
+    for key in PHASE_INSTANCE_IDS:
+        if key.product == "sdk" and key.component == "sdk-core":
+            row = rows.get(key)
+            if (row is None or row["state"] not in {"retained", "reused"}
+                    or completed_frozen.envelope(row) is None):
+                raise ValueError("Android consumer lacks its authenticated Core14 result")
+
+
 def _scoped_reuse_result(value, closure):
     """Project validated control structure; the scoped replay still proves bytes."""
     phases = [record for record in value["phases"] if _identity(record) in closure]
@@ -5775,6 +5796,7 @@ def _verified_product_state(
     prior = _canonical_control(state_root / "reuse-wave-result.json", "Reuse result")
     _, full_materialized, _ = _validate_reuse_result(
         prior, full_requested, require_complete=False, sdk_runtime_external=original_source is not None)
+    _require_core14_state(prior, environment, completed_frozen)
     full_reuse = prior["fullReuse"]
     prior_materialized = full_materialized
     if requested_scope is not None:

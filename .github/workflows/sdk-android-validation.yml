@@ -12,6 +12,9 @@ on:
       sdkInputs:
         required: true
         type: string
+      metadataWave:
+        required: true
+        type: string
       packageWave:
         required: true
         type: string
@@ -191,6 +194,8 @@ jobs:
           sdk-apple-validation-policy: ${{ steps.prepared.outputs.apple-policy }}
 
   sdk-collect-17:
+    env:
+      CODEX_AGENT_SDK_CHECKPOINT: ${{ vars.SDK_CHECKPOINT_14_UNAVAILABLE != 'true' && fromJSON(inputs.metadataWave).outputs.checkpoint || '' }}
     needs: [sdk-android-validation]
     if: >-
       always() && fromJSON(inputs.planOutputs).event_authorized == 'true' &&
@@ -231,6 +236,7 @@ jobs:
       - uses: codex-agent-labs/codex-agent/.github/actions/restore-reuse-qualification@reuse-authority
         with:
           authority-read-token: ${{ secrets.authority_read_token }}
+          checkpoint-owner: ${{ env.CODEX_AGENT_SDK_CHECKPOINT != '' && 'true' || 'false' }}
       - name: Select installed caller Java
         run: |
           set -euo pipefail

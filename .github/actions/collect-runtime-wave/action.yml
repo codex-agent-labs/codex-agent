@@ -194,6 +194,9 @@ runs:
             test "$PRODUCT" = sdk
             case "$SDK_FAMILY:$WAVE:${GITHUB_JOB:-}" in
               ios-metadata:10:sdk-collect-10|core-binary:11:sdk-collect-11|core-package:12:sdk-collect-12) ;;
+              android-binary:15:sdk-collect-15) test "$SDK_STATE_WAVE" = 14 ;;
+              android-package:16:sdk-collect-16) [[ "$SDK_STATE_WAVE" == 1[45] ]] || exit 1 ;;
+              android-validation:17:sdk-collect-17) [[ "$SDK_STATE_WAVE" == 1[456] ]] || exit 1 ;;
               android-metadata:18:sdk-collect-18) test "$SDK_STATE_WAVE" = 17 ;;
               *) exit 1 ;;
             esac

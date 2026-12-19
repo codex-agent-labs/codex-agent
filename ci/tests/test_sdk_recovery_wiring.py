@@ -2,7 +2,7 @@
 
 Evaluate the expressions used by this route, including nested local actions.
 Leaf commands and services have explicit output contracts. A missing output
-is empty, just as on Actions. Never execute workflow code in this test.
+is empty, just as on Actions. Route evaluates expressions only. Dedicated tests also exercise isolated argument and selector logic.
 """
 import json
 from pathlib import Path
@@ -235,6 +235,14 @@ def leaf(owner, step, uses, env, inputs, script):
                       (" checkpoint" if "select_checkpoint_output" in script else "") +
                       (" binary_artifact_id binary_artifact_sha256 binary_original_context"
                        if owner == "sdk-core-binary-result" else ""))
+        if owner == "sdk-core-metadata-result":
+            selector = json.loads(env["RESULTS"])["sdk-checkpoint-14"]
+            if scalar(env.get("IGNORE_RETAINED_C14")) == "true":
+                assert selector["result"] == "success"
+                outs["checkpoint"] = ""
+            else:
+                assert (selector["result"] == "success") == (scalar(env["SDK_CHECKPOINTS"]) == "true")
+                outs["checkpoint"] = selector["outputs"].get("checkpoint", "")
         stage = owner.removeprefix("sdk-").removesuffix("-result")
         wave = next(row.wave for row in SDK_FAMILY_ROUTES if row.family == stage)
         return dict(outs, state_wave="0", sdk_state_wave=str(wave))
@@ -252,8 +260,16 @@ def leaf(owner, step, uses, env, inputs, script):
     return outputs
 
 
+class Interrupted(Exception):
+    """Stop the first pass before the failing job can publish any outputs."""
+
+
 class Route:
-    def __init__(self, docs, *, partial=False, retry=False, pinned10=False):
+    def __init__(self, docs, *, partial=False, retry=False, pinned10=False, no14=False,
+                 enabled14=True, stop=None, carried=None):
+        self.no14 = no14 or not enabled14
+        self.enabled14, self.unavailable = enabled14, no14
+        self.stop, self.carried, self.finished = stop, carried or {}, {}
         self.docs = docs
         self.pinned10 = pinned10
         self.partial = partial
@@ -349,6 +365,9 @@ class Route:
                      draft=False, base=dict(repo=repo), head=dict(repo=repo)))
         for j in order:
             job = jobs[j]
+            if name != "reuse-qualification" and (name, j) in self.carried:
+                results[j] = self.carried[name, j]
+                continue
             self.where = (j, name, "job")
             if self.partial and name == TOP and j == "sdk-core-metadata-wave":
                 # Lose the preceding reusable workflow after the collector succeeds.
@@ -360,7 +379,7 @@ class Route:
             needs = {k: results[k] for k in ([names] if isinstance(names, str) else names)}
             ctx = dict(inputs=inputs, needs=needs,
                        github=dict(event_name="pull_request", repository="codex-agent-labs/codex-agent",
-                                   event=event, workspace="/repo", token="token", run_id="105", run_attempt="1"),
+                                   event=event, workspace="/repo", token="token", run_id="105", run_attempt="2" if self.retry or self.carried else "1"),
                        job=dict(name=j, workflow_file_path=f".github/workflows/{name}.yml",
                                 workflow_sha="a"*40, workflow_repository="codex-agent-labs/codex-agent"),
                        runner=dict(temp="/scratch", os="Linux", arch="X64"),
@@ -368,12 +387,18 @@ class Route:
                        vars=fields("PRODUCT_READ_APP_ID PRODUCT_READ_INSTALLATION_ID GOOGLE_SERVICE_ACCOUNT "
                                    "GOOGLE_CLOUD_PROJECT GOOGLE_WORKLOAD_IDENTITY_PROVIDER "
                                    "CODEX_AGENT_SDK_RUNTIME_VALIDATION_AUTHORIZATION"))
+            if self.enabled14:
+                ctx["vars"]["SDK_CHECKPOINT_14_ENABLED"] = "true"
+            if self.unavailable:
+                ctx["vars"]["SDK_CHECKPOINT_14_UNAVAILABLE"] = "true"
             if not self.enabled(job, ctx):
                 results[j] = dict(result="skipped", outputs={})
                 continue
             self.active.append(j)
             outputs = {}
             if "uses" in job:
+                if self.stop == j:
+                    raise Interrupted(j)
                 passed = self.mapping(job.get("with", {}), ctx, "with")
                 outputs = self.workflow(target(job["uses"]), passed)
             else:
@@ -382,13 +407,19 @@ class Route:
                 for row in rows["include"]:
                     ctx["matrix"] = row
                     self.where = (j, name, "job")
+                    if j in ("sdk-android-binary", "sdk-android-package"):
+                        display = self.value(job["name"], ctx, "name")
+                        assert display == j + "-android", (j, display)
                     ctx["env"] = self.mapping(workflow.get("env", {}), ctx, "env")
                     ctx["env"].update(self.mapping(job.get("env", {}), ctx, "env"))
                     ctx["env"].update(PROOF_WORK="/proof")
                     state = self.run_steps(j, job, ctx)
                     self.where = (j, name, "outputs")
                     outputs = self.mapping(job.get("outputs", {}), state, "outputs")
+            if self.stop == j:
+                raise Interrupted(j)
             results[j] = dict(result="success", outputs=outputs)
+            self.finished[name, j] = results[j]
             if self.retry and j in ("sdk-core-binary", "sdk-core-validation", "sdk-core-binary-retry-1",
                                     "sdk-core-validation-retry-1"):
                 results[j] = dict(result="cancelled", outputs={})
@@ -400,8 +431,13 @@ class Route:
 
 
 
-def optional(job, owner, step, slot, expr, target, *, pinned10=False):
+def optional(job, owner, step, slot, expr, target, *, pinned10=False, no14=False):
     """Blanks with an explicit alternative on this particular route."""
+    if job == "completed-sdk-checkpoint" and expr == "inputs.sdk-preceding-checkpoint":
+        return True  # Explicit empty bootstrap at 14. Order and nonempty parents checked below.
+    if no14 and expr == "vars.SDK_CHECKPOINT_14_UNAVAILABLE != 'true' && fromJSON(inputs.metadataWave).outputs.checkpoint || ''":
+        return job in ("sdk-android-binary", "sdk-android-package", "sdk-collect-15",
+                       "sdk-collect-16", "sdk-collect-17")
     if pinned10:
         if expr in ("needs.sdk-checkpoint-10.outputs.checkpoint", "inputs.sdkCheckpoint",
                     "inputs.sdk-preceding-checkpoint") and job in (
@@ -430,9 +466,10 @@ def optional(job, owner, step, slot, expr, target, *, pinned10=False):
             expr == "inputs.sdk-family" and job in ("sdk-catalog", "sdk-partial-catalog", "sdk-parity"))
     if owner == "collect-runtime-wave":
         wave = int(job.rsplit("-", 1)[1])
+        deferred = wave in (11, 12, 18) or (15 <= wave <= 17 and not no14)
         return {
-            "steps.captured.outputs.input-root": wave in (11, 12, 18),
-            "steps.captured.outputs.transport-deferred": wave not in (11, 12, 18),
+            "steps.captured.outputs.input-root": deferred,
+            "steps.captured.outputs.transport-deferred": not deferred,
             "inputs.core-metadata-replay": wave < 15,
             "inputs.core-metadata-caller": wave != 14,
         }.get(expr, False)
@@ -465,18 +502,23 @@ class RecoveryWiringTest(unittest.TestCase):
         cls.docs = documents()
 
     def test_recovery_consumers(self):
-        for mode in ({}, {"retry": True}, {"pinned10": True}, {"partial": True}):
+        for mode in ({}, {"retry": True}, {"pinned10": True}, {"partial": True}, {"no14": True}, {"retry": True, "no14": True}):
             with self.subTest(mode=mode):
                 route = Route(self.docs, **mode)
                 route.run()
-                unexpected = {row for row in route.empty if not optional(*row, pinned10=route.pinned10)}
+                unexpected = {row for row in route.empty if not optional(*row, pinned10=route.pinned10, no14=route.no14)}
                 self.assertFalse(unexpected, sorted(unexpected, key=str))
                 if route.partial:
                     self.assertIn("sdk-partial-catalog", route.active)
                     self.assertNotIn("sdk-catalog", route.active)
                     self.assertNotIn("sdk-parity", route.active)
                     continue
-                self.assertEqual(3, route.active.count("completed-sdk-checkpoint"))
+                self.assertEqual(3 if route.no14 else 4, route.active.count("completed-sdk-checkpoint"))
+                self.assertEqual(not route.no14, "sdk-checkpoint-14" in route.active)
+                issuers = [env["SDK_PRECEDING_CHECKPOINT"] for (j, _, step), env, _, _ in route.steps
+                           if j == "completed-sdk-checkpoint" and step == "issue"]
+                self.assertEqual((["" if route.pinned10 else "10"] + ([] if route.no14 else [""])
+                                 + ["auto", "fixture"]), issuers)
                 for name in ("sdk-core-binary", "sdk-core-package", "sdk-core-validation", "sdk-core-metadata",
                              "sdk-android-binary", "sdk-android-package", "android-sdk-apk", "firebase-arm64-runtime",
                              "attach-evidence", "sdk-android-validation", "sdk-android-metadata", "sdk-completion"):
@@ -493,14 +535,74 @@ class RecoveryWiringTest(unittest.TestCase):
                     collect = steps[(*where, "collect")]
                     routing = steps[(*where, "routing")]
                     self.assertEqual("" if route.pinned10 and wave == 11 else str(wave - 1), collect["SDK_STATE_WAVE"])
-                    self.assertEqual(wave in ((12, 18) if route.pinned10 else (11, 12, 18)),
+                    deferred = {12, 18} | (set() if route.pinned10 else {11}) | (set() if route.no14 else {15, 16, 17})
+                    if wave == 14:
+                        self.assertEqual(scalar(not route.no14), collect["CHECKPOINT_CONTROLS"])
+                    if 15 <= wave <= 17:
+                        self.assertEqual("" if route.no14 else "fixture", collect["CODEX_AGENT_SDK_CHECKPOINT"])
+                    self.assertEqual(wave in deferred,
                                      collect["CAPTURE_DEFERRED"] == "true")
                     self.assertEqual(collect["PLAN_DIRECTORY"] + "/impact-plan.json", routing["PLAN_PATH"])
                     self.assertEqual(str(wave), routing["SDK_STATE_WAVE"])
+                for worker, phase in (("sdk-android-binary", "binary"), ("sdk-android-package", "package")):
+                    selected = [k for k in steps if k[0] == k[1] == worker]
+                    self.assertEqual(route.no14, (worker, worker, "core14") in selected)
+                    self.assertEqual(route.no14, (worker, worker, "native-archives") in selected)
+                    self.assertEqual(route.no14, (worker, worker, phase) in selected)
+                    self.assertEqual(not route.no14, (worker, worker, "qualified") in selected)
+                    self.assertEqual("" if route.no14 else "fixture", steps[(worker, worker,
+                        phase if route.no14 else "qualified")]["CODEX_AGENT_SDK_CHECKPOINT"])
                 targets = [env["TARGET"] for (_, owner, step), env, _, _ in route.steps
                            if owner == "sdk-core-validation-worker" and step == "identity"]
                 self.assertEqual(11, len(set(targets)))
                 self.assertEqual(33 if route.retry else 11, len(targets))
+
+    def test_core14_rerun_ignores_carried_selector_only_on_explicit_override(self):
+        for fault in ("sdk-checkpoint-14", "sdk-core-metadata-result", "sdk-android-binary", "sdk-collect-16"):
+            first = Route(self.docs, stop=fault)
+            with self.assertRaisesRegex(Interrupted, fault):
+                first.run()
+            # Upstream actions never see the second variable value. In particular
+            # metadataWave can still contain the successful attempt-one selector.
+            self.assertIn(("sdk-core-metadata-validation", "sdk-collect-14"), first.finished)
+            if fault in ("sdk-android-binary", "sdk-collect-16"):
+                self.assertEqual("fixture", first.finished[TOP, "sdk-core-metadata-wave"]["outputs"]["checkpoint"])
+            if fault == "sdk-collect-16":
+                self.assertIn(("sdk-android-package-validation", "sdk-android-package"), first.finished)
+            from copy import deepcopy
+            frozen = deepcopy(first.finished)
+            for override in (True, False):
+                with self.subTest(fault=fault, override=override):
+                    second = Route(self.docs, no14=override, carried=first.finished)
+                    second.run()
+                    self.assertEqual(frozen, first.finished)
+                    self.assertNotIn("sdk-collect-14", second.active)
+                    self.assertEqual(fault == "sdk-checkpoint-14" and not override, "sdk-checkpoint-14" in second.active)
+                    steps = {where: env for where, env, _, _ in second.steps}
+                    for role in ("sdk-android-binary", "sdk-android-package"):
+                        if fault == "sdk-collect-16":
+                            self.assertNotIn(role, second.active)
+                            continue
+                        self.assertEqual(override, (role, role, "core14") in steps)
+                        self.assertEqual(not override, (role, role, "qualified") in steps)
+                    for w in range(16 if fault == "sdk-collect-16" else 15, 18):
+                        step = steps[f"sdk-collect-{w}", "collect-runtime-wave", "collect"]
+                        self.assertEqual("" if override else "fixture", step["CODEX_AGENT_SDK_CHECKPOINT"])
+                        self.assertEqual(not override, step["CAPTURE_DEFERRED"] == "true")
+                        if override:
+                            self.assertTrue(step["CORE_METADATA_REPLAY"])
+                    for final in ("sdk-collect-18", "sdk-completion", "sdk-catalog", "sdk-parity"):
+                        self.assertIn(final, second.active)
+
+    def test_core14_missing_opt_in_runs_the_complete_reader(self):
+        route = Route(self.docs, enabled14=False)
+        route.run()
+        self.assertNotIn("sdk-checkpoint-14", route.active)
+        steps = {where for where, *_ in route.steps}
+        for family in ("binary", "package"):
+            worker = "sdk-android-" + family
+            self.assertIn((worker, worker, "core14"), steps)
+            self.assertNotIn((worker, worker, "qualified"), steps)
 
     def test_deferred_capture_exports_no_plan(self):
         from copy import deepcopy
@@ -509,7 +611,7 @@ class RecoveryWiringTest(unittest.TestCase):
         routing["env"]["PLAN_PATH"] = "$" + "{{ steps.captured.outputs.plan-path }}"
         route = Route(docs)
         route.run()
-        self.assertEqual({"sdk-collect-11", "sdk-collect-12", "sdk-collect-18"},
+        self.assertEqual({"sdk-collect-11", "sdk-collect-12", "sdk-collect-15", "sdk-collect-16", "sdk-collect-17", "sdk-collect-18"},
                          {job for job, _, step, key, _, _ in route.empty
                           if step == "routing" and key == "env.PLAN_PATH"})
 
@@ -536,3 +638,137 @@ class RecoveryWiringTest(unittest.TestCase):
                                if s.is_assigned() or s.is_imported() or s.is_namespace()}
                     self.assertFalse(referenced(table) - defined - set(dir(builtins)) - {"__file__", "__annotations__"})
         self.assertGreater(count, 0)
+
+    def test_exact_checkpoint_capture_and_collection_argv(self):
+        # Exercise only these argument builders, in empty temporary directories.
+        # Replace Python services with a recording shell function. Require the exact selector.
+        import tempfile
+        for disabled in (False, True):
+            route = Route(self.docs, no14=disabled)
+            route.run()
+            expected = {"sdk-collect-15", "sdk-collect-16", "sdk-collect-17"}
+            if not disabled:
+                expected.update({"sdk-android-binary", "sdk-android-package"})
+            checked = set()
+            for (name, owner, step), env, inputs, _ in route.steps:
+                if name not in expected or (owner, step) not in {
+                        ("capture-runtime-state", "capture"), ("collect-runtime-wave", "collect")}:
+                    continue
+                with self.subTest(disabled=disabled, job=name, step=step), tempfile.TemporaryDirectory() as d:
+                    script = 'python3() { printf "%s\\n" "$@"; }\n' + inputs["script"]
+                    output = Path(d) / "output"
+                    selector = '{"kind":"sdk-checkpoint","source":"literal ; $(false)"}'
+                    values = {k: scalar(v) for k,v in env.items()}
+                    values.update(GITHUB_JOB=name, GITHUB_OUTPUT=str(output), GITHUB_WORKSPACE=d,
+                                  CODEX_AGENT_COMPLETED_REUSE_POLICY="/policy",
+                                  CODEX_AGENT_CHECKPOINT_OWNER_POLICY="/owner")
+                    self.assertEqual(not disabled, bool(values["CODEX_AGENT_SDK_CHECKPOINT"]))
+                    if not disabled:
+                        values["CODEX_AGENT_SDK_CHECKPOINT"] = selector
+
+                    def invoke(**changed):
+                        return subprocess.run(["bash", "-c", script], cwd=d, capture_output=True, text=True,
+                                              env={**values, **changed})
+                    r = invoke()
+                    self.assertEqual(0, r.returncode, r.stderr)
+                    checked.add((name,step))
+                    argv = r.stdout.splitlines()
+                    if disabled:
+                        self.assertNotIn("--sdk-checkpoint", argv)
+                        self.assertNotIn("--sdk-checkpoint-owner", argv)
+                        if step == "collect":
+                            self.assertIn("--core-metadata-replay", argv)
+                            self.assertIn("--input-root", argv)
+                        continue
+                    self.assertNotEqual(0, invoke(GITHUB_JOB="other").returncode)
+                    # No-work collectors forward their input locator unchanged.
+                    # The last state may still be 14 when the binary or package is retained.
+                    limit = {"sdk-android-binary": 15, "sdk-android-package": 16}.get(name)
+                    if limit is None:
+                        limit = int(name.rsplit("-", 1)[1])
+                    for prior in range(13, limit + 1):
+                        self.assertEqual(14 <= prior < limit,
+                                         invoke(SDK_STATE_WAVE=str(prior),
+                                                GITHUB_OUTPUT=str(Path(d) / "probe")).returncode == 0, (name, prior))
+                    self.assertNotEqual(0, invoke(CODEX_AGENT_CHECKPOINT_OWNER_POLICY="").returncode)
+                    if step == "capture" and name.startswith("sdk-collect-"):
+                        self.assertEqual([], argv)
+                        self.assertEqual("transport_deferred=true\n", output.read_text())
+                    else:
+                        self.assertEqual(1, argv.count("--sdk-checkpoint"))
+                        self.assertEqual(selector, argv[argv.index("--sdk-checkpoint")+1])
+                        self.assertEqual("/owner", argv[argv.index("--sdk-checkpoint-owner")+1])
+                        self.assertNotIn("--core-metadata-replay", argv)
+                        if step == "collect":
+                            self.assertIn("--capture-plan", argv)
+                            self.assertNotIn("--input-root", argv)
+            self.assertEqual({(name, "capture") for name in expected} |
+                             {(name,"collect") for name in expected if name.startswith("sdk-collect-")}, checked)
+
+    def test_package_policy_and_executor_use_the_same_checkpoint(self):
+        import tempfile
+        route = Route(self.docs)
+        route.run()
+        seen = set()
+        for (job, owner, step), env, inputs, command in route.steps:
+            if job != "sdk-android-package" or owner != job or step not in ("policy", "qualified"):
+                continue
+            with self.subTest(step=step), tempfile.TemporaryDirectory() as d:
+                selector = '{"kind":"sdk-checkpoint","source":"literal ; $(false)"}'
+                self.assertEqual("fixture", env["CODEX_AGENT_SDK_CHECKPOINT"])
+                values = {k: scalar(v) for k, v in env.items()}
+                values.update(GITHUB_OUTPUT=d + "/out", GITHUB_WORKSPACE=d, RUNNER_TEMP=d,
+                              CODEX_AGENT_COMPLETED_REUSE_POLICY="/policy", CODEX_AGENT_SDK_CHECKPOINT=selector,
+                              CODEX_AGENT_CHECKPOINT_OWNER_POLICY="/owner")
+                script = 'python3() { printf "%s\\n" "$@"; }\n' + inputs.get("script", command)
+                run = subprocess.run(["bash", "-c", script], cwd=d, capture_output=True, text=True, env=values)
+                self.assertEqual(0, run.returncode, run.stderr)
+                argv = run.stdout.splitlines()
+                self.assertIn("ci.sdk_android_package_policy" if step == "policy" else "maven-package", argv)
+                for flag, value in (("--sdk-checkpoint-owner", "/owner"), ("--sdk-checkpoint", selector),
+                                    ("--completed-frozen-policy", "/policy")):
+                    self.assertEqual(1, argv.count(flag))
+                    self.assertEqual(value, argv[argv.index(flag) + 1])
+                seen.add(step)
+        self.assertEqual(seen, {"policy", "qualified"})
+
+    def test_exact_checkpoint14_selector_script(self):
+        import os, tempfile, textwrap
+        from unittest.mock import patch
+        from ci.tests.test_sdk_native_continuation import needs_for, locator, job
+        result = self.docs["sdk-core-metadata-validation"]["jobs"]["sdk-core-metadata-result"]
+        body = next(step["run"] for step in result["steps"] if step.get("id") == "result")
+        code = textwrap.dedent(body.split("<<'PY'\n", 1)[1].rsplit("\nPY",1)[0])
+        for required, enabled, status, selector, ok, *override in (
+            (True, True, "success", "signed14", True),
+            (True, True, "success", "", False),
+            (True, True, "failure", "signed14", False),
+            (True, True, "cancelled", "", False),
+            (True, True, "skipped", "", False),
+            (False, True, "skipped", "", True),
+            (True, False, "skipped", "", True),
+            (True, False, "failure", "", False),
+            (True, False, "success", "signed14", False),
+            (True, False, "success", "signed14", True, True),
+            (True, False, "success", "", True, True),
+            (True, False, "failure", "", False, True),
+            (True, False, "cancelled", "", False, True),
+            (False, False, "success", "signed14", False, True),
+        ):
+            needs = needs_for("core-metadata", required=required, state=locator("13","0"))
+            validation = needs.pop("sdk-core-validation-wave")
+            needs["sdk-checkpoint-14"] = job(status, checkpoint=selector)
+            with self.subTest(status=status, selector=selector, required=required, enabled=enabled), tempfile.TemporaryDirectory() as d:
+                output = Path(d) / "output"
+                with patch.dict(os.environ, {"RESULTS": json.dumps(needs), "VALIDATION_RESULT": json.dumps(validation),
+                                             "IGNORE_RETAINED_C14": scalar(bool(override)),
+                                             "SDK_CHECKPOINTS": scalar(enabled), "GITHUB_OUTPUT": str(output)}, clear=True):
+                    if not ok:
+                        with self.assertRaises(ValueError):
+                            exec(compile(code, "sdk-core-metadata-result", "exec"), {})
+                        self.assertFalse(output.exists())
+                        continue
+                    exec(compile(code, "sdk-core-metadata-result", "exec"), {})
+                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual("" if override else selector, outputs.get("checkpoint",""))
+                    self.assertEqual("14" if required else "13", outputs["sdk_state_wave"])

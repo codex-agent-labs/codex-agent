@@ -55,6 +55,10 @@ class RecoveryRehearsal(unittest.TestCase):
         self.enterContext(restore.verification_session())
         self.policy = checkpoint.validate_checkpoint_owner(json.loads(
             (boot / "prov/checkpoint-owner-policy.json").read_bytes()))
+        # Simulate the publisher's one-role approval on the historical X3 fixture.
+        if self.checkpoint14:
+            self.policy = checkpoint.validate_checkpoint_owner(dict(self.policy, collectors=sorted(
+                set(self.policy["collectors"]) | {checkpoint._CORE14_COLLECTOR})))
         current = json.loads((boot / "prov/completed-reuse-policy.json").read_bytes())
         self.assertEqual(current["sdkCompletion"], self.policy["bootstrap"])
         self.revision = current["consumerCommit"]
@@ -241,6 +245,10 @@ class RecoveryRehearsal(unittest.TestCase):
         self.assertEqual(self.result, result)
         return result
 
+    # The normal rehearsal uses C14. The differential also exercises the
+    # preselected issuer-outage route with the identical historical bootstrap.
+    checkpoint14 = True
+
     def test_route(self):
         ready = self.frontier()
         self.assertEqual({products._identity(row): row["buildKey"] for row in self.result["matrices"]["sdk"]},
@@ -248,9 +256,10 @@ class RecoveryRehearsal(unittest.TestCase):
         for row, count in zip((r for r in SDK_FAMILY_ROUTES if 8 <= r.wave <= 18),
                               (91, 93, 94, 95, 96, 107, 108, 109, 110, 111, 112), strict=True):
             wave = row.wave
-            cap = self.caps[PREVIOUS.get(wave, 0)]
+            uses_core = self.checkpoint14 and wave in (15, 16, 17)
+            cap = self.caps[14 if uses_core else PREVIOUS.get(wave, 0)]
             self.replay_discovery(cap)
-            if wave <= 12 or wave == 18:
+            if wave <= 12 or wave == 18 or uses_core:
                 self.replay(cap)
             elif wave == 13:
                 # B alone cannot admit fresh Apple validation shards here.
@@ -258,7 +267,7 @@ class RecoveryRehearsal(unittest.TestCase):
                     self.replay(cap)
             self.assertEqual(set(cap.completed_phases()), set(cap.check_request(self.request)))
             self.assertEqual(90, len(cap.check_request(self.initial)))
-            if wave in (10, 11, 12):
+            if wave in (10, 11, 12) or uses_core:
                 cap.keep_checkpoint_bodies(ROOT, None)
             selection = self.elect(row)
             matrix = json.loads(selection["sdk_matrix"])
@@ -384,7 +393,7 @@ class RecoveryRehearsal(unittest.TestCase):
         write_canonical_json(handoff_dir/REQUEST, self.request)
         write_canonical_json(handoff_dir/RESULT, self.result)
         write_canonical_json(state/"producer.json", self.producer)
-        if row.wave in ISSUERS:
+        if row.wave in ISSUERS or (self.checkpoint14 and row.wave == 14):
             checkpoint.write_collector_receipts({"objects": [
                 dict(r, receipt=self.receipts[i], receiptBytes=encode(self.receipts[i]))
                 for i, r in objects.items() if i.product == "sdk"]}, self.result, state/checkpoint.COLLECTOR_RECEIPTS)
@@ -395,7 +404,7 @@ class RecoveryRehearsal(unittest.TestCase):
         write_canonical_json(folder/"base.json", base)
         refs = transport.stage_reference_handoff(handoff_dir, self.base_dir, folder/"base.json", delta,
                                                  state_wave=0, sdk_state_wave=row.wave)
-        if row.wave in ISSUERS:
+        if row.wave in ISSUERS or (self.checkpoint14 and row.wave == 14):
             self.issue(row, handoff_dir, refs)
         transport.resolve_reference_handoff(delta, self.base_dir, refs, state_wave=0, sdk_state_wave=row.wave)
         self.assertEqual(inventory.regular_file_inventory(handoff_dir), inventory.regular_file_inventory(delta))
@@ -436,6 +445,16 @@ class RecoveryRehearsal(unittest.TestCase):
             runAttempt=1, signerCommit=self.policy["issuerCommit"], sourceCommit=self.revision))
         checkpoint.checkpoint_selection(self.policy, output)
         self.checkpoints[row.wave] = encode(output).decode().strip()
+        if row.wave == 14:
+            self.assertEqual(len(self.caps[14].completed_phases()), 108)
+            self.assertEqual(90, len(self.caps[14].check_request(self.initial)))
+            checkpoint._require_core14_coverage({"envelope": {"recipe": spec, "completion": proof}})
+            core = next(v for v in self.request["availableObjects"]
+                        if v["component"] == "sdk-core" and v["phase"] == "metadata")
+            with self.assertRaises(ValueError):
+                self.caps[14].envelope(dict(core, objectSha256="sha256:" + "e" * 64))
+            with self.assertRaises(ValueError):
+                self.caps[14].envelope(core, encode(self.receipts[products._identity(core)]) + b"x")
 
     def forward(self, row, selection):
         stage = row.stage
@@ -457,7 +476,7 @@ class RecoveryRehearsal(unittest.TestCase):
                 if n == 1:
                     needs[f"{row.workers}-retry-1"]["result"] = "cancelled"
         outputs = dict(self.loc)
-        if row.wave in (11,17,18):
+        if row.wave in (11,17,18) or (self.checkpoint14 and row.wave == 14):
             needs[f"sdk-checkpoint-{row.wave}"] = job("success", checkpoint=self.checkpoints[row.wave])
             outputs["checkpoint"] = route.select_checkpoint_output(needs, self.checkpoints.get(row.wave-1, ""),
                                                                     stage=stage, enabled=True)

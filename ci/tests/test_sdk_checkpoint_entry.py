@@ -143,7 +143,7 @@ class CheckpointWorkflowPermissionsTest(unittest.TestCase):
         workflows = Path(__file__).resolve().parents[2] / '.github/workflows'
         sources = {name: (workflows / (name + '.yml')).read_text() for name in (
             'ci', 'product-validation', 'sdk-core-binary-validation',
-            'sdk-core-package-validation', 'reuse-qualification', 'portable-reuse-proof')}
+            'sdk-core-package-validation', 'sdk-core-metadata-validation', 'reuse-qualification', 'portable-reuse-proof')}
         def job(workflow, name):
             match = re.search(r'^  ' + re.escape(name) + r':\n(.*?)(?=^  [A-Za-z_][A-Za-z0-9_-]*:|\Z)',
                               sources[workflow], re.M | re.S)
@@ -152,8 +152,9 @@ class CheckpointWorkflowPermissionsTest(unittest.TestCase):
         signing = {'contents': 'read', 'actions': 'read', 'id-token': 'write', 'attestations': 'write'}
         for workflow, names in (
             ('ci', ('product-validation',)),
-            ('product-validation', ('sdk-checkpoint-9', 'sdk-checkpoint-10', 'sdk-core-binary-wave')),
+            ('product-validation', ('sdk-checkpoint-9', 'sdk-checkpoint-10', 'sdk-core-binary-wave', 'sdk-core-metadata-wave')),
             ('sdk-core-binary-validation', ('sdk-checkpoint-11',)),
+            ('sdk-core-metadata-validation', ('sdk-checkpoint-14',)),
             ('reuse-qualification', ('qualify', 'completed-sdk', 'completed-sdk-checkpoint')),
             ('portable-reuse-proof', ('cold', 'completion')),
         ):

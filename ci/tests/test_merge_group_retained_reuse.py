@@ -1168,6 +1168,8 @@ class RetainedValidationSignerTest(unittest.TestCase):
 # token can never sign for code of the tested tree (security review I1). A
 # certificate's SAN names only the workflow file, so any job here signs as
 # product-validation.yml@reuse-authority unless it is a reusable-workflow call.
+# Approve the complete delegation path, never a runner named after its caller.
+C14_SIGNER = ("sdk-core-metadata-wave", "sdk-checkpoint-14", "completed-sdk-checkpoint")
 ID_TOKEN_JOBS = {
     # Signs only API-confirmed digests; no checkout and no repository file runs.
     "retained-validation-record": "no-tested-code",
@@ -1177,6 +1179,7 @@ ID_TOKEN_JOBS = {
     "android-runtime-evidence": "reusable-call",
     **{f"sdk-checkpoint-{index}": "reusable-call" for index in (4, 6, 7, 8, 9, 10)},
     "sdk-core-binary-wave": "reusable-call",
+    " / ".join(C14_SIGNER): "nested-checkpoint",
     "sdk-android-validation-result": "reusable-call",
     "sdk-android-metadata-result": "reusable-call",
 }
@@ -1227,11 +1230,17 @@ def id_token_violations(text):
     if "id-token" in top or "attestations" in top:
         violations.append(("<workflow>", "workflow-level permissions grant a token"))
     granted = {name for name, job in jobs.items() if job_permissions(job).get("id-token") == "write"}
-    for name in sorted(granted - set(ID_TOKEN_JOBS)):
+    reviewed = {path.split(" / ")[0]: kind for path, kind in ID_TOKEN_JOBS.items()}
+    for name in sorted(granted - set(reviewed)):
         violations.append((name, "new id-token job not on the reviewed allowlist"))
-    for name in sorted(granted & set(ID_TOKEN_JOBS)):
-        job, kind = jobs[name], ID_TOKEN_JOBS[name]
+    for name in sorted(granted & set(reviewed)):
+        job, kind = jobs[name], reviewed[name]
         caller = re.search(r"(?m)^    uses: (\S+)$", job)
+        if kind == "nested-checkpoint":
+            if (not caller or caller[1] != "./.github/workflows/sdk-core-metadata-validation.yml"
+                    or re.search(r"(?m)^    (steps|runs-on):", job)):
+                violations.append((name, "must delegate only to the reviewed Core metadata workflow"))
+            continue
         if kind == "reusable-call":
             target = caller[1] if caller else ""
             local = re.fullmatch(r"\./\.github/workflows/([a-z0-9-]+\.yml)", target)
@@ -1274,13 +1283,16 @@ class IdTokenSignerInvariantTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        from ci.tests.test_sdk_recovery_wiring import documents
+        cls.workflows = documents()
         cls.text = collapse((ROOT / ".github/workflows/product-validation.yml").read_text())
 
     def test_every_id_token_job_is_reviewed_and_cannot_run_tested_code(self):
         self.assertEqual([], id_token_violations(self.text))
         jobs = workflow_jobs(self.text)
         granted = {name for name, job in jobs.items() if job_permissions(job).get("id-token") == "write"}
-        self.assertEqual(set(ID_TOKEN_JOBS), granted)
+        self.assertEqual({path.split(" / ")[0] for path in ID_TOKEN_JOBS}, granted)
+        self.check_c14_signer(self.workflows)
         # Only the two own-identity signers hold attestations without delegating to another workflow.
         signers = {name for name in granted if "\n    steps:\n" in jobs[name]}
         self.assertEqual({"retained-validation-record", "workflow-source-record"}, signers)
@@ -1290,6 +1302,68 @@ class IdTokenSignerInvariantTest(unittest.TestCase):
         self.assertIn("subject-path: ${{ runner.temp }}/source-check-record/source-checks.json", source)
         self.assertNotIn("subject-name", source)
         self.assertEqual(2, jobs["retained-validation-record"].count("subject-name: "))
+
+    def check_c14_signer(self, workflows):
+        caller, delegate, signer = C14_SIGNER
+        read = {"actions": "read", "contents": "read"}
+        signing = dict(read, **{"id-token": "write", "attestations": "write"})
+        child = workflows["sdk-core-metadata-validation"]
+        issuer = workflows["reuse-qualification"]
+        call = child["jobs"][delegate]
+        for job, target in (
+            (workflows["product-validation"]["jobs"][caller], "./.github/workflows/sdk-core-metadata-validation.yml"),
+            (call, REPO + "/.github/workflows/reuse-qualification.yml@reuse-authority"),
+        ):
+            self.assertEqual({"needs", "if", "permissions", "uses", "with", "secrets"}, set(job))
+            self.assertEqual(target, job["uses"])
+            self.assertEqual(signing, job["permissions"])
+        self.assertEqual({"sdk-checkpoint": "${{ needs.sdk-collect-14.outputs.checkpoint_inputs || '{}' }}"}, call["with"])
+        self.assertEqual(read, child["permissions"])
+        leaves = {"sdk-core-metadata-plan", "sdk-core-metadata", "sdk-collect-14", "sdk-core-metadata-result"}
+        self.assertEqual(leaves | {delegate}, set(child["jobs"]))
+        for name in leaves:
+            job = child["jobs"][name]
+            self.assertEqual(read, job.get("permissions"), name)
+            self.assertNotIn("PRODUCT_READ_APP_PRIVATE_KEY", json.dumps(job))
+        self.assertNotIn("secrets", json.dumps(child["env"]))
+        self.assertEqual(read, issuer["permissions"])
+        self.assertEqual({signer}, {name for name, job in issuer["jobs"].items()
+                                    if not job["if"].startswith("inputs.sdk-checkpoint == '' && ")})
+        job = issuer["jobs"][signer]
+        self.assertEqual(signing, job["permissions"])
+        self.assertEqual("product-read", job["environment"])
+        self.assertEqual("ubuntu-24.04", job["runs-on"])
+        self.assertEqual({"permissions", "environment", "runs-on", "timeout-minutes", "outputs", "if", "steps"}, set(job))
+        self.assertFalse({"env", "defaults"} & set(issuer))
+        checkouts = [s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@")]
+        self.assertEqual(2, len(checkouts))
+        for step in checkouts:
+            self.assertEqual({"repository": "${{ fromJSON(toJSON(job)).workflow_repository }}",
+                              "ref": "${{ fromJSON(toJSON(job)).workflow_sha }}", "fetch-depth": 0,
+                              "persist-credentials": False}, step["with"])
+        # Lock the reviewed issuer steps, including retry, HEAD check, isolated
+        # product-read issuer and exact completion.json subject. Review any edit.
+        self.assertEqual("2c4662af184ef1f6cf56074ca081090c46b675d42901f55ae57bdaa0ac4ea169",
+                         hashlib.sha256(json.dumps(job["steps"], sort_keys=True).encode()).hexdigest())
+
+    def test_c14_rejects_wider_grants_and_tested_code(self):
+        for workflow, name, change in (
+            ("product-validation", C14_SIGNER[0], {"steps": [{"run": "./gradlew"}]}),
+            ("sdk-core-metadata-validation", C14_SIGNER[1], {"uses": "./.github/workflows/ci.yml"}),
+            ("sdk-core-metadata-validation", C14_SIGNER[1], {"runs-on": "ubuntu-latest"}),
+            ("sdk-core-metadata-validation", "sdk-core-metadata", {"permissions": {"id-token": "write"}}),
+            ("sdk-core-metadata-validation", "sdk-collect-14", {"permissions": "write-all"}),
+        ):
+            with self.subTest(job=name, change=change), self.assertRaises(AssertionError):
+                with mock.patch.dict(self.workflows[workflow]["jobs"][name], change):
+                    self.check_c14_signer(self.workflows)
+        steps = self.workflows["reuse-qualification"]["jobs"][C14_SIGNER[2]]["steps"]
+        for step in steps:
+            if step.get("uses", "").startswith("actions/checkout@"):
+                with mock.patch.dict(step["with"], ref="${{ github.sha }}"), self.assertRaises(AssertionError):
+                    self.check_c14_signer(self.workflows)
+        with mock.patch.dict(steps[0], run="./gradlew test"), self.assertRaises(AssertionError):
+            self.check_c14_signer(self.workflows)
 
     def test_detector_flags_new_or_widened_signers(self):
         def add(job):
