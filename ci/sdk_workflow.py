@@ -680,6 +680,50 @@ def _verified_parity_inputs(plan, discovery, state, *, repository_root, environ,
             yield inputs
 
 
+def _parity_native_environment(verified, root, environ):
+    """Recover the independent caller locator only for an iOS checksum rebuild.
+
+    The publisher writes both pins but withholds the generic export on any
+    shared inventory change. Compare against the actual signed SDK inputs
+    producer. Never use this exception for product planning or Apple selection.
+    """
+    import re
+    from products.inventory import git_regular_blob_bytes, tree_entries
+    from products.selection import phase_inventory_paths
+    from reuse_qualification import CompletedFrozenReuse, _changed_inventory_paths
+
+    key = "CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE"
+    policy = environ.get("CODEX_AGENT_COMPLETED_REUSE_POLICY")
+    cap = verified.completed_frozen
+    if (environ.get(key) != "" or not policy or type(cap) is not CompletedFrozenReuse
+            or not environ.get("CODEX_AGENT_SDK_RUNTIME_VALIDATION_AUTHORIZATION")):
+        return environ
+    sdk = cap.sdk_original()
+    if sdk is None:
+        return environ
+    revisions = (sdk["spec"]["sdkInputs"]["source"]["producer"]["commit"],
+                 verified.rebased_request["repositoryRevision"])
+    before, after = (dict(tree_entries(root, revision)) for revision in revisions)
+    changed = _changed_inventory_paths(before, after)
+    manifest = "Package.swift"
+    if (not all(tree.get(manifest, "").startswith("100644\tblob\t") for tree in (before, after))
+            or manifest not in changed or "ci/products/sdk_inputs.py" in changed
+            or "gradle/release/product-signing-keys.json" in changed
+            or any(path.startswith("gradle/release/keys/") for path in changed)):
+        return environ
+    other = tuple(path for path in changed if path != manifest)
+    if any(phase_inventory_paths(other, phase) for phase in PHASE_INSTANCE_IDS):
+        return environ
+    left, right = (git_regular_blob_bytes(root, rev, manifest, max_bytes=1024**2) for rev in revisions)
+    checksum = re.compile(rb'(?m)^([ \t]*checksum: ")[0-9a-f]{64}"$')
+    a, b = (checksum.subn(rb'\1"', body) for body in (left, right))
+    if left == right or a != b or a[1] != 1:
+        return environ
+    # completed_validation_recovery checks this exact caller pin against the
+    # signed source, re-observes the upload and checks the Runtime/Contract join.
+    return {**environ, key: str(Path(policy).with_name("retained-sdk-inputs-source.json"))}
+
+
 @contextmanager
 def _parity_context_inputs(verified, plan, plan_bytes, state, *, root, environ,
                            sdk_validation_tooling, sdk_original_workflow_sha):
@@ -698,7 +742,8 @@ def _parity_context_inputs(verified, plan, plan_bytes, state, *, root, environ,
         from sdk_native_metadata_workflow import completed_validation_recovery
         recovery = completed_validation_recovery(verified.completed_frozen,
             {**verified.rebased_request, **records}, sdk_validation_tooling,
-            product_reuse._apple_package_origin(plan, root, sdk_original_workflow_sha, environ))
+            product_reuse._apple_package_origin(plan, root, sdk_original_workflow_sha,
+                _parity_native_environment(verified, root, environ)))
         if recovery is None:
             raise ValueError("Parity lacks authenticated native recovery authority")
         from products.plan import sdk_validation_dependencies

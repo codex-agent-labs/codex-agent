@@ -99,9 +99,17 @@ class SdkWorkflowTest(unittest.TestCase):
     def test_exact_campaign_109_extension(self):
         from products.inventory import sha256_bytes
         data = Path(__file__).parent / "data"
-        current = (data / "requalified-sdk-completed-resume.json").read_bytes()
+        current = (data / "requalified-sdk-completed-resume-x8.json").read_bytes()
         self.assertEqual("sha256:cd06e161bfcc9cfe39a2de54ed44633b00e7cac61b8770bebb21f5dd2cf1b31f", sha256_bytes(current))
         self.assertEqual("sha256:cfd06583a1d3f05aaef8b2b66bb14b050bae96f89e40bd34b22fa83880018c78", sha256_bytes((data / "requalified-sdk-completed-resume-x7.json").read_bytes()))
+        self.assertEqual(61, len(json.loads(current)["completedPhases"]))
+
+    def test_exact_campaign_110_extension(self):
+        from products.inventory import sha256_bytes
+        data = Path(__file__).parent / "data"
+        current = (data / "requalified-sdk-completed-resume.json").read_bytes()
+        self.assertEqual("sha256:fc18104d15ef18c2d682f27c2a30bcf9cd31aa0a25963c09ee7356b2f764aef7", sha256_bytes(current))
+        self.assertEqual("sha256:cd06e161bfcc9cfe39a2de54ed44633b00e7cac61b8770bebb21f5dd2cf1b31f", sha256_bytes((data / "requalified-sdk-completed-resume-x8.json").read_bytes()))
         self.assertEqual(61, len(json.loads(current)["completedPhases"]))
 
     def test_current_completion_extends_campaign_100_with_campaign_104_phases(self):
@@ -325,6 +333,68 @@ class SdkWorkflowTest(unittest.TestCase):
                     files = workflow._completed_apple_parity_files(verified, destination, token="fixture")
                     self.assertEqual({"swift-parity.json", "objective-c-parity.json"}, set(files))
                     self.assertTrue(all(path.read_bytes() == raw for path in files.values()))
+
+    def test_parity_native_recovery_after_swift_checksum_rebuild(self):
+        # 110b: both pins provisioned, generic source export deliberately blank.
+        # Use the real native recovery through the first selected envelope lookup.
+        from products import inventory
+        from reuse_qualification import CompletedFrozenReuse
+        base = "a" * 40
+        source = {"producer": {"commit": base}}
+        policy = self.root / "completed-reuse-policy.json"
+        policy.write_bytes(workflow.canonical_json_bytes({"requalificationBaseline": base}))
+        caller = self.root / "retained-sdk-inputs-source.json"
+        caller.write_bytes(workflow.canonical_json_bytes(source))
+        key = "CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE"
+        env = {key: "", "CODEX_AGENT_COMPLETED_REUSE_POLICY": str(policy),
+               "CODEX_AGENT_SDK_RUNTIME_VALIDATION_AUTHORIZATION": '{"fixture":"runtime"}'}
+        tooling = dict(evidence=None, publicKey=None, javaExecutable=None,
+                       requiredTrustDomain="release", keyring=None, keysDirectory=None)
+        rows = [dict(state="retained", receiptSha256="sha256:" + "1" * 64,
+                     **{k: getattr(i, k) for k in workflow.product_reuse._IDENTITY_KEYS})
+                for i in workflow.PHASE_INSTANCE_IDS]
+        cap = object.__new__(CompletedFrozenReuse)
+        verified = SimpleNamespace(prior={"phases": rows}, sources=set(workflow.PHASE_INSTANCE_IDS),
+            rebased_request=dict(repositoryRevision=self.revision, versions={"sdk": "0.8.0"}),
+            completed_frozen=cap)
+        manifests = {rev: b'  checksum: "' + rev[0].encode() * 64 + b'"\n' for rev in (base, self.revision)}
+        extra = {}
+        def entries(root, rev):
+            return {"Package.swift": "100644\tblob\t" + rev + "\tPackage.swift",
+                    **(extra if rev == self.revision else {})}.items()
+        def verify(environment, expected):
+            with self.assertRaisesRegex(ValueError, expected), workflow.verification_session():
+                with workflow._parity_context_inputs(verified, self.plan, self.plan.read_bytes(),
+                        self.state, root=self.repository, environ=environment,
+                        sdk_validation_tooling=tooling, sdk_original_workflow_sha=self.revision):
+                    self.fail("No actual host objects in fixture")
+        with ExitStack() as stack:
+            for name, result in (("check_request", None), ("check_consumer", None),
+                    ("_values", ({}, {})), ("envelope", None),
+                    ("sdk_original", {"spec": {"sdkInputs": {"source": source, "runtimeSource": {}}}})):
+                stack.enter_context(patch.object(CompletedFrozenReuse, name, return_value=result))
+            stack.enter_context(patch.object(workflow.product_reuse, "_consumer", return_value={"producer": {}}))
+            stack.enter_context(patch.object(workflow.product_reuse, "_retained_sdk_handoffs", return_value=[]))
+            stack.enter_context(patch.object(inventory, "tree_entries", side_effect=entries))
+            stack.enter_context(patch.object(inventory, "git_regular_blob_bytes",
+                side_effect=lambda root, rev, path, **kw: manifests[rev]))
+            missing = "Parity lacks authenticated native recovery authority"
+            # The next gate still requires the selected, authenticated host.
+            verify(env, "Parity lacks an authenticated selected native host")
+            self.assertEqual("", env[key])
+            verify({k: v for k, v in env.items() if k != key}, missing)
+            verify(dict(env, CODEX_AGENT_SDK_RUNTIME_VALIDATION_AUTHORIZATION=""), missing)
+            for path in ("settings.gradle.kts", "ci/products/sdk_inputs.py", "gradle/release/keys/test"):
+                extra[path] = "changed"
+                verify(env, missing)
+                extra.clear()
+            manifests[self.revision] += b"other change"
+            verify(env, missing)
+            verify({**env, key: str(caller)}, "Parity lacks an authenticated selected native host")
+            manifests[self.revision] = manifests[base].replace(b"a", b"b")
+            caller.write_bytes(workflow.canonical_json_bytes({"artifactId": 99}))
+            for path in ("", str(caller)):
+                verify({**env, key: path}, "Native SDK recovery input source differs from caller policy")
 
     def test_compact_parity_borrows_qualified_categories_for_entire_consumer_lifetime(self):
         from products.restore import _VERIFICATION_SESSION
