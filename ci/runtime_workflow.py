@@ -537,6 +537,8 @@ def main(argv=None):
                         **({"state_wave": args.state_wave} if args.state_wave is not None else {}),
                         **tooling, **apple_policy, **admissions, **semantic)
     except (ValueError, OSError) as error:
+        from products.gradle_bootstrap import report_referenced_logs
+        report_referenced_logs(str(error))
         parser.error(str(error))
     return 0
 

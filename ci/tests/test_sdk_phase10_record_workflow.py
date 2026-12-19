@@ -10,6 +10,7 @@ import textwrap
 import unittest
 
 from ci.products.inventory import sha256_bytes
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,7 +19,7 @@ WORKFLOW = ROOT / ".github/workflows/sdk-phase10-later-record.yml"
 
 class SdkPhase10RecordWorkflowTest(unittest.TestCase):
     def test_precheckout_rejects_untrusted_ref_and_output_injection(self):
-        source = WORKFLOW.read_text(encoding="utf-8")
+        source = collapse(WORKFLOW.read_text(encoding="utf-8"))
         approval = source.split("      - name: Require independently approved SDK control and index before checkout\n", 1)[1].split(
             "      - name: Check out reviewed verifier and signer\n", 1)[0]
         script = textwrap.dedent(approval.split("        run: |\n", 1)[1])
@@ -45,7 +46,7 @@ class SdkPhase10RecordWorkflowTest(unittest.TestCase):
                     output.unlink()
 
     def test_dispatch_pins_child_and_isolates_merge_gate(self):
-        caller = WORKFLOW.with_name("ci.yml").read_text(encoding="utf-8")
+        caller = collapse(WORKFLOW.with_name("ci.yml").read_text(encoding="utf-8"))
         child = caller.split("  sdk-phase10-record:\n", 1)[1].split("\n  merge-gate:", 1)[0]
         self.assertIn("inputs.purpose == 'sdk-phase10-record'", child)
         from ci.tests.test_reviewed_workflow_publication import publication
@@ -75,7 +76,7 @@ class SdkPhase10RecordWorkflowTest(unittest.TestCase):
                              (changed, result.stderr))
 
     def test_protected_replay_precedes_token_free_signing(self):
-        source = WORKFLOW.read_text(encoding="utf-8")
+        source = collapse(WORKFLOW.read_text(encoding="utf-8"))
         self.assertIn("environment: product-attestation", source)
         self.assertIn("CODEX_AGENT_SDK_PHASE10_CONTROL_APPROVED_SHA256", source)
         self.assertIn("CODEX_AGENT_SDK_INDEX_APPROVED_SHA256", source)
@@ -99,7 +100,7 @@ class SdkPhase10RecordWorkflowTest(unittest.TestCase):
             "      - name: Sign only the preapproved index", 1)[0])
 
     def test_upload_is_signed_pair_only(self):
-        source = WORKFLOW.read_text(encoding="utf-8")
+        source = collapse(WORKFLOW.read_text(encoding="utf-8"))
         upload = source.split("      - name: Upload exact signed pair", 1)[1]
         self.assertIn("path: ${{ runner.temp }}/sdk-signed-index", upload)
         self.assertIn("overwrite: false", upload)

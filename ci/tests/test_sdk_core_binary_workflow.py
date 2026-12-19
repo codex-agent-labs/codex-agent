@@ -65,7 +65,9 @@ class SdkCoreBinaryWorkflowTest(unittest.TestCase):
                                         ("10", original, False), ("10", {}, True)):
             with self.subTest(wave=wave, outputs=bool(outputs)), tempfile.TemporaryDirectory() as temporary:
                 output = Path(temporary) / "github-output"
-                needs = {"sdk-core-binary": {"outputs": outputs},
+                needs = {"sdk-core-binary": {"result": "success" if outputs else "skipped", "outputs": outputs},
+                         "sdk-core-binary-retry-1": {"result": "skipped", "outputs": {}},
+                         "sdk-core-binary-retry-2": {"result": "skipped", "outputs": {}},
                          "sdk-checkpoint-11": {"result": "skipped", "outputs": {}}}
                 selected = {"artifact_id": "52", "artifact_digest": "sha256:" + "b" * 64,
                             "state_wave": "0", "sdk_state_wave": wave}

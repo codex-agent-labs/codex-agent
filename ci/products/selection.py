@@ -242,6 +242,7 @@ _CONTROL_ONLY_FILES = frozenset({
     "ci/producer_scope.py",  # Durable reuse scope (T1-T6); admission control, never a payload producer.
     "ci/sdk_parity_reuse.py",  # Exact-input parity reuse discovery; proposes, never admits.
     "ci/completed_sdk_reuse.py",
+    "ci/in_run_package_completion.py",  # Same-attempt iOS package completion; admission control only.
     ".github/workflows/approved-reuse.yml",
     ".github/workflows/reuse-qualification.yml",
     ".github/actions/resolve-product-publication/action.yml",
@@ -941,6 +942,7 @@ def _control_selection(path: str) -> set[PhaseInstanceId] | None:
         ".github/workflows/promote.yml": set(ALL_METADATA),
         ".github/workflows/publish.yml": set(ALL_METADATA),
         ".github/workflows/release-candidate.yml": set(ALL_METADATA),
+        ".github/workflows/cache-warm.yml": set(),  # Strict-verified dependency cache only, never product bytes.
     }
     if path in workflows:
         return workflows[path]
@@ -1262,6 +1264,8 @@ def _classify(path: str) -> set[PhaseInstanceId] | None:
         return _runtime(("node-js",))
     if path == "runtime/gradle/kotlin-js-store/wasm/package-lock.json":
         return _runtime(("node-wasm",))
+    if _is_prefix(path, "runtime/gradle/kotlin-js-store/wasm-tooling/"):
+        return _runtime(("node-wasm",))  # wasmJsNodeTest tooling lock
     if path == "gradle/kotlin-js-store/package-lock.json":
         return _runtime(("node-js",))
     if path == "gradle/kotlin-js-store/wasm/package-lock.json":

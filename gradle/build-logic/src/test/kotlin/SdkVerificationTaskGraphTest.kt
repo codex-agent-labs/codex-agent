@@ -414,6 +414,7 @@ class SdkVerificationTaskGraphTest {
         .withArguments(
             *tasks,
             "--gradle-user-home", cachedGradleUserHome,
+            "--offline",
             "-PcodexAgent.sdkCanonicalApiReport=${root.resolve("canonical-api.json")}",
             "-PcodexAgent.sdkCanonicalCoverageReceipt=${root.resolve("canonical-coverage.json")}",
             "--configuration-cache",

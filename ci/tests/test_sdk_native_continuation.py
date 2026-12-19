@@ -381,5 +381,15 @@ class NativeStateSelectionTest(unittest.TestCase):
                 routing.select_native_state({}, stage=stage)
 
 
+class CollectorRoutingTest(unittest.TestCase):
+    def test_routing_reads_the_collection_plan_even_when_capture_defers(self):
+        from pathlib import Path
+        action = (Path(__file__).resolve().parents[2] / ".github/actions/collect-runtime-wave/action.yml").read_text()
+        collect, routing_step = action.split("    - id: routing\n")
+        directory, = [line.split(": ", 1)[1] for line in collect.splitlines() if line.strip().startswith("PLAN_DIRECTORY:")]
+        self.assertIn('--capture-plan "$PLAN_DIRECTORY/impact-plan.json"', collect)
+        self.assertIn("        PLAN_PATH: " + directory + "/impact-plan.json\n", routing_step.split("      run:", 1)[0])
+
+
 if __name__ == "__main__":
     unittest.main()

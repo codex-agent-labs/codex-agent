@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,7 +35,7 @@ class SdkFamilyActionsTest(unittest.TestCase):
             "sdk-native-metadata-worker": "sdk-worker",
         }.items():
             with self.subTest(action=action):
-                source = (ROOT / ".github/actions" / action / "action.yml").read_text()
+                source = collapse((ROOT / ".github/actions" / action / "action.yml").read_text())
                 block = source.split("        path: |\n", 1)[1].split("        if-no-files-found:", 1)[0]
                 self.assertEqual([
                     f"build/{directory}/shard", f"build/{directory}/worker/execution.json",
@@ -44,8 +45,8 @@ class SdkFamilyActionsTest(unittest.TestCase):
                 ], [line.strip() for line in block.splitlines()])
 
     def setUp(self):
-        self.capture = (ROOT / ".github/actions/capture-runtime-state/action.yml").read_text()
-        self.collect = (ROOT / ".github/actions/collect-runtime-wave/action.yml").read_text()
+        self.capture = collapse((ROOT / ".github/actions/capture-runtime-state/action.yml").read_text())
+        self.collect = collapse((ROOT / ".github/actions/collect-runtime-wave/action.yml").read_text())
         self.shell = shutil.which("bash")
         self.assertIsNotNone(self.shell, "Composite routing tests require the repository's Bash shell")
 
@@ -113,7 +114,7 @@ class SdkFamilyActionsTest(unittest.TestCase):
         capture = {**worker, "GITHUB_JOB": "sdk-collect-18", "PREFLIGHT_WAVE": "18"}
         collect = {"PRODUCT": "sdk", "SDK_FAMILY": "android-metadata", "WAVE": "18",
                    "SDK_STATE_WAVE": "17", "GITHUB_JOB": "sdk-collect-18",
-                   "CHECKPOINT_CONTROLS": "true"}
+                   "CHECKPOINT_CONTROLS": "true", "CORE_METADATA_REPLAY": '{"kind":"core"}'}
         for name, selected in (("capture", worker), ("capture", capture), ("collect", collect),
                                ("collect", {**collect, "CAPTURE_DEFERRED": "true"})):
             with self.subTest(action=name, selected=selected):
@@ -129,6 +130,8 @@ class SdkFamilyActionsTest(unittest.TestCase):
                 self.assertNotIn("--token", args)
                 if name == "collect":
                     self.assertIn("--checkpoint-controls", args)
+                    # The signed checkpoint carries Core metadata; a second replay would compete with it.
+                    self.assertNotIn("--core-metadata-replay", args)
                     self.assertEqual(2, len(self.invocations))
                     if selected.get("CAPTURE_DEFERRED") == "true":
                         self.assertNotIn("--input-root", args)

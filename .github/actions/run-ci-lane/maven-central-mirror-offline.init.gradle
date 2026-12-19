@@ -1,0 +1,32 @@
+// Offline-only view for builds that follow the strictly verified, mirrored root prefetch (root-dependency-prefetch.sh).
+// It reads Maven Central's mirror first, as the prefetch did, and Maven Central itself only after it. Gradle keys
+// cached metadata by repository URL and takes a component's files only from the repository whose metadata it used.
+// A restored runner cache can hold Central-keyed metadata without the files (S85 try 4, job 148373172924: linuxX64
+// klibs "No cached version available for offline mode"), so Central must never be read before the mirror.
+// It runs only in offline builds: it never fetches and changes nothing online.
+if (!gradle.startParameter.offline) {
+    return
+}
+def central = 'https://repo.maven.apache.org/maven2'
+def mirror = new URI('https://maven-central.storage-download.googleapis.com/maven2/')
+def fallback = 'mavenCentralAfterMirrorOffline'
+def view = { handler ->
+    handler.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).whenObjectAdded { repository ->
+        if (repository.name != fallback && repository.url.toString().replaceAll('/+$', '') == central) {
+            repository.url = mirror
+            handler.maven {
+                name = fallback
+                url = new URI(central + '/')
+            }
+        }
+    }
+}
+beforeSettings { settings ->
+    view(settings.buildscript.repositories)
+    view(settings.pluginManagement.repositories)
+    view(settings.dependencyResolutionManagement.repositories)
+}
+allprojects { project ->
+    view(project.buildscript.repositories)
+    view(project.repositories)
+}

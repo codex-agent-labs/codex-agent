@@ -54,7 +54,23 @@ jobs:
             printf 'source_sha=%s\n' "$source_sha"
             printf 'validation_sha=%s\n' "$validation_sha"
           } >> "$GITHUB_OUTPUT"
-      - name: Check out the exact landed tag
+      - id: checkout-1
+        continue-on-error: true
+        name: Check out the exact landed tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          path: landed-source
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-1 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-1-retry
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        name: Check out the exact landed tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -69,14 +85,48 @@ jobs:
           git -C landed-source fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
           git -C landed-source merge-base --is-ancestor "$GITHUB_SHA" origin/main
           test -z "$(git -C landed-source status --porcelain --untracked-files=no)"
-      - name: Check out reviewed verifier at its independently pinned source
+      - id: checkout-2
+        continue-on-error: true
+        name: Check out reviewed verifier at its independently pinned source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.authority.outputs.source_sha }}
           fetch-depth: 0
           persist-credentials: false
           path: trusted-source
-      - name: Check out original validated Runtime source as data
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-2 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-2-retry
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        name: Check out reviewed verifier at its independently pinned source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.authority.outputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: trusted-source
+      - id: checkout-3
+        continue-on-error: true
+        name: Check out original validated Runtime source as data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.authority.outputs.validation_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: validation-source
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-3.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-3 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-3-retry
+        if: ${{ !cancelled() && steps.checkout-3.outcome == 'failure' }}
+        name: Check out original validated Runtime source as data
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.authority.outputs.validation_sha }}
@@ -112,7 +162,27 @@ jobs:
             --landed-repository landed-source \
             --pgp-public-key "$RUNNER_TEMP/runtime-candidate-pgp.asc" \
             --destination "$RUNNER_TEMP/runtime-candidate"
-      - name: Retain only the verified unchanged candidate bytes
+      - id: upload-artifact-1
+        name: Retain only the verified unchanged candidate bytes
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-agent-runtime-candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-candidate
+          if-no-files-found: error
+          include-hidden-files: true
+          overwrite: false
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-1-retry
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        name: Retain only the verified unchanged candidate bytes
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: codex-agent-runtime-candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}

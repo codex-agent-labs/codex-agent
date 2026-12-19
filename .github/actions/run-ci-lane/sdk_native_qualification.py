@@ -40,9 +40,11 @@ def _acquire_original_revision(repository, producer):
         tree = product_reuse._git_value(repository, "--no-replace-objects", "rev-parse", revision + "^{tree}")
     except ValueError:
         try:
-            subprocess.run(["git", "--no-replace-objects", "-C", str(repository), "fetch",
-                "--no-tags", "--depth=1", "https://github.com/codex-agent-labs/codex-agent.git", revision],
-                check=True, capture_output=True, timeout=120)
+            # One fixed public commit, then its exact tree below: transport failures retry (S93).
+            product_reuse._fetch_pinned_commit(lambda: subprocess.run(
+                ["git", "--no-replace-objects", "-C", str(repository), "fetch",
+                 "--no-tags", "--depth=1", "https://github.com/codex-agent-labs/codex-agent.git", revision],
+                check=True, capture_output=True, timeout=120))
         except (OSError, subprocess.SubprocessError) as error:
             raise ValueError("Apple authenticated original source acquisition failed") from error
         tree = product_reuse._git_value(repository, "--no-replace-objects", "rev-parse", revision + "^{tree}")

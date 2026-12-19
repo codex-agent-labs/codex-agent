@@ -16,6 +16,20 @@ import reuse
 
 
 class RecoveryGetRetryTest(unittest.TestCase):
+    def test_android_evidence_downloads_retry_transport_only(self):
+        import sdk_android_evidence_capture
+        import sdk_android_firebase_capture
+        artifact = dict(archive_download_url="https://api.github.com/artifact/zip",
+                        digest="sha256:" + hashlib.sha256(b"ok").hexdigest())
+        for module in (sdk_android_evidence_capture, sdk_android_firebase_capture):
+            with self.subTest(module=module), mock.patch.object(reuse, "api_request",
+                    side_effect=[TimeoutError(), b"ok", b"bad"]) as read, mock.patch.object(recovery.time, "sleep") as sleep:
+                self.assertEqual(b"ok", module.download_artifact(artifact, "token"))
+                with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                    module.download_artifact(artifact, "token")
+                self.assertEqual(3, read.call_count)
+                sleep.assert_called_once_with(1)
+
     def test_metadata_retries_only_failed_page_and_retains_exact_request(self):
         prefix = [{'id': number} for number in range(100)]
         calls = []
@@ -36,7 +50,7 @@ class RecoveryGetRetryTest(unittest.TestCase):
         self.assertEqual([mock.call(1), mock.call(2), mock.call(4), mock.call(8)], sleep.call_args_list)
 
     def test_metadata_retry_budget_is_bounded_and_denials_still_fail_immediately(self):
-        for status, attempts in ((502, 8), (401, 1), (403, 1), (404, 1)):
+        for status, attempts in ((502, 12), (401, 1), (403, 1), (404, 1)):
             with self.subTest(status=status), \
                     mock.patch('runtime_reference_transport.reuse.api_json') as request, \
                     mock.patch.object(recovery.time, 'sleep') as sleep:
@@ -46,8 +60,73 @@ class RecoveryGetRetryTest(unittest.TestCase):
                     recovery.api_json('https://api.github.com/repos/a/b/actions/jobs', 'exact-token')
                 caught.exception.close()
                 self.assertEqual(attempts, request.call_count)
-                self.assertEqual([mock.call(delay) for delay in (1, 2, 4, 8, 16, 30, 30)]
-                                 if attempts == 8 else [], sleep.call_args_list)
+                self.assertEqual([mock.call(delay) for delay in (1, 2, 4, 8, 16, 30, 30, 60, 120, 180, 300)]
+                                 if attempts == 12 else [], sleep.call_args_list)
+
+    def secondary_limited(self, errors, *, final=None):
+        """Retried api_json against a sequence of errors, then ``final`` (or raise)."""
+        responses = list(errors)
+        def request(url, token):
+            if responses:
+                raise responses.pop(0)
+            return final
+        with mock.patch('runtime_reference_transport.reuse.api_json', side_effect=request) as call, \
+                mock.patch.object(recovery, '_uniform', return_value=0.0), \
+                mock.patch.object(recovery.time, 'sleep') as sleep:
+            try:
+                result = recovery.api_json('https://api.github.com/repos/a/b/actions/runs/1', 'exact-token')
+            except urllib.error.HTTPError as error:
+                error.close()
+                result = error
+        return result, call.call_count, [args.args[0] for args in sleep.call_args_list]
+
+    @staticmethod
+    def limited(status, url='https://api.github.com/repos/a/b/actions/runs/1', **headers):
+        return urllib.error.HTTPError(url, status, 'limited', headers, io.BytesIO(b'private body'))
+
+    def test_secondary_rate_limit_backs_off_and_is_bounded(self):
+        result, calls, sleeps = self.secondary_limited([self.limited(429) for _ in range(2)], final={'ok': 1})
+        self.assertEqual(({'ok': 1}, 3, [60.0, 120.0]), (result, calls, sleeps))
+        result, calls, sleeps = self.secondary_limited([self.limited(429) for _ in range(9)])
+        self.assertIsInstance(result, urllib.error.HTTPError)
+        self.assertEqual((4, [60.0, 120.0, 240.0]), (calls, sleeps))
+
+    def test_secondary_rate_limit_honours_bounded_retry_after(self):
+        for status in (429, 403):
+            with self.subTest(status=status):
+                result, calls, sleeps = self.secondary_limited(
+                    [self.limited(status, **{'retry-after': '37'})], final={'ok': 1})
+                self.assertEqual(({'ok': 1}, 2, [37.0]), (result, calls, sleeps))
+        for headers in ({'retry-after': '301'}, {'retry-after': 'soon'}):
+            with self.subTest(headers=headers):
+                result, calls, sleeps = self.secondary_limited([self.limited(429, **headers)], final={'ok': 1})
+                self.assertIsInstance(result, urllib.error.HTTPError)
+                self.assertEqual((1, []), (calls, sleeps))
+
+    def test_secondary_rate_limit_requires_the_github_api_origin(self):
+        for url in ('https://example.com/repos/a/b', 'http://api.github.com/repos/a/b'):
+            with self.subTest(url=url):
+                result, calls, sleeps = self.secondary_limited([self.limited(429, url=url)], final={'ok': 1})
+                self.assertIsInstance(result, urllib.error.HTTPError)
+                self.assertEqual((1, []), (calls, sleeps))
+
+    def test_secondary_rate_limit_covers_a_bare_429_from_signed_github_transport_hosts(self):
+        # S50: artifact bytes come from signed redirects that also answer 429.
+        for url in ('https://productionresultssa7.blob.core.windows.net/actions-results/a?sig=x',
+                    'https://pipelines.actions.githubusercontent.com/a'):
+            with self.subTest(url=url):
+                result, calls, sleeps = self.secondary_limited([self.limited(429, url=url)], final={'ok': 1})
+                self.assertEqual(({'ok': 1}, 2, [60.0]), (result, calls, sleeps))
+        for url, status in (('https://productionresultssa7.blob.core.windows.net/a', 403),
+                            ('https://blob.core.windows.net.example.com/a', 429),
+                            ('http://productionresultssa7.blob.core.windows.net/a', 429),
+                            ('https://user@productionresultssa7.blob.core.windows.net/a', 429),
+                            ('https://productionresultssa7.blob.core.windows.net:8443/a', 429)):
+            with self.subTest(url=url, status=status):
+                result, calls, sleeps = self.secondary_limited(
+                    [self.limited(status, url=url, **{'retry-after': '5'})], final={'ok': 1})
+                self.assertIsInstance(result, urllib.error.HTTPError)
+                self.assertEqual((1, []), (calls, sleeps))
 
     @staticmethod
     def exhausted(reset, url='https://api.github.com/repos/a/b/actions/runs/1', **extra):

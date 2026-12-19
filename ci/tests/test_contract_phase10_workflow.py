@@ -9,6 +9,7 @@ import textwrap
 import unittest
 
 from ci.products.inventory import canonical_json_bytes, sha256_bytes
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,7 +19,7 @@ LATER = ROOT / ".github/workflows/contract-phase10-later-record.yml"
 
 class ContractPhase10WorkflowTests(unittest.TestCase):
     def test_original_job_uploads_only_exact_product_bytes(self):
-        workflow = UPLOAD.read_text(encoding="utf-8")
+        workflow = collapse(UPLOAD.read_text(encoding="utf-8"))
         self.assertIn("remote_build_authorized == 'true'", workflow)
         self.assertIn("github.event_name != 'workflow_dispatch'", workflow)
         self.assertIn("name: codex-agent-contract-phase10-maven-", workflow)
@@ -27,7 +28,7 @@ class ContractPhase10WorkflowTests(unittest.TestCase):
         self.assertNotIn("  record:\n", workflow)
 
     def test_later_gate_rejects_unapproved_or_noncanonical_control(self):
-        workflow = LATER.read_text(encoding="utf-8")
+        workflow = collapse(LATER.read_text(encoding="utf-8"))
         step = workflow.split("      - name: Require independently approved completed-run control before checkout\n", 1)[1]
         script = textwrap.dedent(step.split("        run: |\n", 1)[1].split(
             "      - name: Check out protected reviewed verifier and signer\n", 1,
@@ -73,7 +74,7 @@ class ContractPhase10WorkflowTests(unittest.TestCase):
                     output.unlink()
 
     def test_later_record_signs_only_after_exact_original_observation(self):
-        workflow = LATER.read_text(encoding="utf-8")
+        workflow = collapse(LATER.read_text(encoding="utf-8"))
         self.assertIn("environment: product-attestation", workflow)
         self.assertIn('--original-run-id "$ORIGINAL_RUN_ID" --original-run-attempt "$ORIGINAL_RUN_ATTEMPT"', workflow)
         self.assertIn('--expected-phase11-pins-sha256 "$PINS_SHA256"', workflow)

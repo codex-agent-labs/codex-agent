@@ -67,7 +67,22 @@ jobs:
       sdk_matrix: ${{ steps.capture.outputs.sdk-matrix }}
       sdk_workers_required: ${{ steps.capture.outputs.sdk-workers-required }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-1
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-1 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-1-retry
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -110,14 +125,29 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.sdk-android-binary-plan.outputs.sdk_matrix || '{"include":[]}') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 300
     outputs:
       binary_build_key: ${{ (steps.retained.outputs.artifact_id != '' || steps.binary.outputs.binary-artifact-id != '' || steps.qualified.outputs.binary-artifact-id != '') && matrix.buildKey || '' }}
       binary_original_context: ${{ steps.retained.outputs.original_context || steps.qualified.outputs.binary-original-context || steps.binary.outputs.binary-original-context }}
       binary_artifact_id: ${{ steps.retained.outputs.artifact_id || steps.qualified.outputs.binary-artifact-id || steps.binary.outputs.binary-artifact-id }}
       binary_artifact_sha256: ${{ steps.retained.outputs.artifact_sha256 || steps.qualified.outputs.binary-artifact-sha256 || steps.binary.outputs.binary-artifact-sha256 }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-2
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-2 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-2-retry
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -282,6 +312,7 @@ jobs:
           core14-metadata-receipt-sha256: ${{ fromJSON(inputs.metadataWave).outputs.metadata_receipt_sha256 }}
           core14-metadata-artifact-id: ${{ fromJSON(inputs.metadataWave).outputs.metadata_artifact_id }}
           core14-metadata-artifact-sha256: ${{ fromJSON(inputs.metadataWave).outputs.metadata_artifact_sha256 }}
+          core14-plan: ${{ steps.core14.outputs.plan-path }}
           core14-replay-policy: ${{ steps.core14.outputs.replay-policy }}
           core14-original-context: ${{ steps.core14.outputs.original-context }}
           sdk-validation-tooling: ${{ steps.tooling.outputs.tooling-policy }}
@@ -303,7 +334,22 @@ jobs:
       artifact_digest: ${{ steps.collect.outputs.artifact-sha256 }}
       wave_failed: ${{ steps.collect.outputs.wave-failed }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-3
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-3.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-3 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-3-retry
+        if: ${{ !cancelled() && steps.checkout-3.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -332,6 +378,7 @@ jobs:
         uses: ./.github/actions/collect-runtime-wave
         with:
           plan-directory: ${{ steps.tooling.outputs.plan-directory }}
+          core-metadata-replay: ${{ fromJSON(inputs.metadataWave).outputs.core_replay }}
           product: sdk
           sdk-family: android-binary
           plan-id: ${{ fromJSON(inputs.planOutputs).plan_id }}
@@ -366,7 +413,22 @@ jobs:
       binary_artifact_id: ${{ steps.result.outcome == 'success' && needs.sdk-android-binary.result == 'success' && needs.sdk-android-binary.outputs.binary_artifact_id || '' }}
       binary_artifact_sha256: ${{ steps.result.outcome == 'success' && needs.sdk-android-binary.result == 'success' && needs.sdk-android-binary.outputs.binary_artifact_sha256 || '' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-4
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ fromJSON(inputs.planOutputs).validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-4.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-4 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-4-retry
+        if: ${{ !cancelled() && steps.checkout-4.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0

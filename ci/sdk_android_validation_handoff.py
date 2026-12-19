@@ -122,13 +122,21 @@ def validation_handoff(plan, discovery, state, *, expected_metadata_build_key,
                     or _upstream_record(receipt) not in ready["inputs"]["upstreamArtifacts"]):
                 raise ValueError("Android validation object differs from metadata's exact upstream")
             producer = validate_producer(receipt["producer"], "Original Android validation producer")
+            from ci.sdk_facade_original_inputs import _same_campaign_original
+            same_run = _same_campaign_original(receipt, verified.producer, trusted_workflow_sha, token)
+            if fresh_validation is not None and not same_run:
+                raise ValueError("Fresh Android validation coordinates differ from the selected campaign")
             selected = private / "validation-receipt.json"
             selected.write_bytes(raw)
             unchanged()
+            from sdk_android_upload_locator import historical_validation_origin
+            origin = historical_validation_origin(completed_frozen, receipt, verified.producer, token)
             located = locate_sdk_android_validation_upload(
                 plan, selected, expected_receipt_sha256=record["receiptSha256"],
-                trusted_workflow_sha=trusted_workflow_sha, repository_root=root,
+                trusted_workflow_sha=origin["workflowSha"] if origin else trusted_workflow_sha, repository_root=root,
                 environ=environment, token=token)
+            if origin and located != {"artifact_id": origin["artifactId"], "artifact_sha256": origin["artifactSha256"]}:
+                raise ValueError("Selected Android validation differs from its native original")
             result = {
                 "validation_receipt_sha256": record["receiptSha256"],
                 "validation_artifact_id": located["artifact_id"],
@@ -138,8 +146,10 @@ def validation_handoff(plan, discovery, state, *, expected_metadata_build_key,
             }
             if fresh_validation is not None and result != fresh_validation:
                 raise ValueError("Fresh Android validation coordinates differ from elected original")
+            # A carried job keeps its original attempt even when its pinned
+            # outputs arrived in the fresh-job slot. Do not relabel it.
             result["validation_original_mode"] = (
-                "fresh" if fresh_validation is not None else "retained")
+                "fresh" if fresh_validation is not None and producer == verified.producer else "retained")
             unchanged()
             if selected.read_bytes() != raw:
                 raise ValueError("Selected Android validation receipt changed during lookup")

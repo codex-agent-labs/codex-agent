@@ -18,6 +18,7 @@ import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,12 +34,38 @@ SELECTOR_JOBS = {
 
 class SdkCompletionWorkflowTest(unittest.TestCase):
     def setUp(self):
-        self.source = (ROOT / ".github/workflows/product-validation.yml").read_text()
+        self.source = collapse((ROOT / ".github/workflows/product-validation.yml").read_text())
 
     def job(self, name):
         match = re.search(rf"(?ms)^  {re.escape(name)}:\n.*?(?=^  [a-z][a-z0-9-]*:|\Z)", self.source)
         self.assertIsNotNone(match, "Missing saved workflow job: " + name)
         return match[0]
+
+    def test_s93_every_job_that_replays_apple_validation_is_classified_for_package_recapture(self):
+        # S93: since 2ccb6325 a fresh iOS validation V names its package upload P, and replaying it needs the
+        # caller-pinned package_reference_recapture authority. sdk-catalog and sdk-partial-catalog lacked it and
+        # would have failed only at the end of a ~20 h campaign. A job that prepares the Apple validation policy
+        # replays V, so each one must be reviewed here: it holds the authority in its entry module, or it is
+        # exempt for a stated reason. A new such job fails this test until classified.
+        holders = {
+            "sdk-collect-9": "ci/product_reuse.py", "sdk-collect-10": "ci/product_reuse.py",
+            "sdk-ios-metadata": "ci/sdk_ios_metadata_workflow.py", "sdk-completion": "ci/sdk_completion.py",
+            "sdk-partial-catalog": "ci/sdk_completion.py", "sdk-catalog": "ci/sdk_campaign_catalog_caller.py",
+        }
+        exempt = {
+            "sdk-ios-validation": "produces V; holds its own original package capture",
+            "product-resume": "D55: resumes prior same-PR state at campaign start; needs its own design",
+        }
+        preparing = {name for name in re.findall(r"(?m)^  ([a-z][a-z0-9-]*):\n", self.source)
+                     if "uses: ./.github/actions/prepare-sdk-apple-policy" in self.job(name)}
+        self.assertEqual(set(holders) | set(exempt), preparing)
+        self.assertFalse(set(holders) & set(exempt))
+        for job, module in holders.items():
+            with self.subTest(job=job):
+                self.assertIn("package_reference_recapture(trusted_workflow_sha=", (ROOT / module).read_text())
+        for job in ("sdk-completion", "sdk-partial-catalog", "sdk-catalog"):
+            with self.subTest(token=job):
+                self.assertIn("GITHUB_TOKEN: ${{ github.token }}", self.job(job))
 
     def test_javascript_workers_allow_authenticated_recovery_before_execution(self):
         # Genuine capture exceeded 60 minutes before reaching the key gate.
@@ -354,7 +381,7 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
             self.assertIn(name + ": ${{ steps.completion.outputs." + output + " }}", job)
         self.assertIn("GITHUB_TOKEN: ${{ github.token }}", completion)
         self.assertIn("if: steps.tooling.outputs.plan-directory == ''", job)
-        action = (ROOT / ".github/actions/hydrated-evidence-cache/action.yml").read_text()
+        action = collapse((ROOT / ".github/actions/hydrated-evidence-cache/action.yml").read_text())
         for output in ("complete", "phaseCount", "fullReuse"):
             self.assertIn("  " + output + ":\n", action)
 
@@ -536,13 +563,13 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
 
 
     def parity_step(self, marker):
-        source = (ROOT / ".github/workflows/sdk-binding-parity.yml").read_text()
+        source = collapse((ROOT / ".github/workflows/sdk-binding-parity.yml").read_text())
         matches = [part for part in re.split(r"(?m)^      - ", source) if part.startswith(marker + "\n")]
         self.assertEqual(1, len(matches), marker)
         return matches[0]
 
     def test_hosted_parity_wiring_selects_only_explicit_complete_imported_reuse(self):
-        source = (ROOT / ".github/workflows/sdk-binding-parity.yml").read_text()
+        source = collapse((ROOT / ".github/workflows/sdk-binding-parity.yml").read_text())
         self.assertIn("reuseCompletedParity:\n        type: boolean\n        default: false", source)
         self.assertIn("sdk-parity: ${{ inputs.reuseCompletedParity }}", source)
         self.assertNotIn("parityPolicy:", source)
@@ -557,9 +584,9 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
                       self.parity_step("id: upload"))
         self.assertIn("plan-directory: ${{ runner.temp }}/sdk-parity-plan", self.parity_step("id: capture"))
         self.assertIn("path: ${{ runner.temp }}/sdk-parity-plan", source)
-        parent_source = (ROOT / ".github/workflows/product-validation.yml").read_text()
+        parent_source = collapse((ROOT / ".github/workflows/product-validation.yml").read_text())
         self.assertRegex(parent_source, r"reuseCompletedParity:\n        description: [^\n]+\n        type: boolean\n        default: false")
-        caller = (ROOT / ".github/workflows/ci.yml").read_text()
+        caller = collapse((ROOT / ".github/workflows/ci.yml").read_text())
         caller_selection = re.search(r"reuseCompletedParity: \$\{\{ (.*?) \}\}", caller)[1]
         for value in ("", "false", "true", "TRUE", "unknown"):
             # GitHub string comparisons ignore case; this evaluates only the saved Boolean selector.
@@ -677,7 +704,7 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
                         self.assertIn('artifact_run_id=100\n', output.read_text())
 
     def test_acceptance_only_disables_product_jobs_and_keeps_real_control_checks(self):
-        caller = (ROOT / '.github/workflows/ci.yml').read_text()
+        caller = collapse((ROOT / '.github/workflows/ci.yml').read_text())
         for setting in ('runtimeRecoveryOnly: false',
                         "sdkRecoveryOnly: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:sdk-recovery') && !contains(github.event.pull_request.labels.*.name, 'ci:tooling-only') }}",
                         "fullReuseAcceptanceOnly: false"):
@@ -687,7 +714,8 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
                    'plan', 'contract-validation',
                    'product-resume', 'sdk-completion-full-reuse', 'sdk-parity', 'merge-gate'}
         jobs = re.findall(r'(?m)^  ([a-z][a-z0-9-]*):$', self.source.split('\njobs:\n', 1)[1])
-        self.assertEqual(116, len(jobs))
+        # 9.5.1 retired the product and desktop jobs; D70 added 3 workers x 2 repeats x (selector, worker).
+        self.assertEqual(126, len(jobs))
         for name in jobs:
             condition = self.job(name).split('    if:', 1)[1].split('\n    ', 1)[0]
             # The leading conjunction short-circuits even an always() producer.
@@ -830,8 +858,9 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
             'needs.plan.outputs.native_wrappers': 'true', 'selected_completion.outputs.complete': 'true',
             'selected_completion.outputs.phase_count': '62', 'selected_completion.outputs.full_reuse': 'true',
             'selected_completion.outputs.artifact_id': '123', 'selected_completion.outputs.artifact_digest': 'sha256:' + 'a' * 64}
-        def evaluate(values):
-            expression = condition.replace('always()', 'True').replace('needs.*.result', repr(['success', 'skipped']))
+        def evaluate(values, outcomes=('success', 'skipped'), cancelled=False):
+            expression = condition.replace('always()', 'True').replace('needs.*.result', repr(outcomes))
+            expression = expression.replace('cancelled()', repr(cancelled))
             for key in sorted(values, key=len, reverse=True):
                 expression = expression.replace(key, repr(values[key]))
             expression = re.sub(r'!(?!=)', ' not ', expression).replace('&&', ' and ').replace('||', ' or ')
@@ -859,13 +888,87 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
             condition = failed
             self.assertFalse(evaluate(ordinary))
             condition = previous
+        recovery = {**ordinary, 'inputs.sdkRecoveryOnly': True, 'inputs.sdkCheckpoints': True,
+                    'selected_completion.outputs.phase_count': '62', 'needs.sdk-completion.outputs.checkpoint': 'c18',
+                    'needs.sdk-completion.outputs.recovered_workers': 'true',
+                    'needs.sdk-native-wrappers.result': 'skipped', 'needs.consumers.result': 'skipped',
+                    'needs.sdk-completion-full-reuse.result': 'skipped'}
+        # Clean runs have unused requests. Only the cancellation exception needs positive recovery proof.
+        self.assertIn('always()', condition)
+        self.assertTrue(evaluate(recovery, ('success', 'cancelled')))
+        self.assertFalse(evaluate(recovery, ('success', 'cancelled'), cancelled=True))
+        self.assertFalse(evaluate(recovery, ('failure', 'cancelled')))
+        for proof in ('', 'false', 'failure', 'skipped', 'cancelled'):
+            clean = {**recovery, 'needs.sdk-completion.outputs.recovered_workers': proof}
+            self.assertTrue(evaluate(clean, ('skipped', 'success')))
+            self.assertFalse(evaluate(clean, ('success', 'cancelled')))
+        for key, value in (('inputs.sdkRecoveryOnly', False), ('inputs.fullReuseAcceptanceOnly', True),
+                           ('inputs.sdkCheckpoints', False), ('needs.sdk-completion.outputs.checkpoint', ''),
+                           ('selected_completion.outputs.phase_count', '61'),
+                           ('needs.sdk-native-wrappers.result', 'cancelled'), ('needs.consumers.result', 'cancelled'),
+                           ('needs.sdk-completion-full-reuse.result', 'cancelled')):
+            self.assertFalse(evaluate({**recovery, key: value}, ('cancelled',)))
         self.assertIn('sdk-native-wrappers', self.job('sdk-parity').split('    needs:', 1)[1].split('    uses:', 1)[0])
         quality = self.job('sdk-native-wrappers')
         self.assertIn("needs.workflow-lint.result == 'success'", quality)
         self.assertIn("needs.plan.result == 'success'", quality)
 
+    def test_parity_recovery_requires_the_complete_attempt_and_only_successfully_replaced_losses(self):
+        import ci.sdk_native_continuation as continuation
+        import product_reuse
+        from ci.tests.test_workflow_job_status_gates import _ancestors, _jobs
+        jobs = _jobs(self.source)
+        outside = _ancestors(jobs, 'sdk-parity') - _ancestors(jobs, 'sdk-completion') - {'sdk-completion'}
+        self.assertEqual({'sdk-native-wrappers', 'consumers', 'sdk-completion-full-reuse'}, outside)
+        for name in outside:
+            self.assertIn('!inputs.sdkRecoveryOnly', jobs[name]['if'])
+        completion = self.job('sdk-completion')
+        for gate in ("steps.recovery.outcome == 'success'", "steps.recovery.outputs.recovered == 'true'",
+                     "steps.completion.outputs.phaseCount == '62'", "steps.completion.outputs.complete == 'true'",
+                     "steps.parent.outputs.checkpoint != ''", "inputs.sdkRecoveryOnly && inputs.sdkCheckpoints",
+                     "recovered_workers()"):
+            self.assertIn(gate, completion)
+        prefix = 'product-validation / '
+        lost = dict(id=10, run_id=123, run_attempt=2, name=prefix + 'sdk-sdk-ios-validation-ios-arm64',
+                    conclusion='cancelled', status='completed', runner_id=0, runner_name='', steps=[],
+                    completed_at='2026-12-17T01:00:00Z')
+        won = dict(lost, id=11, conclusion='success', runner_id=7, runner_name='hosted', steps=[{'name': 'Run'}],
+                   started_at='2026-12-17T01:01:00Z', completed_at='2026-12-17T01:04:00Z')
+        def check(rows, missing=0):
+            env = {'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '2', 'GITHUB_TOKEN': 'fixture',
+                   'GITHUB_REPOSITORY': 'codex-agent-labs/codex-agent'}
+            with patch.dict(os.environ, env, clear=True), patch.object(product_reuse, 'api_json',
+                    side_effect=[dict(total_count=len(rows) + missing, jobs=rows[i:i+100])
+                                 for i in range(0, len(rows), 100)]) as api:
+                recovered = continuation.recovered_workers()
+                self.assertIn('/actions/runs/123/attempts/2/jobs?', api.call_args.args[0])
+                self.assertEqual(any(row['conclusion'] == 'cancelled' for row in rows), recovered)
+        check([won])
+        for name in ('sdk-sdk-ios-validation-ios-simulator-arm64', 'sdk-sdk-ios-metadata-ios',
+                     'sdk-core-binary-wave / sdk-core-binary-common',
+                     'sdk-core-validation-wave / sdk-core-validation-macos-arm64'):
+            check([dict(lost, name=prefix + name), dict(lost, name=prefix + name, id=12), dict(won, name=prefix + name)])
+        # GitHub lists a literal matrix name with its row; the repeat carries the plain name (probe 50143704077).
+        core = prefix + 'sdk-core-binary-wave / sdk-core-binary-common'
+        check([dict(lost, name=core + ' (sha256:' + 'a' * 64 + ', ...'), dict(won, name=core)])
+        with self.assertRaises(ValueError):
+            check([dict(lost, name=core), dict(won, name=core),
+                   dict(won, id=12, name=core + ' (sha256:' + 'a' * 64 + ', ...')])
+        for name, suffix in ((core, ' (sha256:bad'), (lost['name'], ' (sha256:' + 'a' * 64 + ', ...')):
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                check([dict(lost, name=name + suffix), dict(won, name=name)])
+        check([dict(won, id=100+i, name='other') for i in range(99)] + [lost, won])
+        for rows in ([lost], [lost, dict(won, conclusion='failure')], [lost, won, dict(won, id=12)],
+                     [lost, won, dict(lost, name='other', id=12)], [lost, won, dict(lost, id=12), dict(lost, id=13)],
+                     [dict(lost, runner_id=1), won], [dict(lost, steps=[{}]), won], [lost, dict(won, run_attempt=1)],
+                     [lost, dict(won, runner_id=0)], [lost, dict(won, started_at='2026-12-17T00:00:00Z')]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                check(rows)
+        with self.assertRaises(ValueError):
+            check([lost, won], missing=1)
+
     def test_current_report_and_distinct_acceptance_cli_preserve_legacy_branch(self):
-        parity = (ROOT / '.github/workflows/sdk-binding-parity.yml').read_text()
+        parity = collapse((ROOT / '.github/workflows/sdk-binding-parity.yml').read_text())
         upload = self.parity_step('id: upload_report')
         self.assertIn("if: inputs.reuseCompletedParity || (steps.discover-parity.outcome == 'success' && steps.discover-parity.outputs.reused == 'true')\n", upload)
         self.assertIn('path: ${{ runner.temp }}/hosted-parity-report/hosted-parity-report.json', upload)
@@ -1007,8 +1110,8 @@ if __name__ == "__main__":
 
 class RetainedAndroidParentWorkflowTest(unittest.TestCase):
     def setUp(self):
-        self.parent = (ROOT / '.github/workflows/product-validation.yml').read_text()
-        self.child = (ROOT / '.github/workflows/sdk-consumer-validation.yml').read_text()
+        self.parent = collapse((ROOT / '.github/workflows/product-validation.yml').read_text())
+        self.child = collapse((ROOT / '.github/workflows/sdk-consumer-validation.yml').read_text())
 
     def test_retained_route_is_only_existing_authorized_native_selection(self):
         expression = re.search(r"(?m)^      retained_android: \$\{\{ (.*?) \}\}$", self.parent)[1]
@@ -1130,7 +1233,7 @@ class RetainedAndroidParentWorkflowTest(unittest.TestCase):
 
 class SharedCanonicalWorkflowTest(unittest.TestCase):
     def test_only_exact_authorized_native_node_selection_filters_the_original_matrix(self):
-        parent=(ROOT/'.github/workflows/product-validation.yml').read_text()
+        parent=collapse((ROOT/'.github/workflows/product-validation.yml').read_text())
         step=parent.split('      - id: product-selection\n',1)[1].split('      - name: Require unchanged Contract ownership',1)[0]
         script=textwrap.dedent(step.split("          python3 - <<'PY'\n",1)[1].split('          PY',1)[0])
         rows=[dict(lane=name,build=True,test=True,metadata=True) for name in ('portable','node-js','node-wasm')]
@@ -1153,7 +1256,7 @@ class SharedCanonicalWorkflowTest(unittest.TestCase):
                     self.assertEqual(expected,selected)
 
     def test_node_only_requires_m11_and_uses_one_shared_upload_without_legacy_carriers(self):
-        parent=(ROOT/'.github/workflows/product-validation.yml').read_text()
+        parent=collapse((ROOT/'.github/workflows/product-validation.yml').read_text())
         parity=parent.split('  sdk-parity:\n',1)[1].split('  merge-gate:\n',1)[0]
         self.assertIn("needs.plan.outputs.native_wrappers == 'true' || needs.plan.outputs.retained_node_js == 'true'",parity)
         self.assertIn('importedOnly: true',parity)
@@ -1173,7 +1276,7 @@ class FinalCheckpointWorkflowTest(unittest.TestCase):
     def test_final_checkpoint_owner_and_cli_pairs_follow_only_the_selected_state(self):
         helper = SdkCompletionWorkflowTest(); helper.setUp()
         completion = helper.job('sdk-completion'); catalog = helper.job('sdk-catalog')
-        parity = (ROOT / '.github/workflows/sdk-binding-parity.yml').read_text()
+        parity = collapse((ROOT / '.github/workflows/sdk-binding-parity.yml').read_text())
         self.assertIn("checkpoint-owner: ${{ steps.parent.outputs.checkpoint != '' && 'true' || 'false' }}", completion)
         self.assertLess(completion.index('      - id: parent'), completion.index('/restore-reuse-qualification@'))
         for text in (catalog, parity):
@@ -1203,10 +1306,15 @@ class FinalCheckpointWorkflowTest(unittest.TestCase):
                 'RETAINED_APPLE_REVIEWED':'false','TRUSTED_WORKFLOW_SHA':'b'*40,
                 'GITHUB_WORKSPACE':'/candidate checkout','GITHUB_OUTPUT':str(root/'output'),
                 'ARGV_CAPTURE':str(args),'SDK_CHECKPOINT':'{"kind":"sdk-checkpoint","spaces":"kept exact"}',
-                'CODEX_AGENT_CHECKPOINT_OWNER_POLICY':'/private owner/policy.json'}
+                'CODEX_AGENT_CHECKPOINT_OWNER_POLICY':'/private owner/policy.json','CORE_METADATA_REPLAY':'{"kind":"core"}'}
             result = subprocess.run(['bash','-c',script],env=env,capture_output=True,text=True)
             self.assertEqual(0,result.returncode,result.stderr)
             actual=json.loads(args.read_text());at=actual.index('--sdk-checkpoint-owner')
             self.assertEqual(['--sdk-checkpoint-owner',env['CODEX_AGENT_CHECKPOINT_OWNER_POLICY'],
                               '--sdk-checkpoint',env['SDK_CHECKPOINT']],actual[at:at+4])
             self.assertFalse((root/'output').exists())
+            self.assertNotIn('--core-metadata-replay', actual)
+            result = subprocess.run(['bash','-c',script],env={**env,'SDK_CHECKPOINT':''},capture_output=True,text=True)
+            self.assertEqual(0,result.returncode,result.stderr)
+            actual=json.loads(args.read_text());at=actual.index('--core-metadata-replay')
+            self.assertEqual(env['CORE_METADATA_REPLAY'],actual[at+1])

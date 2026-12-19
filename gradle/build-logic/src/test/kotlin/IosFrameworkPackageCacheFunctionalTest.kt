@@ -80,6 +80,7 @@ class IosFrameworkPackageCacheFunctionalTest {
         .withPluginClasspath()
         .withArguments(
             if (buildCache) "--build-cache" else "--no-build-cache",
+            "--offline",
             "--console=plain",
             "--stacktrace",
             PACKAGE_TASK,

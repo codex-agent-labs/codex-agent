@@ -101,6 +101,7 @@ internal suspend fun AppServerConnection.failRuntime(
     terminal: Boolean = false,
 ) {
     if (source != null && runtime !== source) return
+    runtimeFailures.value += 1
     val error = AppServerRuntimeException(message)
     pending.values.forEach { it.fail(error) }
     pending.clear()

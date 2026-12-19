@@ -35,7 +35,7 @@ class OrdinaryReachabilityTest(unittest.TestCase):
     def test_a_deliberately_broken_ordinary_only_gate_is_caught(self) -> None:
         # The 9.5.2 acceptance mutation: an ordinary-mode-only regression on a merge-required job.
         text = PRODUCT.read_text(encoding="utf-8")
-        for job in ("product", "android", "sdk-parity", "merge-gate"):
+        for job in ("android", "sdk-parity", "merge-gate"):
             with self.subTest(job=job):
                 at, _ = _job_if(text, job)
                 broken = text[:at] + "inputs.toolingOnly && " + text[at:]
@@ -45,14 +45,14 @@ class OrdinaryReachabilityTest(unittest.TestCase):
 
     def test_an_inherited_skip_behind_a_mode_only_ancestor_is_caught(self) -> None:
         lines = PRODUCT.read_text(encoding="utf-8").split("\n")
-        start = lines.index("  product:")
+        start = lines.index("  android:")
         at = lines.index("    if: >-", start)
         # No status function, so GitHub's implicit success() covers the mode-only ancestor.
         lines[at:at + 2] = ["    if: needs.plan.outputs.event_authorized == 'true'"]
         needs = lines.index("    needs: [workflow-lint, plan]", start)
         lines[needs] = "    needs: [recovery-controls, workflow-lint, plan]"
         failures = canary.reachability_failures(_texts(product_validation="\n".join(lines)))
-        self.assertIn("product-validation.yml pull_request: product is skipped in ordinary mode (inherited)", failures)
+        self.assertIn("product-validation.yml pull_request: android is skipped in ordinary mode (inherited)", failures)
 
     def test_a_reviewed_mode_only_job_that_starts_running_needs_review(self) -> None:
         text = CI.read_text(encoding="utf-8")

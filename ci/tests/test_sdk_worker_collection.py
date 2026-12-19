@@ -243,9 +243,17 @@ class SdkWorkerCollectionTest(unittest.TestCase):
         destination = self.repository / "build/retry-collected"
         with adapter.verification_session(), \
                 patch.object(adapter, "_verified_product_state", return_value=state), \
-                self.official_api({instance: ready}, {instance: archive(files)}) as (_, listing, _):
-            original_listing = listing.side_effect
-            listing.side_effect = lambda url, *args: ([] if "/attempts/3/" in url else original_listing(url, *args))
+                self.official_api({instance: ready}, {instance: archive(files)}) as (query, listing, _):
+            original_query, original_listing = query.side_effect, listing.side_effect
+            def projected(url, *args):
+                rows = original_listing(url.replace("/attempts/3/", "/attempts/2/"), *args)
+                if "/attempts/3/" in url:
+                    return [dict(j, id=j["id"]+10, run_attempt=3) for j in rows]
+                return rows
+            listing.side_effect = projected
+            query.side_effect = lambda url, token: (dict(original_query(url[:-1]+"2", token),
+                run_attempt=3, run_started_at="2026-09-08T11:00:00Z") if url.endswith("/attempts/3")
+                else original_query(url, token))
             result = adapter.collect_runtime_workers(self.plan_path, self.discovery, self.discovery, destination,
                 trusted_workflow_sha=PIN, repository_root=self.repository,
                 environ={**self.environment, "GITHUB_RUN_ATTEMPT": "3"}, token="synthetic-token",
@@ -271,6 +279,65 @@ class SdkWorkerCollectionTest(unittest.TestCase):
                     adapter._require_collected_sdk_original(shard, changed, {"producer": current}, pin)
         with self.assertRaisesRegex(ValueError, "fresh authenticated"):
             adapter._require_collected_sdk_original(shard, verified, {"producer": current}, PIN)
+
+    def test_rerun_projection_cannot_hide_a_new_failure_or_choose_between_originals(self):
+        from products.inventory import write_canonical_json
+        instance, ready, _, _, files = self.shard("package")
+        write_canonical_json(self.discovery / "producer.json", self.producer)
+        state = self.state({instance: ready})
+        state.producer = {**self.producer, "runAttempt": 3}
+        for case in ("projected", "failed", "missing", "new-window", "projected-original", "duplicate",
+                     "failed-orphan", "successful-orphan",
+                     "other-head", "other-workflow", "other-attempt"):
+            with self.subTest(case=case), patch.object(adapter, "_verified_product_state", return_value=state), \
+                    self.official_api({instance: ready}, {instance: archive(files)}) as (query, listing, download):
+                api, pages = query.side_effect, listing.side_effect
+                def read(url, token):
+                    if "/attempts/" not in url:
+                        return api(url, token)
+                    current = url.endswith("/3")
+                    run = api(url[:-1]+"2", token)
+                    if current and case == "other-workflow":
+                        run = dict(run, referenced_workflows=[dict(run["referenced_workflows"][0], sha="f"*40)])
+                    if case.endswith("-orphan") and url.endswith("/1"):
+                        return dict(run, run_attempt=1, run_started_at="2026-09-08T08:00:00Z")
+                    return dict(run, run_attempt=3 if current else 2,
+                        head_sha="c"*40 if current and case == "other-head" else run["head_sha"],
+                        run_started_at="2026-09-08T11:00:00Z" if current or case == "projected-original"
+                        else "2026-09-08T09:59:00Z")
+                def listed(url, field, token):
+                    rows = pages(url.replace("/attempts/3/", "/attempts/2/").replace(
+                        "/attempts/1/", "/attempts/2/"), field, token)
+                    if field == "artifacts":
+                        if case == "duplicate":
+                            rows.append(dict(rows[0], id=1234, name=rows[0]["name"].replace("-attempt-2", "-attempt-1")))
+                        if case.endswith("-orphan"):
+                            rows.append(dict(rows[0], id=1234, created_at="2026-09-08T08:05:00Z",
+                                             name=rows[0]["name"].replace("-attempt-2", "-attempt-1")))
+                        return rows
+                    if "/attempts/1/" in url:
+                        return [dict(rows[0], run_attempt=1), dict(rows[1], run_attempt=1,
+                            started_at="2026-09-08T08:00:01Z", completed_at="2026-09-08T08:10:00Z",
+                            conclusion="failure" if case == "failed-orphan" else "success")]
+                    if "/attempts/3/" not in url:
+                        return [dict(j, run_attempt=2) for j in rows]
+                    if case == "missing":
+                        return []
+                    return [dict(rows[1], run_attempt=2 if case == "other-attempt" else 3, id=999,
+                                 conclusion="failure" if case == "failed" else "success",
+                                 started_at="2026-09-08T11:00:01Z" if case == "new-window" else rows[1]["started_at"])]
+                query.side_effect, listing.side_effect = read, listed
+                result = adapter.collect_runtime_workers(self.plan_path, self.discovery, self.discovery,
+                    self.repository / ("build/retry-"+case), trusted_workflow_sha=PIN, repository_root=self.repository,
+                    environ={**self.environment, "GITHUB_RUN_ATTEMPT": "3"}, token="synthetic-token",
+                    sdk_javascript_only=True)
+                row, = result["rows"]
+                if case in ("projected", "failed-orphan"):
+                    self.assertEqual("success", row["result"], row["reason"])
+                    self.assertEqual(2, row["originalObservation"][0]["run"]["run_attempt"])
+                else:
+                    self.assertEqual("failure", row["result"])
+                    download.assert_not_called()
 
     def test_core_worker_uses_exact_workflow_job_without_extra_sdk_prefix(self):
         instance, ready, _, _, files = self.shard("binary", component="sdk-core", target="common")
@@ -460,6 +527,9 @@ class SdkWorkerCollectionTest(unittest.TestCase):
                         self.official_api({instance: ready}, {instance: archive(files)}) as (query, listed, downloaded):
                     original_query, original_listing = query.side_effect, listed.side_effect
                     def child_run(url, token):
+                        if url.endswith("/attempts/3"):
+                            return dict(child_run(url[:-1]+"2", token), run_attempt=3,
+                                        run_started_at="2026-09-08T11:00:00Z")
                         result = original_query(url, token)
                         if url.endswith(f"/attempts/{self.producer['runAttempt']}"):
                             return {**result, "referenced_workflows": [*result["referenced_workflows"], {
@@ -467,7 +537,8 @@ class SdkWorkerCollectionTest(unittest.TestCase):
                         return result
                     def matrix_jobs(url, field, token):
                         if "/attempts/3/jobs" in url:
-                            return []
+                            return [dict(j, id=j["id"]+10, run_attempt=3) for j in
+                                    matrix_jobs(url.replace("/attempts/3/", "/attempts/2/"), field, token)]
                         rows = original_listing(url, field, token)
                         if field != "jobs":
                             return rows

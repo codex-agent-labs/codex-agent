@@ -48,9 +48,20 @@ class ApplePrerequisiteQualificationTest(unittest.TestCase):
                     "https://github.com/codex-agent-labs/codex-agent.git", original], command[-4:])
                 downloads.append(command)
                 return run([*command[:-2], source.as_uri(), original], **kwargs)
+            lost = []
+            def flaky(command, **kwargs):
+                # S93: the first network fetch is lost once; the same exact fetch then succeeds.
+                if "fetch" in command and not lost:
+                    lost.append(command)
+                    raise subprocess.CalledProcessError(128, command, stderr=b"fatal: early EOF")
+                return transport(command, **kwargs)
+            with patch.object(helper.subprocess, "run", side_effect=flaky), \
+                    patch.object(helper.product_reuse.time, "sleep") as sleep, patch("sys.stderr"):
+                helper._acquire_original_revision(checkout, producer)
+                helper._acquire_original_revision(checkout, producer)
+            sleep.assert_called_once_with(5)
+            self.assertEqual(lost[0], downloads[0])
             with patch.object(helper.subprocess, "run", side_effect=transport):
-                helper._acquire_original_revision(checkout, producer)
-                helper._acquire_original_revision(checkout, producer)
                 with self.assertRaisesRegex(ValueError, "tree differs"):
                     helper._acquire_original_revision(checkout, {**producer, "tree": "f" * 40})
             self.assertEqual(1, len(downloads))

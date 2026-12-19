@@ -219,7 +219,7 @@ class CoreCheckpointIssuerTest(unittest.TestCase):
                 self.collector.clear();self.collector.update(collected)
                 self.issuer.clear();self.issuer.update(issued)
                 if fault=='wrong-input':self.child=self.child.replace(b'sdk-preceding-checkpoint: ${{ inputs.sdkCheckpoint }}',b'sdk-preceding-checkpoint: wrong')
-                elif fault=='missing-edge':self.child=self.child.replace(b'[sdk-core-binary-plan, sdk-core-binary, sdk-collect-11, sdk-checkpoint-11]',b'[sdk-core-binary-plan, sdk-core-binary, sdk-collect-11]')
+                elif fault=='missing-edge':self.child=self.child.replace(b'[sdk-core-binary-plan, sdk-core-binary, sdk-collect-11, sdk-checkpoint-11, sdk-core-binary-retry-1, sdk-core-binary-retry-2]',b'[sdk-core-binary-plan, sdk-core-binary, sdk-collect-11]')
                 elif fault=='collector-failed':self.collector['conclusion']='failure'
                 elif fault=='issuer-early':self.issuer['started_at']='2026-10-24T11:04:00Z'
                 elif fault=='issuer-failed':self.issuer.update(status='completed',conclusion='failure')
@@ -247,7 +247,7 @@ class CoreCheckpointIssuerTest(unittest.TestCase):
                 elif fault=='duplicate-result':self.f.jobs.append(deepcopy(by_id[2008]))
                 elif fault=='call-output':self.child=self.child.replace(b'value: ${{ jobs.sdk-core-binary-result.outputs.checkpoint }}',b'value: wrong')
                 elif fault=='job-output':self.child=self.child.replace(b'checkpoint: ${{ steps.result.outputs.checkpoint }}',b'checkpoint: wrong')
-                elif fault=='package-input':self.parent=self.parent.replace(b'binaryWave: ${{ toJSON(needs.sdk-core-binary-wave) }}',b'binaryWave: wrong')
+                elif fault=='package-input':self.parent=self.parent.replace(completed._CORE_BINARY_WAVE.encode(),b'wrong')
                 elif fault=='package-env':self.package=self.package.replace(b'CODEX_AGENT_SDK_CHECKPOINT: ${{ fromJSON(inputs.binaryWave).outputs.checkpoint }}',b'CODEX_AGENT_SDK_CHECKPOINT: wrong')
                 else:self.child=self.child.replace(b'      checkpoint:\n        value:',b'      checkpoint:\n        value: wrong\n      checkpoint:\n        value:',1)
                 with self.assertRaises(ValueError):

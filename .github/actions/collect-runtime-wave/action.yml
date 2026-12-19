@@ -31,6 +31,9 @@ inputs:
   sdk-facade-metadata-policy:
     default: ''
     description: Caller-provisioned Core metadata admission descriptor, not retained-state authority.
+  core-metadata-replay:
+    default: ''
+    description: Same-campaign Core worker and predecessor pins for Android collection.
   core-metadata-caller:
     default: ''
     description: Independent successful Core metadata worker outputs for full collection admission.
@@ -130,6 +133,7 @@ runs:
         SDK_VALIDATION_TOOLING: ${{ inputs.sdk-validation-tooling }}
         SDK_APPLE_VALIDATION_POLICY: ${{ inputs.sdk-apple-validation-policy }}
         SDK_FACADE_METADATA_POLICY: ${{ inputs.sdk-facade-metadata-policy }}
+        CORE_METADATA_REPLAY: ${{ inputs.core-metadata-replay }}
         CORE_METADATA_CALLER: ${{ inputs.core-metadata-caller }}
         SDK_ANDROID_METADATA_POLICY: ${{ inputs.sdk-android-metadata-policy }}
         TRUSTED_WORKFLOW_SHA: ${{ inputs.trusted-workflow-sha }}
@@ -168,6 +172,11 @@ runs:
           if [ -n "${SDK_FACADE_METADATA_POLICY:-}" ]; then
             test "$PRODUCT" = sdk
             state+=(--sdk-facade-metadata-policy "$SDK_FACADE_METADATA_POLICY")
+          fi
+          # A signed checkpoint already carries Core metadata as completed; admission rejects one that does not.
+          if [ -n "${CORE_METADATA_REPLAY:-}" ] && [ -z "${CODEX_AGENT_SDK_CHECKPOINT:-}" ]; then
+            test "$PRODUCT" = sdk
+            state+=(--core-metadata-replay "$CORE_METADATA_REPLAY")
           fi
           if [ -n "${CORE_METADATA_CALLER:-}" ]; then
             test "$PRODUCT" = sdk
@@ -222,7 +231,8 @@ runs:
               --base-capture "${COLLECT_INPUT_ROOT%/original}/capture-transport.json" \
               --destination build/runtime-reference-handoff "${reference_wave[@]}"
           fi
-    - id: upload
+    - id: upload-first
+      continue-on-error: true
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: codex-agent-${{ inputs.product == 'sdk-ios-binary' && 'sdk' || inputs.product }}-wave-${{ inputs.wave }}-state-${{ inputs.tree }}-attempt-${{ github.run_attempt }}
@@ -232,6 +242,38 @@ runs:
         include-hidden-files: true
         compression-level: 0
         retention-days: 90
+    - name: Wait before retrying an artifact upload lost to the runner network
+      if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+      shell: bash
+      run: |
+        echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+        sleep 30
+    - id: upload-retry
+      if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: codex-agent-${{ inputs.product == 'sdk-ios-binary' && 'sdk' || inputs.product }}-wave-${{ inputs.wave }}-state-${{ inputs.tree }}-attempt-${{ github.run_attempt }}
+        path: ${{ (inputs.product != 'runtime' || inputs.wave == '1' || inputs.wave == '2' || inputs.wave == '3') && 'build/runtime-reference-handoff' || 'build/runtime-next/handoff' }}
+        if-no-files-found: error
+        overwrite: false
+        include-hidden-files: true
+        compression-level: 0
+        retention-days: 90
+    - id: upload
+      if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+      shell: bash
+      env:
+        FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+        RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+        ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+        ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+        ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+      run: |
+        if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+          echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+          exit 1
+        fi
+        { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
     - id: controls
       if: inputs.checkpoint-controls == 'true' && inputs.product == 'sdk' && inputs.sdk-family != '' && steps.collect.outputs.wave_failed == 'false'
       shell: bash
@@ -264,8 +306,9 @@ runs:
           --destination build/runtime-collector-controls \
           --wave "$WAVE" --artifact-id "$ARTIFACT_ID" --artifact-sha256 "$ARTIFACT_SHA256" \
           --workflow-sha "$WORKFLOW_SHA" --github-output "$GITHUB_OUTPUT"
-    - id: upload_controls
+    - id: upload_controls_first
       if: steps.controls.outcome == 'success' || steps.controls_subset.outcome == 'success'
+      continue-on-error: true
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: ${{ steps.controls.outputs.artifact_name || steps.controls_subset.outputs.artifact_name }}
@@ -275,6 +318,38 @@ runs:
         include-hidden-files: true
         compression-level: 0
         retention-days: 90
+    - name: Wait before retrying an artifact upload lost to the runner network
+      if: ${{ !cancelled() && steps.upload_controls_first.outcome == 'failure' }}
+      shell: bash
+      run: |
+        echo 'artifact-upload-retry: upload_controls_first failed; retrying in 30s'
+        sleep 30
+    - id: upload_controls_retry
+      if: ${{ !cancelled() && steps.upload_controls_first.outcome == 'failure' }}
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: ${{ steps.controls.outputs.artifact_name || steps.controls_subset.outputs.artifact_name }}
+        path: build/runtime-collector-controls
+        if-no-files-found: error
+        overwrite: false
+        include-hidden-files: true
+        compression-level: 0
+        retention-days: 90
+    - id: upload_controls
+      if: ${{ !cancelled() && steps.upload_controls_first.outcome != 'skipped' }}
+      shell: bash
+      env:
+        FIRST_OUTCOME: ${{ steps.upload_controls_first.outcome }}
+        RETRY_OUTCOME: ${{ steps.upload_controls_retry.outcome }}
+        ARTIFACT_ID: ${{ steps.upload_controls_first.outcome == 'success' && steps.upload_controls_first.outputs.artifact-id || steps.upload_controls_retry.outputs.artifact-id }}
+        ARTIFACT_DIGEST: ${{ steps.upload_controls_first.outcome == 'success' && steps.upload_controls_first.outputs.artifact-digest || steps.upload_controls_retry.outputs.artifact-digest }}
+        ARTIFACT_URL: ${{ steps.upload_controls_first.outcome == 'success' && steps.upload_controls_first.outputs.artifact-url || steps.upload_controls_retry.outputs.artifact-url }}
+      run: |
+        if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+          echo "artifact-upload-retry: upload_controls failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+          exit 1
+        fi
+        { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
     - id: routing
       if: steps.collect.outputs.wave_failed == 'false'
       shell: bash
@@ -285,7 +360,7 @@ runs:
         STATE_WAVE: ${{ inputs.product == 'runtime' && inputs.wave || '0' }}
         SDK_STATE_WAVE: ${{ inputs.product != 'runtime' && inputs.wave || '' }}
         PLAN_ID: ${{ inputs.plan-id }}
-        PLAN_PATH: ${{ steps.captured.outputs.plan-path }}
+        PLAN_PATH: ${{ inputs.plan-directory || 'build/runtime-plan' }}/impact-plan.json
         TRUSTED_WORKFLOW_SHA: ${{ inputs.trusted-workflow-sha }}
       run: |
         python3 -B - <<'PY'
@@ -298,7 +373,9 @@ runs:
         sys.argv = ['routing', 'bind']
         main()
         PY
-    - if: ${{ failure() }}
+    - id: upload-artifact-1
+      if: ${{ failure() }}
+      continue-on-error: true
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: codex-agent-${{ inputs.product == 'sdk-ios-binary' && 'sdk' || inputs.product }}-wave-${{ inputs.wave }}-diagnostics-${{ inputs.tree }}-attempt-${{ github.run_attempt }}
@@ -312,7 +389,30 @@ runs:
         include-hidden-files: true
         compression-level: 0
         retention-days: 90
-    - if: ${{ success() }}
+    - name: Wait before retrying an artifact upload lost to the runner network
+      if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+      shell: bash
+      run: |
+        echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+        sleep 30
+    - id: upload-artifact-1-retry
+      if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: codex-agent-${{ inputs.product == 'sdk-ios-binary' && 'sdk' || inputs.product }}-wave-${{ inputs.wave }}-diagnostics-${{ inputs.tree }}-attempt-${{ github.run_attempt }}
+        path: |
+          build/runtime-next
+          build/runtime-preflight.json
+          build/runtime-input/capture-transport.json
+          build/runtime-plan
+        if-no-files-found: warn
+        overwrite: false
+        include-hidden-files: true
+        compression-level: 0
+        retention-days: 90
+    - id: upload-artifact-2
+      if: ${{ success() }}
+      continue-on-error: true
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: codex-agent-${{ inputs.product == 'sdk-ios-binary' && 'sdk' || inputs.product }}-wave-${{ inputs.wave }}-diagnostics-${{ inputs.tree }}-attempt-${{ github.run_attempt }}
@@ -325,3 +425,51 @@ runs:
         include-hidden-files: true
         compression-level: 0
         retention-days: 90
+    - name: Wait before retrying an artifact upload lost to the runner network
+      if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+      shell: bash
+      run: |
+        echo 'artifact-upload-retry: upload-artifact-2 failed; retrying in 30s'
+        sleep 30
+    - id: upload-artifact-2-retry
+      if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: codex-agent-${{ inputs.product == 'sdk-ios-binary' && 'sdk' || inputs.product }}-wave-${{ inputs.wave }}-diagnostics-${{ inputs.tree }}-attempt-${{ github.run_attempt }}
+        path: |
+          build/runtime-next/collection/collection.json
+          build/runtime-input/capture-transport.json
+          build/runtime-plan
+        if-no-files-found: warn
+        overwrite: false
+        include-hidden-files: true
+        compression-level: 0
+        retention-days: 90
+    - name: Report transfer status after failure
+      if: ${{ failure() }}
+      shell: bash
+      env:
+        CAPTURED: ${{ steps.captured.outcome }}
+        COLLECT: ${{ steps.collect.outcome }}
+        WAVE_FAILED: ${{ steps.collect.outputs.wave_failed }}
+        STATE_FIRST: ${{ steps.upload-first.outcome }}
+        STATE_RETRY: ${{ steps.upload-retry.outcome }}
+        STATE: ${{ steps.upload.outcome }}
+        CONTROLS: ${{ steps.controls.outcome }}
+        CONTROLS_FIRST: ${{ steps.upload_controls_first.outcome }}
+        CONTROLS_RETRY: ${{ steps.upload_controls_retry.outcome }}
+        ROUTING: ${{ steps.routing.outcome }}
+        DIAGNOSTICS_FIRST: ${{ steps.upload-artifact-2.outcome }}
+        DIAGNOSTICS_RETRY: ${{ steps.upload-artifact-2-retry.outcome }}
+      run: |
+        status='failure skipped'
+        # Failure diagnostics never authorize a retry of the underlying check.
+        if [[ "$CAPTURED:$COLLECT:$WAVE_FAILED" == success:success:false ]]; then
+          if [[ "$STATE_FIRST:$STATE_RETRY:$CONTROLS:$ROUTING" == failure:failure:skipped:skipped ||
+                "$STATE:$CONTROLS:$CONTROLS_FIRST:$CONTROLS_RETRY:$ROUTING" == success:success:failure:failure:skipped ||
+                ( "$CONTROLS" == skipped || "$CONTROLS" == success ) &&
+                "$STATE:$ROUTING:$DIAGNOSTICS_FIRST:$DIAGNOSTICS_RETRY" == success:success:failure:failure ]]; then
+            status='success failure'
+          fi
+        fi
+        printf 'transfer-%s collect-runtime-wave %s\n' ended "$status"

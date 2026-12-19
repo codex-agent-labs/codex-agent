@@ -24,7 +24,7 @@ let package = Package(
         .binaryTarget(
             name: "CodexAgent",
             url: "https://github.com/codex-agent-labs/codex-agent/releases/download/sdk%2Fv0.8.0/CodexAgent-0.8.0.xcframework.zip",
-            checksum: "3e57888e58ef978ac02656484d68c4ba8456e590c4eef85b7f1ea6c706614525"
+            checksum: "e7d6d2a70030993318d3d83c099b06e4c72d7bd9d4ed57a94b2a25d7f9ad54ef"
         ),
         .target(
             name: "CodexAgentAuthentication",

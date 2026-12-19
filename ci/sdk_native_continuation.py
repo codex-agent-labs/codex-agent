@@ -30,7 +30,7 @@ from sdk_native_prepare import validate_anchor
 
 _IDENTITY = ("product", "component", "phase", "target")
 _LOCATOR = ("artifact_id", "artifact_digest", "state_wave", "sdk_state_wave")
-from sdk_phase import SDK_FAMILY_ROUTES
+from sdk_phase import SDK_FAMILY_INSTANCES, SDK_FAMILY_ROUTES
 
 _STAGES = {row.stage: (row.predecessor, row.election, row.workers, row.collector, str(row.wave))
            for row in SDK_FAMILY_ROUTES}
@@ -123,6 +123,143 @@ def forward_routing(locator, outputs):
     return state
 
 
+def never_acquired(job):
+    """True only for a completed job that no runner ever picked up."""
+    return (type(job) is dict and job.get("status") == "completed" and job.get("conclusion") == "cancelled"
+            and job.get("runner_id") in (0, None) and not job.get("runner_name") and job.get("steps") == [])
+
+
+def acquired_requests(jobs):
+    """Drop unacquired requests beside another request of the same job; keep one if all were lost."""
+    started = [job for job in jobs if not never_acquired(job)]
+    return started or jobs[-1:]
+
+
+def _worker_name(component, phase, target):
+    # Core workers live in their own child workflow, without the extra "sdk-".
+    return ("" if component == "sdk-core" else "sdk-") + f"{component}-{phase}-{target}"
+
+
+def lost_rows(matrix, jobs, *, prefix="product-validation / "):
+    """Return the elected rows whose every request so far was never acquired."""
+    import product_reuse as products
+    rows = matrix.get("include") if type(matrix) is dict and set(matrix) == {"include"} else None
+    if type(rows) is not list or not rows or any(type(row) is not dict for row in rows):
+        raise ValueError("Lost-runner election requires its original worker matrix")
+    lost = []
+    for row in rows:
+        key = require_sha256(row.get("buildKey"), "Lost-runner worker key")
+        name = _worker_name(row["component"], row["phase"], row["target"])
+        matches = products._matching_ci_jobs(jobs, prefix + name, expected_build_key=key)
+        if len(matches) != 1:
+            raise ValueError("Lost-runner worker is missing or ambiguous")
+        if never_acquired(matches[0]):
+            lost.append(row)
+    return {"include": lost}
+
+
+def request_lost_workers():
+    """Elect a second request for workers GitHub never gave a machine.
+
+    GitHub cancels a hosted job after about 15 minutes when none is free. This
+    routes work only; the collector still authenticates every upload.
+    """
+    import product_reuse as products
+    run = require_integer(int(os.environ["GITHUB_RUN_ID"]), "Lost-runner run", 1)
+    attempt = require_integer(int(os.environ["GITHUB_RUN_ATTEMPT"]), "Lost-runner attempt", 1)
+    jobs = products.paginated_items(
+        f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{run}/attempts/{attempt}/jobs",
+        "jobs", os.environ["GITHUB_TOKEN"])
+    lost = lost_rows(json.loads(os.environ["WORKER_MATRIX"]), jobs,
+                     prefix=os.environ.get("WORKER_PREFIX", "product-validation / "))
+    for row in lost["include"]:
+        print(f"::warning::[lost-runner] requesting {row['component']} {row['phase']} {row['target']} again on {row['runner']}")
+    github_output(Path(os.environ["GITHUB_OUTPUT"]), {
+        "sdk_matrix": canonical_json_bytes(lost).decode().strip() if lost["include"] else ""})
+
+
+def recovered_workers():
+    """Permit parity after cancellations only for proven replacements in this attempt.
+
+    A successful repeat does not remove the cancelled ancestor from the Actions
+    job-level wildcard. The normal completion and parity evidence is still required.
+    """
+    import product_reuse as products
+    from datetime import datetime
+    run = require_integer(int(os.environ["GITHUB_RUN_ID"]), "Recovery run", 1)
+    attempt = require_integer(int(os.environ["GITHUB_RUN_ATTEMPT"]), "Recovery attempt", 1)
+    url = f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{run}/attempts/{attempt}/jobs"
+    by_name, seen, count = {}, set(), None
+    while count is None or len(seen) < count:
+        page = products.api_json(f"{url}?per_page=100&page={1 + len(seen) // 100}", os.environ["GITHUB_TOKEN"])
+        total = require_integer(page.get("total_count"), "Attempt job count", 1)
+        jobs = require_array(page.get("jobs"), "Attempt jobs")
+        if count not in (None, total) or len(jobs) != min(100, total - len(seen)):
+            raise ValueError("Incomplete or changing attempt jobs")
+        count = total
+        for job in jobs:
+            require_object(job, "Attempt job")
+            identity = require_integer(job.get("id"), "Attempt job ID", 1)
+            if identity in seen or job.get("run_id") != run or job.get("run_attempt") != attempt:
+                raise ValueError("Duplicate job or wrong recovery attempt")
+            seen.add(identity)
+            name = require_string(job.get("name"), "Attempt job name")
+            # Only the original Core binary uses a literal matrix name. Its
+            # replacement is plain. Keep other and malformed cancellations fatal.
+            base, _, suffix = name.partition(" (sha256:")
+            if (base == "product-validation / sdk-core-binary-wave / sdk-core-binary-common"
+                    and re.fullmatch(r"(?:[0-9a-f]{32,63}|[0-9a-f]{64}(?:, ?)?)\.\.\.", suffix)):
+                name = base
+            by_name.setdefault(name, []).append(job)
+    allowed = {
+        route.collector_job.removesuffix(route.collector) + _worker_name(item.component, item.phase, item.target)
+        for route in SDK_FAMILY_ROUTES
+        if route.family in {"ios-validation", "ios-metadata", "core-binary", "core-validation"}
+        for item in SDK_FAMILY_INSTANCES[route.family]
+    }
+    losses = {name for name, rows in by_name.items() if any(row.get("conclusion") == "cancelled" for row in rows)}
+    if not losses <= allowed:
+        raise ValueError("Recovery requires only supported lost-worker cancellations")
+    for name in losses:
+        rows = by_name[name]
+        lost = [row for row in rows if never_acquired(row)]
+        started = [row for row in rows if not never_acquired(row)]
+        if len(lost) not in (1, 2) or len(started) != 1:
+            raise ValueError("Missing or ambiguous lost-worker replacement: " + name)
+        worker = started[0]
+        require_integer(worker.get("runner_id"), "Replacement runner ID", 1)
+        require_string(worker.get("runner_name"), "Replacement runner name")
+        if (worker.get("status") != "completed" or worker.get("conclusion") != "success"
+                or not require_array(worker.get("steps"), "Replacement steps")):
+            raise ValueError("Unsuccessful lost-worker replacement: " + name)
+        start = datetime.strptime(require_string(worker.get("started_at"), "Replacement start"), "%Y-%m-%dT%H:%M:%SZ")
+        for row in lost:
+            end = datetime.strptime(require_string(row.get("completed_at"), "Cancellation time"), "%Y-%m-%dT%H:%M:%SZ")
+            if start < end:
+                raise ValueError("Worker started before the lost request was cancelled: " + name)
+    return bool(losses)
+
+
+def _after_lost_runners(needs, name, workers):
+    """Use the last repeated request when GitHub gave the first ones no machine.
+
+    A worker that ran and failed makes the result "failure", which no repeat can
+    replace. The collector still requires every elected upload to be complete.
+    """
+    for number in ("1", "2"):
+        repeated = needs.get(f"{name}-retry-{number}")
+        if repeated is None:
+            continue
+        repeated = _job(needs, f"{name}-retry-{number}")
+        if repeated["result"] == "skipped":
+            break
+        if workers["result"] not in ("cancelled", "failure"):
+            raise ValueError("Workers were requested again without a lost runner")
+        if workers["result"] == "cancelled":
+            workers = repeated
+    return workers
+
+
 def select_native_state(needs, *, stage):
     """Return a collected locator or the exact unchanged parent after final gates.
 
@@ -158,6 +295,7 @@ def select_native_state(needs, *, stage):
             workers = native
         elif native["result"] != "skipped":
             raise ValueError("Unexpected native iOS worker without its planned election")
+    workers = _after_lost_runners(needs, workers_name, workers)
     preparation = _job(needs, "sdk-native-prepare") if stage == "package" else None
     apple_signing = tuple(_job(needs, name) for name in
         ("sdk-apple-signing-prepare", "sdk-apple-validation-attestation")) if stage == "ios-validation" else ()
@@ -270,6 +408,16 @@ def emit(plan, result, ready_plans, sources, request, root, environment, workflo
         workflowSha=workflow_sha, ready=[{key: row[key] for key in
             ('product', 'component', 'phase', 'target', 'buildKey')} for row in sdk_ready],
         preparation=select_preparation_anchor([row for row in sdk_ready if row["phase"] != "binary"]), runtime=continuation)
+    validation = phases.get(PhaseInstanceId("sdk", "sdk-android", "validation", "android"))
+    if (completed_frozen is not None and validation is not None
+            and any(products._identity(row) == PhaseInstanceId("sdk", "sdk-android", "metadata", "android")
+                    for row in sdk_ready)):
+        from sdk_android_upload_locator import completed_validation_origin, completed_android_authority, retained_android_evidence_origin
+        token = environment.get("GITHUB_TOKEN", "")
+        origin = completed_validation_origin(completed_frozen, validation, decisions["producer"], token)
+        if origin is not None and retained_android_evidence_origin(validation["buildKey"], origin["producer"]) is None:
+            decisions["androidValidation"] = dict(receiptSha256=origin["receiptSha256"],
+                authority=completed_android_authority(origin, token))
     github_output(output, {'routing_decisions': canonical_json_bytes(decisions).decode().strip()})
 
 
@@ -281,10 +429,33 @@ def context(environment):
         ('runAttempt', 'GITHUB_RUN_ATTEMPT'))}
 
 
-def _decisions(value, expected):
-    require_exact_keys(value, {'schemaVersion', 'producer', 'workflowSha', 'ready', 'preparation', 'runtime'},
-                       'Routing decisions')
+def _decisions(value, expected, *, retained_sdk=False):
+    keys = {'schemaVersion', 'producer', 'workflowSha', 'ready', 'preparation', 'runtime'}
+    if type(value) is dict and 'androidValidation' in value:
+        keys.add('androidValidation')
+        selection = require_exact_keys(value['androidValidation'], {'receiptSha256', 'authority'}, 'Android validation')
+        require_sha256(selection['receiptSha256'], 'Android validation receipt')
+        authority = require_exact_keys(selection['authority'], {'schemaVersion', 'trustedAndroidWorkflowSha',
+            'trustedSourceCommit', 'trustedSourceTree'}, 'Android authority')
+        if (require_integer(authority['schemaVersion'], 'Android authority schema') != 1
+                or any(not re.fullmatch('[0-9a-f]{40}', require_string(authority[key], key))
+                       for key in authority if key != 'schemaVersion')):
+            raise ValueError('Invalid routing Android authority')
+    require_exact_keys(value, keys, 'Routing decisions')
     producer = validate_producer(value['producer'])
+    # Only a needs hint. The exact plan, locator and workflow remain bound.
+    # Admission replays state and observes originals independently.
+    if retained_sdk and str(producer['runAttempt']) != str(expected['runAttempt']):
+        import producer_scope
+        attempt = os.environ.get('GITHUB_RUN_ATTEMPT', '')
+        if (attempt.isdecimal() and attempt == str(expected['runAttempt'])
+                and producer['runAttempt'] < int(attempt) <= 51
+                and producer['event'] == 'pull_request'
+                and producer_scope.current_pull_request(os.environ) == producer['pullRequest']
+                and os.environ.get('GITHUB_RUN_ID') == str(producer['runId'])
+                and os.environ.get('GITHUB_SHA') == producer['commit']
+                and os.environ.get('GITHUB_REPOSITORY') == producer['repository']):
+            expected = dict(expected, runAttempt=producer['runAttempt'])
     if (type(value['schemaVersion']) is not int or value['schemaVersion'] != 1 or value['workflowSha'] != expected['workflowSha']
             or any(str(producer[key]) != str(expected[key]) for key in
                    ('repository', 'commit', 'tree', 'runId', 'runAttempt'))):
@@ -341,7 +512,7 @@ def select(value, locator, expected, *, family):
     if (type(value['schemaVersion']) is not int or value['schemaVersion'] != 1 or value['planId'] != expected['planId']
             or value['locator'] != _locator(locator) or not value['locator']['artifact_id']):
         raise ValueError('Routing plan or immutable state locator changed')
-    decisions = _decisions(value['decisions'], expected)
+    decisions = _decisions(value['decisions'], expected, retained_sdk=family != 'runtime')
     if family == 'runtime':
         if type(decisions['runtime']) is not dict:
             raise ValueError('Runtime transition still needs authenticated continuation')

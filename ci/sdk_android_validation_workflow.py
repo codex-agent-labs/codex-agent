@@ -714,6 +714,10 @@ def main(argv=None) -> int:
             execute(**arguments, environ=os.environ, token=os.environ.get("GITHUB_TOKEN", ""),
                     **admissions, **semantic)
     except (OSError, ValueError) as error:
+        from products.gradle_bootstrap import FetchExhausted, report_referenced_logs
+        report_referenced_logs(str(error))
+        if isinstance(error, FetchExhausted) and os.environ.get("GITHUB_OUTPUT") and os.environ.get("BUILD_KEY"):
+            return error.report()
         parser.error(str(error))
     return 0
 

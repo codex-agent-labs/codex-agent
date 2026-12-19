@@ -4,6 +4,7 @@ from copy import deepcopy
 from contextlib import ExitStack
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,11 +23,12 @@ if str(CI_ROOT) not in sys.path:
 import native_wrappers
 from ci import sdk_native_validation_workflow as worker
 from ci.products.inventory import canonical_json_bytes, sha256_bytes
+from ci.tests.upload_retry_shape import collapse
 
 
 class SdkNativeValidationWorkerActionTest(unittest.TestCase):
     def setUp(self):
-        self.action = (ROOT / '.github/actions/sdk-native-validation-worker/action.yml').read_text()
+        self.action = collapse((ROOT / '.github/actions/sdk-native-validation-worker/action.yml').read_text())
         self.temporary = tempfile.TemporaryDirectory(prefix='native-validation-action-')
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
@@ -68,6 +70,45 @@ class SdkNativeValidationWorkerActionTest(unittest.TestCase):
 
     def block(self, step):
         return self.action.split('    - id: ' + step + '\n', 1)[1].split('\n    - ', 1)[0]
+
+    def test_cpp_hosts_use_the_reviewed_cmake_before_execution(self):
+        marker = "    - if: inputs.component == 'cpp'\n      name: Select the reviewed CMake for C++ validation\n"
+        self.assertEqual(1, self.action.count(marker))
+        self.assertLess(self.action.index('name: Select the reviewed MSVC toolset'), self.action.index(marker))
+        self.assertLess(self.action.index(marker), self.action.index('    - id: execute\n'))
+        step = self.action.split(marker, 1)[1].split('\n    - ', 1)[0]
+        script = textwrap.dedent(step.split('      run: |\n', 1)[1])
+        self.assertNotIn('GITHUB_ENV', script)  # the Windows policy rejects an injected generator
+        for system, observed, accepted in (('Linux', '4.4.5', True), ('Linux', '4.5.0', False)):
+            with self.subTest(system=system, observed=observed):
+                root = self.root / observed; tools = root / 'tools'; tools.mkdir(parents=True)
+                fake = tools / 'python3'
+                fake.write_text('#!/bin/bash\nprintf "%s\\n" "$*" > "$RUNNER_TEMP/argv"\nwhile [ "$1" != --target ]; do shift; done\n'
+                    'mkdir -p "$2/cmake/data/bin"\nfor t in cmake ctest; do printf \'#!/bin/bash\\necho "\'$t\' version '
+                    + observed + '"\\necho more\\n\' > "$2/cmake/data/bin/$t"; chmod +x "$2/cmake/data/bin/$t"; done\n')
+                fake.chmod(0o755)
+                result = subprocess.run(['bash', '-c', script], capture_output=True, text=True, env={
+                    'PATH': str(tools) + os.pathsep + os.environ['PATH'], 'RUNNER_TEMP': str(root), 'RUNNER_OS': system,
+                    'GITHUB_PATH': str(root / 'path'), 'GITHUB_ENV': str(root / 'env')})
+                self.assertEqual(accepted, result.returncode == 0, result.stderr)
+                self.assertEqual(accepted, (root / 'path').exists())
+                argv = (root / 'argv').read_text().split()
+                self.assertLessEqual({'--require-hashes', '--only-binary', '--no-deps'}, set(argv))
+                requirement = (root / 'codex-agent-cmake-requirements.txt').read_text()
+                self.assertTrue(requirement.startswith('cmake==4.4.5 \\\n'), requirement)
+                self.assertEqual(4, len(set(re.findall(r'--hash=sha256:([0-9a-f]{64})', requirement))))
+
+    def test_windows_cpp_selects_exactly_the_reviewed_compiler(self):
+        from ci import sdk_cpp_windows_policy
+        shared = "    - if: inputs.component != 'cpp' || runner.os != 'Windows'\n      uses: ./.github/actions/setup-msvc\n"
+        self.assertEqual(1, self.action.count("uses: ./.github/actions/setup-msvc\n"))
+        self.assertIn(shared, self.action)
+        own = self.action.split("    - if: inputs.component == 'cpp' && runner.os == 'Windows'\n", 1)[1].split("\n    - ", 1)[0]
+        version = re.search(r'\$version = "([0-9.]+)"', own)[1]
+        self.assertIn('{"' + version + '"}', Path(sdk_cpp_windows_policy.__file__).read_text())
+        self.assertIn("Microsoft.VisualStudio.Component.VC." + version.rsplit(".", 1)[0] + ".x86.x64", own)
+        self.assertIn("-vcvars_ver=$version", own)
+        self.assertLess(self.action.index(own), self.action.index("    - id: execute\n"))
 
     def execute(self, step):
         code = self.block(step).split("python3 -B - <<'PY'\n", 1)[1].rsplit('PY', 1)[0]
@@ -260,7 +301,7 @@ class SdkNativeValidationWorkerActionTest(unittest.TestCase):
         self.assertLess(self.action.index('- id: runtime-authorization'), self.action.index('uses: ./.github/actions/setup-kmp'))
 
     def test_paired_capture_shell_preserves_optional_wave_and_policy(self):
-        action = (ROOT / '.github/actions/capture-runtime-state/action.yml').read_text()
+        action = collapse((ROOT / '.github/actions/capture-runtime-state/action.yml').read_text())
         script = textwrap.dedent(action.split('        script: |\n', 1)[1])
         binary = self.root / 'bin'
         binary.mkdir()

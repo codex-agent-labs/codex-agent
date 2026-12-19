@@ -387,6 +387,48 @@ class SdkCampaignSelectionTest(unittest.TestCase):
             self.assertFalse((root / "wrong-qualified").exists())
             self.assertEqual(before, rows)
 
+    def test_s93_catalog_replays_reference_only_validation_under_the_package_recapture_authority(self):
+        # sdk-catalog verifies all 62 phases. A fresh iOS validation V names its package upload P
+        # (2ccb6325), so the replay and the catalog staging must run inside the caller-pinned
+        # authority, released before the CLI returns, exactly like sdk-completion.
+        import sdk_ios_original_validation as validation
+        seen = []
+        def held(name):
+            state = validation._PACKAGE_RECAPTURE.get()
+            seen.append((name, None if state is None else (state["trustedWorkflowSha"], state["token"])))
+        with tempfile.TemporaryDirectory(prefix="sdk-catalog-cli-authority-") as temporary:
+            root = Path(temporary).resolve()
+            output = root / "github-output"
+            args = ["--plan", str(root / "plan.json"), "--discovery-root", str(root / "discovery"),
+                    "--state-root", str(root / "state"), "--repository-root", str(root),
+                    "--destination", str(root / "catalog"), "--github-output", str(output),
+                    "--sdk-original-workflow-sha", "a" * 40]
+            result = {"phaseCount": 62, "objectBytes": 1, "indexSha256": "sha256:" + "a" * 64,
+                      "publicKeySha256": "sha256:" + "b" * 64}
+            def replay(*unused, **options):
+                held("replay")
+                return SimpleNamespace(completed_frozen=None)
+            def stage(*unused):
+                held("stage")
+                return result
+            with patch.dict("os.environ", {"GITHUB_TOKEN": "caller-token"}), \
+                 patch.object(catalog_caller.products, "_verified_product_state", side_effect=replay), \
+                 patch.object(catalog_caller, "stage_completed_sdk_catalog", side_effect=stage), \
+                 redirect_stdout(StringIO()):
+                self.assertEqual(0, catalog_caller_main(args))
+            self.assertEqual([("replay", ("a" * 40, "caller-token")), ("stage", ("a" * 40, "caller-token"))], seen)
+            self.assertIsNone(validation._PACKAGE_RECAPTURE.get())
+            # An unpinned caller workflow never yields an authority, so nothing is replayed.
+            seen.clear()
+            output.unlink()
+            args[args.index("a" * 40)] = "main"
+            with patch.object(catalog_caller.products, "_verified_product_state", side_effect=replay), \
+                 patch.object(catalog_caller, "stage_completed_sdk_catalog", side_effect=stage), \
+                 redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                catalog_caller_main(args)
+            self.assertEqual([], seen)
+            self.assertFalse(output.exists())
+
     def test_catalog_cli_holds_explicit_completed_policy_through_output(self):
         import reuse_qualification as qualification
         from products.inventory import canonical_json_bytes

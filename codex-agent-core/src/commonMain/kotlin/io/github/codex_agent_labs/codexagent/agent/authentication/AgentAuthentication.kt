@@ -61,6 +61,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -266,9 +267,12 @@ internal suspend fun CodexAgentClient.applyLoginCompletionAction(completion: Log
     }
 }
 
+// Discards the state of the failed runtime, then releases operations waiting to use its replacement. Takes no
+// lock that is held across a connection call (built-in enablement goes stale by its runtime failure count), so
+// the operations waiting in awaitRuntimeFailuresHandled can never block it.
 internal suspend fun CodexAgentClient.handleConnectionFailureAction(code: String, message: String) {
+    val runtimeFailures = connection.runtimeFailures.value
     stateLock.withLock { authenticated = false }
-    builtInToolGate.withLock { builtInEnablementLoaded = false }
     loginStateLock.withLock {
         loginId = null
         loginStarting = false
@@ -298,4 +302,5 @@ internal suspend fun CodexAgentClient.handleConnectionFailureAction(code: String
         conversationRuntimeSettings.clear()
     }
     eventsChannel.send(AgentEvent.Failure(null, code, message, isRecoverable = true))
+    handledRuntimeFailures.update { maxOf(it, runtimeFailures) }
 }

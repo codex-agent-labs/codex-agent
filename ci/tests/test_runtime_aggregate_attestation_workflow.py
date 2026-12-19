@@ -7,6 +7,7 @@ import subprocess
 import unittest
 
 from ci.tests.test_contract_attestation_workflow import workflow_job
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,7 +21,7 @@ def shell(step):
 class RuntimeAggregateAttestationWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.source = (ROOT / ".github/workflows/product-validation.yml").read_text()
+        cls.source = collapse((ROOT / ".github/workflows/product-validation.yml").read_text())
         cls.job = workflow_job(cls.source, "runtime-aggregate-attestation")
         cls.steps = re.split(r"(?=^      - )", cls.job, flags=re.MULTILINE)
         cls.signing_step, = [step for step in cls.steps

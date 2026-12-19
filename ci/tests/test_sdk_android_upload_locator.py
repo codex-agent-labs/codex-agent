@@ -16,6 +16,79 @@ from ci.tests import test_runtime_aggregate_upload as fixture
 
 
 class AndroidUploadLocatorTest(unittest.TestCase):
+    def test_completed_validation_routes_original_firebase_pins_to_metadata(self):
+        import zipfile
+        import product_reuse
+        import reuse_qualification as native
+        from ci.tests.test_products import phase_receipt
+        from ci.sdk_native_continuation import emit, bind
+        from products.inventory import sha256_bytes
+        from products.receipt import compute_build_key
+        fields = dict(product="sdk", component="sdk-android", phase="validation", target="android")
+        receipt = {**phase_receipt(), **fields}
+        receipt["producer"].update(pullRequest=40, workflowPath=".github/workflows/ci.yml")
+        receipt["buildKey"] = compute_build_key(**fields, inputs=receipt["inputs"])
+        producer = receipt["producer"]
+        consumer = {**producer, "runId": producer["runId"] + 1}
+        row = dict(fields, buildKey=receipt["buildKey"], receiptSha256=sha256_bytes(locator.canonical_json_bytes(receipt)),
+            objectSha256="sha256:" + "a" * 64, state="retained")
+        workflow = "d" * 40
+        source = dict(trustedSourceCommit="1" * 40, trustedSourceTree="2" * 40)
+        sdk = {"extension": {"spec": {"originals": [dict(fields, workflowSha=workflow)],
+            "completedPhases": [row]}}}
+        cap = native.CompletedFrozenReuse({"expectedResult": {"phases": [row]}}, [receipt],
+            native._COMPLETED_FROZEN, revision=consumer["commit"], sdk=sdk)
+        run = {"referenced_workflows": [{"path": locator.ANDROID_WORKFLOW_REFERENCE, "sha": workflow}],
+               "id": producer["runId"], "run_attempt": producer["runAttempt"], "head_sha": producer["commit"]}
+        job = dict(id=100, run_id=producer["runId"], status="completed", conclusion="success", head_sha=run["head_sha"],
+            name=locator.FIREBASE_JOB, started_at="2026-09-11T09:00:00Z", completed_at="2026-09-11T10:00:00Z")
+        observed = [{"run": run, "jobs": [job]}]
+        metadata = dict(fields, phase="metadata", inputs=receipt["inputs"])
+        metadata.update(schemaVersion=1, buildKey=compute_build_key(**metadata))
+        binding = dict(source, schemaVersion=1, kind="firebase-android-input-binding", files=[],
+            candidateCommit=producer["commit"], candidateTree=producer["tree"])
+        root = Path(__file__).resolve().parents[2] / ".github/workflows"
+        step = (root / "product-validation.yml").read_text().split("      - id: retained-device\n")[1]
+        script = textwrap.dedent(step.split("          python3 -B - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+        child = (root / "sdk-android-metadata-validation.yml").read_text().split("      - id: authority\n")[1]
+        gate = textwrap.dedent(child.split("          python3 -I -B - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary).resolve()
+            archive = directory / "protected.zip"
+            with zipfile.ZipFile(archive, "w") as zipped:
+                zipped.writestr("input-binding.json", locator.canonical_json_bytes(binding))
+            artifact = dict(id=1, name="codex-agent-ci-android-firebase-" + producer["commit"], expired=False,
+                digest=sha256_bytes(archive.read_bytes()), created_at="2026-09-11T09:30:00Z")
+            output = directory / "outputs"
+            def download(*args, destination, **kwargs):
+                destination.write_bytes(archive.read_bytes())
+                return artifact, destination
+            with patch.object(product_reuse, "_consumer", return_value={"producer": consumer}), \
+                    patch.object(native.CompletedFrozenReuse, "observe_extended_sdk", return_value=({}, artifact, observed)), \
+                    patch.object(product_reuse, "_observe_ci_producer_jobs", return_value=observed), \
+                    patch.object(product_reuse, "paginated_items", return_value=[artifact]), \
+                    patch.object(product_reuse, "_download_contract_ci_upload", side_effect=download):
+                emit({}, {"phases": [row, dict(product="runtime", component="runtime-aggregate", phase="metadata",
+                    target="aggregate"), dict(product="runtime", component="jvm", phase="binary", target="jvm",
+                    state="ready")]}, [metadata], {}, {}, directory, {"GITHUB_TOKEN": "offline"}, "e" * 40,
+                    output, completed_frozen=cap)
+            decisions = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["routing_decisions"])
+            route = bind(decisions, dict(artifact_id="11", artifact_digest=row["objectSha256"], state_wave="0",
+                sdk_state_wave=""), dict(consumer, planId=10, workflowSha="e" * 40))
+            authority = directory / "authority"
+            env = dict(MATRIX='{"include":[]}', REQUIRED="false", PULL_REQUEST="40",
+                GITHUB_REPOSITORY=locator.REPOSITORY, GITHUB_EVENT_NAME="pull_request",
+                GITHUB_RUN_ID=str(consumer["runId"]), GITHUB_RUN_ATTEMPT="1", GITHUB_OUTPUT=str(authority),
+                ROUTING=json.dumps(route))
+            with patch.dict(os.environ, env):
+                exec(script, {})
+            raw = authority.read_text().split("authority<<ANDROID_AUTHORITY\n")[1].split("\nANDROID_AUTHORITY")[0]
+            self.assertEqual(dict(source, schemaVersion=1, trustedAndroidWorkflowSha=workflow), json.loads(raw))
+            with patch.dict(os.environ, AUTHORITY=raw, GITHUB_OUTPUT=str(directory / "child")):
+                exec(gate, {})
+            with self.assertRaisesRegex(ValueError, "proved identity"):
+                cap.envelope(dict(row, receiptSha256=row["objectSha256"]))
+
     def test_actual_metadata_route_selects_original_authority_without_device_rebuild(self):
         source = (Path(__file__).resolve().parents[2] / ".github/workflows/product-validation.yml").read_text()
         step = source.split("      - id: retained-device\n", 1)[1].split("\n  android-sdk-apk:", 1)[0]
@@ -175,6 +248,26 @@ class AndroidUploadLocatorTest(unittest.TestCase):
                     self.assertEqual("50b21ae250d6a515f29a2d067628ad4e0bf6f213", value["trustedAndroidWorkflowSha"])
                     self.assertEqual("d8fff91c7fde6e3721fe4979fe911e2020dc7eda", value["trustedSourceCommit"])
 
+    def test_closed_pr31_plan_downloads_are_retired_but_original_capture_pins_remain(self):
+        consumer = dict(repository=locator.REPOSITORY, workflowPath=".github/workflows/ci.yml",
+            event="pull_request", pullRequest=31, runId=40140521275, runAttempt=1)
+        for key in ("sha256:2ff282b398d370be407038bdbf3e4cace0ef024c1c9d2e2f0fca5ba20a228637",
+                    "sha256:812589fb951acd978bded008066d57eb59113c597a4ebbef66873cada8332571"):
+            with self.subTest(key=key):
+                origin = locator.retained_android_evidence_origin(key, consumer)
+                self.assertIn("protected", origin)
+                self.assertIsNone(locator.retained_android_evidence_origin(key, {**consumer, "pullRequest": 40}))
+                with patch.object(locator.products, "_observe_ci_producer_jobs", side_effect=AssertionError("Unexpected read")), \
+                        self.assertRaisesRegex(ValueError, "no reviewed plan"):
+                    locator.capture_retained_android_plan(origin, self.f.root, self.f.root / "retired", token="fixture")
+
+    @patch.dict(locator._RETAINED_ANDROID_PLANS, {40140521274: (12578322474,
+        "sha256:0273d9f7eeb167276732148a7e9080d1585bee747435baf5fdd68bec30e95569", {
+            "impact-plan.json": (170201, "8d9d69af893b1416f746e07b0c983f841a0bf64b4383dc550189fa1e3cf325f4"),
+            "inventories/android/production-inputs.git-tree": (120991, "fada8575a9ef1e5c47b2e567fd57e3e662296542c17c5f0d6decf510b502ac8b"),
+            "inventories/android/test-inputs.git-tree": (1911, "65be67ce424143079d3ee33943cb5161f0a7a136447af8a42a2a3d3f29bf2cf3"),
+            "inventories/android/metadata-inputs.git-tree": (314, "04f68e123cb2c77b5863adc88dfe4930d401ef99d4e7e7881f198de93fbc9f4c"),
+        })})
     def test_fixture_successor_plan_reads_exact_four_controls_after_original_window(self):
         import runtime_reference_archive as archive_reader
         consumer = dict(repository=locator.REPOSITORY, workflowPath=".github/workflows/ci.yml",
@@ -253,6 +346,10 @@ class AndroidUploadLocatorTest(unittest.TestCase):
 
     def api(self, url, token):
         self.requests.append(url)
+        if url.endswith("/actions/runs/71/attempts/3"):
+            return json.dumps(self.f.run).encode()
+        if "/actions/runs/71/attempts/3/jobs?" in url:
+            return json.dumps({"jobs": self.f.jobs}).encode()
         if "/actions/runs/71/artifacts?" in url:
             self.assertEqual("synthetic-token", token)
             return json.dumps({"artifacts": self.listing}).encode()
@@ -279,6 +376,53 @@ class AndroidUploadLocatorTest(unittest.TestCase):
         self.assertEqual(1, sum("/actions/runs/71/artifacts?" in value for value in self.requests))
         self.assertEqual(1, sum(value.endswith("/actions/artifacts/701") for value in self.requests))
         self.assertEqual(self.f.plan_path.read_bytes(), locator.canonical_json_bytes(self.f.plan))
+
+    def test_apk_uses_successful_jobs_immutable_upload_id(self):
+        caller = (Path(__file__).resolve().parents[2] / ".github/workflows/product-validation.yml").read_text()
+        apk = caller.split("\n  android-sdk-apk:\n", 1)[1].split("    steps:", 1)[0]
+        self.assertIn("artifact_id: ${{ steps.upload.outputs.artifact-id }}", apk)
+        self.assertIn("artifactId: ${{ needs.android-sdk-apk.outputs.artifact_id }}", caller)
+        android = caller.split("\n  android-runtime-evidence:\n", 1)[1].split("    secrets:", 1)[0]
+        self.assertIn("planArtifactId: ${{ needs.plan.outputs.plan_id }}", android)
+
+    def test_failed_attempts_same_name_never_wins_attach_lookup(self):
+        self.f.run["run_started_at"] = "2026-09-11T08:00:00Z"
+        for job in self.f.jobs:
+            job["run_attempt"] = 2
+        stale = dict(self.f.artifact, id=699, created_at="2026-09-11T07:15:00Z")
+        self.listing.insert(0, stale)
+        self.assertEqual(701, self.call()["artifact_id"])
+        self.listing.reverse()
+        self.assertEqual(701, self.call()["artifact_id"])
+        self.f.jobs[1]["run_attempt"] = 1
+        with self.assertRaises(ValueError):
+            self.call()
+
+    def test_retained_attach_follows_projection_to_original_id(self):
+        self.f.run["run_started_at"] = "2026-09-11T11:00:00Z"
+        for job in self.f.jobs:
+            job["run_attempt"] = 2
+        current = dict(run=self.f.run, jobs=self.f.jobs)
+        prior = dict(run=dict(self.f.run, run_attempt=1, run_started_at="2026-09-11T08:00:00Z"),
+                     jobs=[dict(job, run_attempt=1, id=job["id"] - 10) for job in self.f.jobs])
+        with patch.object(locator.products, "_observe_ci_producer_jobs", side_effect=[(current,), (prior,)]) as observe:
+            self.assertEqual(701, self.call()["artifact_id"])
+            self.assertEqual(2, observe.call_count)
+        prior["jobs"][1]["conclusion"] = "failure"
+        with patch.object(locator.products, "_observe_ci_producer_jobs", side_effect=[(current,), (prior,)]), \
+                self.assertRaises(ValueError):
+            self.call()
+
+    def test_third_attempt_requires_job_origin_for_overlapping_names(self):
+        self.environment["GITHUB_RUN_ATTEMPT"] = "3"
+        self.f.run["run_attempt"] = 3
+        self.listing += [dict(self.f.artifact, id=k, created_at=f"2026-09-11T0{k}:00:00Z") for k in (4, 6)]
+        with self.assertRaises(ValueError):
+            self.call()
+        self.f.run["run_started_at"] = "2026-09-11T08:00:00Z"
+        for job in self.f.jobs:
+            job["run_attempt"] = 3
+        self.assertEqual(701, self.call()["artifact_id"])
 
     def test_dispatch_locator_requires_successful_original_authorization(self):
         commit = self.f.plan["validationCommit"]

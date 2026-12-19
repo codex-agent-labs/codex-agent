@@ -35,6 +35,9 @@ from typing import Any, Callable, Iterable, Mapping
 REPOSITORY = "codex-agent-labs/codex-agent"
 MAIN = "main"
 PINNED_PULL_REQUEST = 31
+# Reviewed PRs whose campaigns may supply owner-pinned originals. Every consumer still binds
+# the exact pinned run, job, upload digest and workflow; this list only bounds the PR.
+OWNER_PULL_REQUESTS = frozenset({PINNED_PULL_REQUEST, 40})
 CI_WORKFLOW = ".github/workflows/ci.yml"
 PRODUCER_EVENTS = frozenset({"pull_request", "merge_group", "workflow_dispatch"})
 CONSUMER_EVENTS = frozenset({"pull_request", "merge_group"})
@@ -1232,8 +1235,39 @@ def _write_bundle(destination: Any, bundle: Mapping[str, Any]) -> None:
         raise
 
 
+# A single GitHub 5xx or dropped connection must not fail a merge-group run; the
+# reads are idempotent (a failed download removes its partial file).
+_TRANSIENT_GITHUB_DELAYS_SECONDS = (1, 2, 4, 8, 16, 30)
+
+
+def _transient_github_failure(error: BaseException) -> bool:
+    import socket
+    import urllib.error
+    from http.client import IncompleteRead
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in {500, 502, 503, 504}
+    if isinstance(error, urllib.error.URLError):
+        return isinstance(error.reason, (socket.gaierror, TimeoutError, ConnectionError))
+    return isinstance(error, (TimeoutError, ConnectionError, IncompleteRead))
+
+
+def _retry_transient_github(call: Callable[[], Any], *, sleep: Callable[[float], Any] | None = None) -> Any:
+    import time
+    import urllib.error
+    for delay in (*_TRANSIENT_GITHUB_DELAYS_SECONDS, None):
+        try:
+            return call()
+        except Exception as error:
+            if delay is None or not _transient_github_failure(error):
+                raise
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
+            (time.sleep if sleep is None else sleep)(delay)
+    raise AssertionError("unreachable")
+
+
 class GitHubReads:
-    """Fixed read-only GETs on the canonical repository (never another origin)."""
+    """Fixed read-only GETs on the canonical repository (never another origin), retried when transient."""
 
     def __init__(self, token: str, api_url: str = GITHUB_API):
         if api_url != GITHUB_API or not isinstance(token, str) or not token:
@@ -1242,15 +1276,17 @@ class GitHubReads:
 
     def json(self, path: str) -> Any:
         from reuse import api_json
-        return api_json(f"{GITHUB_API}/repos/{REPOSITORY}/{path}", self._token)
+        return _retry_transient_github(lambda: api_json(f"{GITHUB_API}/repos/{REPOSITORY}/{path}", self._token))
 
     def items(self, path: str, key: str) -> list[Any]:
         from reuse import paginated_items
-        return paginated_items(f"{GITHUB_API}/repos/{REPOSITORY}/{path}", key, self._token)
+        return _retry_transient_github(
+            lambda: paginated_items(f"{GITHUB_API}/repos/{REPOSITORY}/{path}", key, self._token))
 
     def download(self, artifact: Mapping[str, Any], destination: Any, max_bytes: int) -> None:
         from reuse import download_artifact_to_file
-        download_artifact_to_file(dict(artifact), self._token, destination, max_bytes=max_bytes)
+        _retry_transient_github(
+            lambda: download_artifact_to_file(dict(artifact), self._token, destination, max_bytes=max_bytes))
 
     def verify_attestation(self, subject: Any, bundle: Any, *, signer_digest: str, source_digest: str) -> Any:
         """Native Sigstore verification with the same pins as the other attested reuse paths.

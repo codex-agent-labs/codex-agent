@@ -7,6 +7,7 @@ from unittest.mock import patch
 import sdk_workflow as workflow
 import reuse_qualification as qualification
 import product_reuse as products
+import completed_sdk_reuse as completed
 from products.inventory import canonical_json_bytes
 from ci.tests.test_sdk_checkpoint_collectors import CheckpointCollectorTest
 
@@ -18,6 +19,10 @@ class CollectorProcessTest(unittest.TestCase):
         self.output=self.root/'runner-output';self.output.touch()
         self.plan=self.root/'caller-plan.json';self.plan.write_text('{}\n')
         self.events=[];self.calls=0;self.cap=None;self.failure=None
+        # This synthetic repository has no bootstrap commit; an empty baseline
+        # means that every body this checkpoint proves must be kept.
+        baseline=patch.object(completed,'checkpoint_bootstrap_phases',return_value={})
+        self.baseline=baseline.start();self.addCleanup(baseline.stop)
         self.arguments=['collect','--capture-plan',str(self.plan),'--capture-destination',str(self.root/'captured'),
             '--capture-artifact-id','101','--capture-artifact-sha256','sha256:'+'a'*64,
             '--capture-state-wave','0','--capture-sdk-state-wave','10',
@@ -25,6 +30,11 @@ class CollectorProcessTest(unittest.TestCase):
             '--trusted-workflow-sha','c'*40,'--github-output',str(self.output),'--wave','11','--family','core-binary',
             '--completed-frozen-policy',str(self.root/'policy'),'--sdk-checkpoint-owner',str(self.root/'owner'),
             '--sdk-checkpoint','{"fixture":"selection"}','--checkpoint-controls']
+
+    def kept(self):
+        # Capture must already see which bodies the bootstrap-only waves need.
+        self.assertTrue(self.cap._kept);self.assertFalse(self.cap._kept & self.cap.deferred_objects())
+        self.assertEqual(self.cap._checkpoint.bootstrap(),self.baseline.call_args.args[0])
 
     @contextmanager
     def boundaries(self):
@@ -52,6 +62,7 @@ class CollectorProcessTest(unittest.TestCase):
             self.events.append('capture');self.assertIs(self.cap,arguments['completed_frozen'])
             self.cap.check_consumer(self.fixture.c.consumer)
             self.assertEqual(self.plan,arguments['plan']);self.assertEqual(101,arguments['artifact_id'])
+            self.kept()
             self.assertEqual(10,arguments['sdk_state_wave']);self.assertEqual(self.output,arguments['github_output_path'])
             if self.failure=='capture':raise ValueError('capture gate failed')
             return {'input_root':self.root/'captured/original'}
@@ -127,7 +138,7 @@ class CollectorProcessTest(unittest.TestCase):
             with self.subTest(change=change):
                 self.plan.write_text(f.spec['sourcePlan'])
                 def capture(**kwargs):
-                    self.assertIs(self.cap,kwargs['completed_frozen']);self.assertEqual(self.plan,kwargs['plan'])
+                    self.assertIs(self.cap,kwargs['completed_frozen']);self.assertEqual(self.plan,kwargs['plan']);self.kept()
                     return {'input_root':self.root/'captured/original'}
                 def collect(**kwargs):
                     self.assertIs(self.cap,kwargs['completed_frozen']);self.cap.check_consumer(self.fixture.c.consumer)

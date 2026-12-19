@@ -56,6 +56,7 @@ class DesktopClassifierImportFunctionalTest {
                     "packageLinuxArm64AppServer",
                     "-PcodexAgent.desktopClassifierDirectory=${project.absolutePath}",
                     "-PcodexAgent.target=jvm",
+                    "--offline",
                     "--no-configuration-cache",
                     "--stacktrace",
                 )

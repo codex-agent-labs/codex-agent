@@ -17,14 +17,15 @@ from ci.products.inventory import regular_file_inventory, sha256_bytes, write_ca
 from ci.products.sdk_apple_source import verify_sdk_apple_original_source
 from ci.tests import test_ci as ci_fixture
 from ci.tests import test_contract_projection as contract_fixture
+from ci.tests.upload_retry_shape import collapse
 
 
 class SdkAppleSourceImportTest(unittest.TestCase):
     def test_original_swift_upload_identity_is_forwarded_without_recreating_lane_bytes(self):
         from ci.tests.test_contract_attestation_workflow import workflow_job
         repository = Path(__file__).resolve().parents[2]
-        action = (repository / ".github/actions/run-ci-lane/action.yml").read_text()
-        apple = (repository / ".github/workflows/apple-runtime-evidence.yml").read_text()
+        action = collapse((repository / ".github/actions/run-ci-lane/action.yml").read_text())
+        apple = collapse((repository / ".github/workflows/apple-runtime-evidence.yml").read_text())
         upload = action.split("    - id: upload_lane\n", 1)[1].split("    - name:", 1)[0]
         self.assertIn("uses: actions/upload-artifact@", upload)
         self.assertIn("path: ${{ steps.identity.outputs.path }}", upload)

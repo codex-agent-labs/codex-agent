@@ -41,6 +41,7 @@ class SdkPlatformMetadataDispatchTest {
                 val property = if (component == "sdk-core") "sdkFacadeMetadataRequest" else "sdkAndroidMetadataRequest"
                 val result = GradleRunner.create().withProjectDir(repository).withArguments(
                     "ciProductPhase", "--dry-run", "--offline", "--no-configuration-cache", "--console=plain",
+                    "--gradle-user-home", System.getenv("GRADLE_USER_HOME") ?: File(System.getProperty("user.home"), ".gradle").path,
                     "-PcodexAgent.product=sdk", "-PcodexAgent.component=$component", "-PcodexAgent.phase=metadata",
                     "-PcodexAgent.target=$target", "-PcodexAgent.sdkVersion=0.8.0",
                     "-PcodexAgent.$property=${request.path}",

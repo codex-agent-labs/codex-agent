@@ -15,7 +15,7 @@ class ReviewedWorkflowPublicationTest(unittest.TestCase):
     def test_plan_resolves_native_publication_before_source_execution(self):
         root = PATH.parents[3]
         text = (root / ".github/workflows/product-validation.yml").read_text()
-        plan = text.split("\n  plan:\n", 1)[1].split("\n  product:\n", 1)[0]
+        plan = text.split("\n  plan:\n", 1)[1].split("\n  contract-validation:\n", 1)[0]
         self.assertIn("resolve-product-publication@reuse-authority", plan)
         for field in ("workflow_sha", "workflow_repository", "workflow_file_path"):
             self.assertIn("fromJSON(toJSON(job))." + field, plan)

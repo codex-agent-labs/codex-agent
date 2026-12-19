@@ -365,8 +365,9 @@ def _completed_parity(root, revision, result, policy_path, archive, token, *, ad
             or policy["kind"] != "completed-sdk-parity"):
         raise ValueError("Unsupported original SDK parity policy")
     producer = products.validate_producer(policy["producer"], "Original SDK parity producer")
-    if producer["event"] != "pull_request" or producer["pullRequest"] != (31 if admitted_scope is None else
-            require_integer(admitted_scope, "Discovered parity PR scope", 1)):
+    if producer["event"] != "pull_request" or producer["pullRequest"] not in (
+            producer_scope.OWNER_PULL_REQUESTS if admitted_scope is None else
+            {require_integer(admitted_scope, "Discovered parity PR scope", 1)}):
         raise ValueError("Original SDK parity requires its authorized PR scope")
     job_name = "product-validation / sdk-parity / sdk-parity"
     observation, = products._observe_ci_producer_jobs(
@@ -831,6 +832,7 @@ def _capture_main(argv):
     parser.add_argument("--trusted-workflow-sha", required=True)
     parser.add_argument("--state-wave", type=int, default=0)
     parser.add_argument("--sdk-state-wave", type=int)
+    parser.add_argument("--core-metadata-replay")
     parser.add_argument("--validation-contribution-directory", type=Path)
     parser.add_argument("--include-android-contribution", action="store_true")
     parser.add_argument("--include-node-js-contribution", action="store_true")
@@ -875,6 +877,7 @@ def _capture_main(argv):
         with verification_session(), products._ci_observation_batch(
                 tuple(str(os.environ.get(name)) for name in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")),
                 share_nested=True), metadata_admission_options(args) as admissions, completed_frozen_options(args) as completed, \
+                ExitStack() as replay, \
                 package_reference_recapture(trusted_workflow_sha=args.trusted_workflow_sha, environ=os.environ,
                     token=os.environ.get("GITHUB_TOKEN", "")):
             # Natively completed V/M resolve from the signed checkpoint without replay
@@ -892,7 +895,16 @@ def _capture_main(argv):
             original = args.destination / "original"
             discovery = original / "product-resume-state"
             state = original / "runtime-state" if args.state_wave or args.sdk_state_wave is not None else discovery
-            result = require_sdk_completion(original / "product-resume-inputs/plan/impact-plan.json",
+            plan = original / "product-resume-inputs/plan/impact-plan.json"
+            if args.core_metadata_replay is not None:
+                from sdk_core_metadata_same_campaign import held_downstream_admission
+                if "sdk_facade_metadata_admission" in admissions:
+                    raise ValueError("Completion requires one Core metadata policy")
+                admissions["sdk_facade_metadata_admission"] = replay.enter_context(held_downstream_admission(
+                    args.core_metadata_replay, plan, args.sdk_validation_tooling,
+                    trusted_workflow_sha=args.trusted_workflow_sha, repository_root=args.repository_root,
+                    environ=os.environ, token=os.environ.get("GITHUB_TOKEN", ""), **policies, **completed))
+            result = require_sdk_completion(plan,
                 discovery, state, repository_root=args.repository_root, environ=os.environ,
                 sdk_original_workflow_sha=args.trusted_workflow_sha,
                 **({"include_android_contribution": True} if args.include_android_contribution else {}),
@@ -1055,8 +1067,13 @@ def main(argv=None):
                     _require_capability_output_separate(args.github_output,
                         [args.plan, *paths, args.partial_catalog_destination])
                 options.setdefault("sdk_validation_tooling", None)
-                state = products._verified_product_state(args.plan, *paths, root, os.environ, **options)
-                result = stage_partial_catalog(state, args.partial_catalog_destination)
+                # A fresh reference-only iOS validation V names its package upload P (2ccb6325): its
+                # replay recaptures P only under this caller-pinned authority, as in capture and sdk-catalog.
+                from sdk_ios_original_validation import package_reference_recapture
+                with package_reference_recapture(trusted_workflow_sha=args.sdk_original_workflow_sha,
+                        environ=os.environ, token=os.environ.get("GITHUB_TOKEN", "")):
+                    state = products._verified_product_state(args.plan, *paths, root, os.environ, **options)
+                    result = stage_partial_catalog(state, args.partial_catalog_destination)
                 require_no_signing_secret(os.environ)
         # Policy lifetime checks must succeed before advertising any result.
         if args.github_output is None:

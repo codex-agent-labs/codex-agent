@@ -544,6 +544,57 @@ def verified_parity_inputs(plan, discovery, state, *, repository_root, environ,
         yield inputs
 
 
+def _signed_apple_parity_source(completed, identity, row):
+    """Use only the admitted native extension. A workflow input is never a pin."""
+    from completed_sdk_reuse import OBJECT
+    from reuse_qualification import _phase_records
+    extension = completed.sdk_extension()
+    if extension is None:
+        raise ValueError("Compact Apple parity lacks its approved SDK extension")
+    spec, proof = extension["spec"], extension["proof"]
+    if spec["schemaVersion"] != 4 or sha256_bytes(canonical_json_bytes(spec)) != proof["specSha256"]:
+        raise ValueError("Apple parity recipe differs from the signed extension")
+    phase = _phase_records(spec["completedPhases"], "Apple parity phases").get(identity)
+    origin = _phase_records(spec["originals"], "Apple parity origins").get(identity)
+    locators = [item for item in proof["originals"] if product_reuse._identity(item["instance"]) == identity]
+    if (phase is None or origin is None or len(locators) != 1
+            or any(row.get(k) != phase[k] for k in OBJECT)):
+        raise ValueError("Apple parity requires exactly one matching qualified device original")
+    locator = locators[0]
+    upload = locator["artifact"]
+    if (locator["workflowSha"] != origin["workflowSha"] or locator["job"]["id"] != origin["jobId"]
+            or (upload["id"], upload["digest"]) != (origin["artifactId"], origin["artifactSha256"])):
+        raise ValueError("Apple parity original differs from its signed workflow, job or upload")
+    return origin, upload["size_in_bytes"]
+
+
+@contextmanager
+def _whole_apple_parity_upload(artifact, token, size):
+    """Derive report records only inside the exact, fully hashed worker upload."""
+    from zipfile import ZipFile
+    from products.inventory import sha256_file
+    from runtime_reference_archive import download_archive, _validate_reference_members, open_stored_reference_archive
+    if artifact["size_in_bytes"] != size:
+        raise ValueError("Apple parity upload size differs from its reviewed original")
+    with tempfile.TemporaryDirectory() as work:
+        path = Path(work) / "original.zip"
+        # Ordered SHA-256 over all downloaded ranges against the reviewed digest.
+        download_archive(artifact, token, path, max_bytes=size)
+        name = "execution/apple-validation-evidence.zip"
+        with ZipFile(path) as archive:
+            _validate_reference_members(archive, max_bytes=16 * 1024**3, max_members=16_384)
+            with open_stored_reference_archive(archive, name, expected_bytes=archive.getinfo(name).file_size) as reports:
+                records = []
+                for leaf in ("reports/objective-c-parity.json", "reports/swift-parity.json"):
+                    if not 0 < reports.getinfo(leaf).file_size <= 16 * 1024**2:
+                        raise ValueError("Invalid Apple parity report length")
+                    raw = reports.read(leaf)
+                    records.append(dict(relativePath=leaf, bytes=len(raw), sha256=sha256_bytes(raw)))
+                yield reports, records
+        if path.stat().st_size != size or sha256_file(path) != artifact["digest"]:
+            raise ValueError("Apple parity upload changed while recovering reports")
+
+
 def _completed_apple_parity_files(verified, destination, *, token):
     """Recover genuine raw receipts, after native admission and fresh observation."""
     from reuse_qualification import CompletedFrozenReuse
@@ -575,18 +626,27 @@ def _completed_apple_parity_files(verified, destination, *, token):
         (Q2_PARITY_SOURCE, Q2_PARITY_ARCHIVE_BYTES, Q2_PARITY_REPORTS),
         (Q3_PARITY_SOURCE, Q3_PARITY_ARCHIVE_BYTES, Q3_PARITY_REPORTS),
     ) if all(row[field] == group[0][field] for field in ("buildKey", "receiptSha256"))]
-    if len(matches) != 1:
-        raise ValueError("Compact Apple parity differs from its reviewed original")
-    source, archive_bytes, report_records = matches[0]
+    if len(matches) > 1:
+        raise ValueError("Compact Apple parity original is ambiguous")
+    if matches:
+        source, archive_bytes, report_records = matches[0]
+    else:
+        source, upload_size = _signed_apple_parity_source(completed, identity, row)
     _, artifact, observed = completed.observe_extended_sdk(row, producer=verified.producer, token=token)
     if ((artifact["id"], artifact["digest"]) != (source["artifactId"], source["artifactSha256"])
             or not any(job["id"] == source["jobId"]
                        for observation in observed for job in observation["jobs"])):
         raise ValueError("Compact Apple parity changes its independently qualified upload")
     files = {}
-    with open_reference_archive(artifact, token) as (archive, stream), \
-            open_stored_reference_archive(archive, "execution/apple-validation-evidence.zip",
-                expected_bytes=archive_bytes) as reports:
+    with ExitStack() as stack:
+        if not matches:
+            stream = None
+            reports, report_records = stack.enter_context(
+                _whole_apple_parity_upload(artifact, token, upload_size))
+        else:
+            archive, stream = stack.enter_context(open_reference_archive(artifact, token))
+            reports = stack.enter_context(open_stored_reference_archive(
+                archive, "execution/apple-validation-evidence.zip", expected_bytes=archive_bytes))
         for record in report_records:
             name = Path(record["relativePath"]).name
             destination_file = destination / name
@@ -620,6 +680,50 @@ def _verified_parity_inputs(plan, discovery, state, *, repository_root, environ,
             yield inputs
 
 
+def _parity_native_environment(verified, root, environ):
+    """Recover the independent caller locator only for an iOS checksum rebuild.
+
+    The publisher writes both pins but withholds the generic export on any
+    shared inventory change. Compare against the actual signed SDK inputs
+    producer. Never use this exception for product planning or Apple selection.
+    """
+    import re
+    from products.inventory import git_regular_blob_bytes, tree_entries
+    from products.selection import phase_inventory_paths
+    from reuse_qualification import CompletedFrozenReuse, _changed_inventory_paths
+
+    key = "CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE"
+    policy = environ.get("CODEX_AGENT_COMPLETED_REUSE_POLICY")
+    cap = verified.completed_frozen
+    if (environ.get(key) != "" or not policy or type(cap) is not CompletedFrozenReuse
+            or not environ.get("CODEX_AGENT_SDK_RUNTIME_VALIDATION_AUTHORIZATION")):
+        return environ
+    sdk = cap.sdk_original()
+    if sdk is None:
+        return environ
+    revisions = (sdk["spec"]["sdkInputs"]["source"]["producer"]["commit"],
+                 verified.rebased_request["repositoryRevision"])
+    before, after = (dict(tree_entries(root, revision)) for revision in revisions)
+    changed = _changed_inventory_paths(before, after)
+    manifest = "Package.swift"
+    if (not all(tree.get(manifest, "").startswith("100644\tblob\t") for tree in (before, after))
+            or manifest not in changed or "ci/products/sdk_inputs.py" in changed
+            or "gradle/release/product-signing-keys.json" in changed
+            or any(path.startswith("gradle/release/keys/") for path in changed)):
+        return environ
+    other = tuple(path for path in changed if path != manifest)
+    if any(phase_inventory_paths(other, phase) for phase in PHASE_INSTANCE_IDS):
+        return environ
+    left, right = (git_regular_blob_bytes(root, rev, manifest, max_bytes=1024**2) for rev in revisions)
+    checksum = re.compile(rb'(?m)^([ \t]*checksum: ")[0-9a-f]{64}"$')
+    a, b = (checksum.subn(rb'\1"', body) for body in (left, right))
+    if left == right or a != b or a[1] != 1:
+        return environ
+    # completed_validation_recovery checks this exact caller pin against the
+    # signed source, re-observes the upload and checks the Runtime/Contract join.
+    return {**environ, key: str(Path(policy).with_name("retained-sdk-inputs-source.json"))}
+
+
 @contextmanager
 def _parity_context_inputs(verified, plan, plan_bytes, state, *, root, environ,
                            sdk_validation_tooling, sdk_original_workflow_sha):
@@ -638,7 +742,8 @@ def _parity_context_inputs(verified, plan, plan_bytes, state, *, root, environ,
         from sdk_native_metadata_workflow import completed_validation_recovery
         recovery = completed_validation_recovery(verified.completed_frozen,
             {**verified.rebased_request, **records}, sdk_validation_tooling,
-            product_reuse._apple_package_origin(plan, root, sdk_original_workflow_sha, environ))
+            product_reuse._apple_package_origin(plan, root, sdk_original_workflow_sha,
+                _parity_native_environment(verified, root, environ)))
         if recovery is None:
             raise ValueError("Parity lacks authenticated native recovery authority")
         from products.plan import sdk_validation_dependencies
@@ -845,8 +950,14 @@ def execute_parity(plan, discovery, state, destination, *, repository_root, envi
                 start = log.tell()
                 started = time.monotonic()
                 try:
-                    subprocess.run(command, cwd=root, env=dict(environ), check=True,
-                        stdout=log, stderr=subprocess.STDOUT)
+                    if step == "gradle":
+                        from products.gradle_bootstrap import run_unverified_root_build
+                        code, command = run_unverified_root_build(command, cwd=root, environment=dict(environ), log=log)
+                        if code:
+                            raise subprocess.CalledProcessError(code, command)
+                    else:
+                        subprocess.run(command, cwd=root, env=dict(environ), check=True,
+                            stdout=log, stderr=subprocess.STDOUT)
                 except subprocess.CalledProcessError:
                     _parity_timing(step, language, started, **fields, failed=True)
                     log.flush()
@@ -1857,6 +1968,7 @@ def _workflow_main(argv, *, _continuation=None):
     parsers["collect"].add_argument("--sdk-worker-workflow-path")
     parsers["collect"].add_argument("--sdk-worker-job-name")
     parsers["collect"].add_argument("--core-metadata-caller", type=Path)
+    collected.add_argument("--core-metadata-replay")
     for name in ("matrix", "capture", "collect"):
         add_completed_frozen_argument(parsers[name])
     arguments = vars(parser.parse_args(argv))
@@ -1903,6 +2015,11 @@ def _workflow_main(argv, *, _continuation=None):
                 arguments["plan"] = incoming["plan"]
                 semantic = held.enter_context(completed_frozen_options(arguments))
                 arguments.pop("plan")
+                # Waves 13-17 follow these collectors with only the pinned bootstrap.
+                if "completed_frozen" in semantic and arguments.get("family") in {
+                        "ios-metadata", "core-binary", "core-package"}:
+                    semantic["completed_frozen"].keep_checkpoint_bodies(
+                        arguments["repository_root"], os.environ.get("GITHUB_TOKEN", ""))
                 paths = capture_transport(**incoming, github_output_path=output,
                     repository_root=arguments["repository_root"],
                     trusted_workflow_sha=arguments["trusted_workflow_sha"], **semantic,
@@ -1918,6 +2035,18 @@ def _workflow_main(argv, *, _continuation=None):
             apple_policy = arguments.pop("sdk_apple_validation_policy")
             if apple_policy is not None:
                 arguments["sdk_apple_validation_policy"] = product_reuse._canonical_control(apple_policy, "Caller Apple validation policy")
+            replay = arguments.pop("core_metadata_replay", None)
+            if replay is not None:
+                from sdk_core_metadata_same_campaign import held_downstream_admission
+                if (arguments["family"] not in {"android-binary", "android-package", "android-validation", "android-metadata"}
+                        or "sdk_facade_metadata_admission" in admissions):
+                    raise ValueError("Core replay requires an Android collector and one Core policy")
+                admissions["sdk_facade_metadata_admission"] = held.enter_context(held_downstream_admission(
+                    replay, arguments["input_root"] / "product-resume-inputs/plan/impact-plan.json", policy,
+                    repository_root=arguments["repository_root"], trusted_workflow_sha=arguments["trusted_workflow_sha"],
+                    environ=os.environ, token=os.environ.get("GITHUB_TOKEN", ""),
+                    sdk_validation_tooling=arguments.get("sdk_validation_tooling"),
+                    sdk_apple_validation_policy=arguments.get("sdk_apple_validation_policy"), **semantic))
             result = {"matrix": matrix, "capture": capture, "collect": collect}[command](**arguments, **admissions, **semantic,
                 environ=os.environ, **({"token": os.environ.get("GITHUB_TOKEN", "")} if command != "matrix" else {}))
             if paired:
@@ -1935,6 +2064,8 @@ def _workflow_main(argv, *, _continuation=None):
                 "preparation_sdk_matrix": canonical_json_bytes(prepared["matrix"]).decode().strip()})
         return result
     except (OSError, ValueError) as error:
+        from products.gradle_bootstrap import report_referenced_logs
+        report_referenced_logs(str(error))
         parser.error(str(error))
 
 
@@ -1960,6 +2091,8 @@ def _capture_transport_main(argv):
         with completed_frozen_options(arguments) as semantic:
             capture_transport(**arguments, **semantic, environ=os.environ, token=os.environ.get("GITHUB_TOKEN", ""))
     except (OSError, ValueError) as error:
+        from products.gradle_bootstrap import report_referenced_logs
+        report_referenced_logs(str(error))
         parser.error(str(error))
     return 0
 
@@ -1997,6 +2130,8 @@ def _ios_binary_main(argv):
             execute_ios_binary(plan, discovery, state, destination, **arguments, **admissions, **semantic,
                 native_uploads=uploads, environ=os.environ, token=os.environ.get("GITHUB_TOKEN", ""))
     except (OSError, ValueError) as error:
+        from products.gradle_bootstrap import report_referenced_logs
+        report_referenced_logs(str(error))
         parser.error(str(error))
     return 0
 
@@ -2022,6 +2157,8 @@ def _parity_main(argv, *, full=False):
             execute = execute_parity if full else execute_java_parity
             execute(plan, discovery, state, destination, **arguments, **admissions, **semantic, environ=os.environ)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        from products.gradle_bootstrap import report_referenced_logs
+        report_referenced_logs(str(error))
         parser.error(str(error))
     return 0
 
@@ -2169,6 +2306,8 @@ def main(argv=None):
             action(plan, discovery, state, destination, **arguments, **admissions, **semantic,
                 environ=os.environ, token=os.environ.get("GITHUB_TOKEN", ""))
     except (OSError, ValueError) as error:
+        from products.gradle_bootstrap import report_referenced_logs
+        report_referenced_logs(str(error))
         parser.error(str(error))
     return 0
 

@@ -63,6 +63,25 @@ class ToolingSourceObjectsTest(unittest.TestCase):
                          git.call_args_list[4])
         self.assertFalse(any("checkout" in call.args for call in git.call_args_list))
 
+    def test_s93_transport_failure_retries_the_same_fetch_then_checks_identity(self):
+        missing = subprocess.CalledProcessError(1, ["git", "cat-file"])
+        lost = subprocess.CalledProcessError(128, ["git", "fetch"], stderr=b"fatal: early EOF")
+        with mock.patch.object(tooling_capture, "run_git", side_effect=(
+            HEAD, missing, lost, "", COMMIT, TREE, HEAD,
+        )) as git, mock.patch("product_reuse.time.sleep") as sleep, mock.patch("sys.stderr"):
+            tooling_capture._ensure_original_source(self.repository, self.producer)
+        self.assertEqual(git.call_args_list[2], git.call_args_list[3])
+        self.assertEqual("fetch", git.call_args_list[3].args[1])
+        sleep.assert_called_once_with(5)
+        # A permanent answer is not retried and stays an unavailable-source refusal.
+        denied = subprocess.CalledProcessError(128, ["git", "fetch"], stderr=b"fatal: not our ref " + COMMIT.encode())
+        with mock.patch.object(tooling_capture, "run_git", side_effect=(HEAD, missing, denied)) as git, \
+                mock.patch("product_reuse.time.sleep") as sleep, mock.patch("sys.stderr"), \
+                self.assertRaisesRegex(ValueError, "unavailable"):
+            tooling_capture._ensure_original_source(self.repository, self.producer)
+        self.assertEqual(3, git.call_count)
+        sleep.assert_not_called()
+
     def test_wrong_source_identity_and_invalid_object_ids_reject_before_git(self):
         cases = (
             {**self.producer, "repository": "attacker/repository"},

@@ -211,7 +211,7 @@ class AndroidValidationWorkerActionTest(unittest.TestCase):
 
     def test_original_handoff_requires_successful_execution_upload_and_current_producer(self):
         source = self.script("execute")
-        handoff = source[source.index("subprocess.run(command, cwd=root, check=True)"):]
+        handoff = source[source.index("try:\n    subprocess.run(command, cwd=root, check=True)"):]
         for name in ("validation-receipt-sha256", "validation-artifact-id",
                      "validation-artifact-sha256", "validation-run-id", "validation-run-attempt"):
             self.assertIn("  " + name + ":", self.action)
@@ -246,6 +246,13 @@ class AndroidValidationWorkerActionTest(unittest.TestCase):
                 exec(compile(handoff, "android-handoff", "exec"), scope)
                 self.assertEqual(output.read_text(), "receipt_sha256=sha256:" + "c" * 64 + "\n")
                 output.unlink()
+                for code in (1, 75):
+                    with patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(code, [])), \
+                            self.assertRaises(SystemExit if code == 75 else subprocess.CalledProcessError) as stopped:
+                        exec(compile(handoff, "android-handoff", "exec"), scope)
+                    if code == 75:
+                        self.assertEqual(75, stopped.exception.code)
+                    self.assertFalse(output.exists())
                 for field, wrong in (("tree", "0" * 40), ("runAttempt", 1)):
                     previous = shard["receipt"]["producer"][field]
                     shard["receipt"]["producer"][field] = wrong

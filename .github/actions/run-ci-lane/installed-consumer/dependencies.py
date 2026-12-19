@@ -204,11 +204,9 @@ def prepare_dependencies(*, repository, revision, target, maven, maven_inventory
     started = time.monotonic_ns()
     try:
         unchanged()
-        with (destination / "gradle.log").open("xb") as log:
-            result = subprocess.run(command, cwd=root, env=environment, stdin=subprocess.DEVNULL,
-                stdout=log, stderr=subprocess.STDOUT, check=False)
-        if result.returncode:
-            raise ValueError(f"Pinned installed dependency preparation failed; see {destination / 'gradle.log'}")
+        from products.gradle_bootstrap import run_strict_online_seed
+        run_strict_online_seed(command, cwd=root, environment=environment, destination=destination,
+                               failure="Pinned installed dependency preparation failed", stdin=subprocess.DEVNULL)
         if native_dependencies:
             konan = Path(environment.get("KONAN_DATA_DIR", str(Path.home() / ".konan")))
             require_regular_directory(konan, "Installed Konan data directory")

@@ -15,6 +15,7 @@ if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import product_reuse
+from in_run_package_completion import in_run_package_completion
 from runtime_reference_transport import measured
 from sdk_metadata_policy import add_metadata_admission_arguments, metadata_admission_options
 from products.inventory import (
@@ -114,7 +115,7 @@ def execute(plan, discovery, state, destination, *, target, expected_build_key,
         # (package capture, Apple verifier scratch, Xcode/simulator) cannot fit.
         from runtime_reference_transport import sdk_ios_worker_preflight
         sdk_ios_worker_preflight(target, [Path(tempfile.gettempdir()).resolve(),
-            destination.parent if destination.parent.is_dir() else root])
+            destination.parent if destination.parent.is_dir() else root], environ=environ)
     developer = str(_original_directory(environ.get("DEVELOPER_DIR"), "Selected Apple Developer directory"))
     plan_bytes = read_regular_file_bytes(Path(plan), max_bytes=16 * 1024 * 1024, reject_symlink_parents=True)
     tooling = {"evidence": str(Path(tooling_evidence).absolute()),
@@ -144,10 +145,12 @@ def execute(plan, discovery, state, destination, *, target, expected_build_key,
             raise ValueError("SDK iOS validation lacks its selected original package")
         record = verified.prior_carrier_phases[package]
         original = None if completed_frozen is None else completed_frozen.envelope(record)
-        native_package = original is not None
+        package_authority = None if original is None else completed_frozen
         if original is None:
             original = verify_object(verified.sources[package], build_key=record["buildKey"],
                 receipt_sha256=record["receiptSha256"], object_sha256=record["objectSha256"])
+            package_authority = in_run_package_completion(original["receiptBytes"], record["objectSha256"])
+        native_package = package_authority is not None
         version = verified.expected_fixed["versions"]["sdk"]
         if (tuple(original["receipt"][name] for name in ("product", "component", "phase", "target")) !=
                 ("sdk", "sdk-ios", "package", "ios") or original["receipt"]["productVersion"] != version):
@@ -242,7 +245,7 @@ def execute(plan, discovery, state, destination, *, target, expected_build_key,
                         tooling_keys_directory=tooling_keys_directory, repository_root=root,
                         retained_sdk_inputs_source=retained_sdk_inputs_source))
                 package_context = (verified_completed_ios_package(plan, selected_receipt,
-                    completed_frozen=completed_frozen, repository_root=root, environ=environ, token=token,
+                    completed_frozen=package_authority, repository_root=root, environ=environ, token=token,
                     trusted_workflow_sha=trusted_workflow_sha) if native_package else
                     nullcontext(held) if held is not None else
                     verified_original_ios_package(plan, selected_receipt,
@@ -419,6 +422,10 @@ def main(argv=None) -> int:
             execute(**arguments, environ=os.environ, token=os.environ.get("GITHUB_TOKEN", ""),
                     **admissions, **semantic)
     except (OSError, ValueError) as error:
+        from products.gradle_bootstrap import FetchExhausted, report_referenced_logs
+        report_referenced_logs(str(error))
+        if isinstance(error, FetchExhausted) and os.environ.get("GITHUB_OUTPUT") and os.environ.get("BUILD_KEY"):
+            return error.report()
         parser.error(str(error))
     return 0
 

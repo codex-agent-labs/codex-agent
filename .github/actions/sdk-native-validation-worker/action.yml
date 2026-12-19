@@ -221,7 +221,64 @@ runs:
       with:
         cache-read-only: 'true'
         product-worker: 'true'
-    - uses: ./.github/actions/setup-msvc
+    - if: inputs.component != 'cpp' || runner.os != 'Windows'
+      uses: ./.github/actions/setup-msvc
+    # The image's newer MSVC headers refuse the pinned Clang, so install the reviewed toolset beside them.
+    - if: inputs.component == 'cpp' && runner.os == 'Windows'
+      name: Select the reviewed MSVC toolset for C++ validation
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = "Stop"
+        $version = "14.51.36231"
+        $installer = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer"
+        $installation = & (Join-Path $installer "vswhere.exe") -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ([string]::IsNullOrWhiteSpace($installation)) { throw "MSVC installation is missing" }
+        $installation = $installation.Trim()
+        $toolset = Join-Path $installation "VC\Tools\MSVC\$version"
+        for ($attempt = 1; $attempt -le 3 -and -not (Test-Path (Join-Path $toolset "bin\Hostx64\x64\cl.exe")); $attempt++) {
+          $setup = Start-Process -Wait -PassThru -FilePath (Join-Path $installer "setup.exe") -ArgumentList "modify --installPath `"$installation`" --add Microsoft.VisualStudio.Component.VC.14.51.x86.x64 --quiet --norestart --nocache"
+          Write-Output "MSVC $version installation attempt $attempt exited with $($setup.ExitCode)"
+        }
+        if (-not (Test-Path (Join-Path $toolset "bin\Hostx64\x64\cl.exe"))) { throw "Reviewed MSVC $version is unavailable" }
+        $devCommand = Join-Path $installation "Common7\Tools\VsDevCmd.bat"
+        $environment = & $env:ComSpec /d /s /c "`"$devCommand`" -no_logo -arch=x64 -host_arch=x64 -vcvars_ver=$version && set"
+        if ($LASTEXITCODE -ne 0) { throw "VsDevCmd failed with exit code $LASTEXITCODE" }
+        foreach ($name in @("Path", "INCLUDE", "LIB", "VCToolsVersion", "WindowsSDKVersion", "LIBPATH")) {
+          $entry = $environment | Where-Object { $_ -match "^$name=" } | Select-Object -First 1
+          if (-not $entry) { throw "VsDevCmd did not define $name" }
+          if ($name -eq "VCToolsVersion" -and $entry.Substring(15).TrimEnd("\") -ne $version) { throw "VsDevCmd selected $entry" }
+          Add-Content -Path $env:GITHUB_ENV -Value $entry
+        }
+    # CTest 4.5 leaves an empty LastTestRun stamp in the retained evidence, which admits no empty file.
+    - if: inputs.component == 'cpp'
+      name: Select the reviewed CMake for C++ validation
+      shell: bash
+      run: |
+        set -euo pipefail
+        version=4.4.5
+        requirements="$RUNNER_TEMP/codex-agent-cmake-requirements.txt"
+        destination="$RUNNER_TEMP/codex-agent-cmake-$version"
+        test ! -e "$destination"
+        {
+          echo "cmake==$version \\"
+          echo "  --hash=sha256:e07a5716b4233dc9c69d6ca6993f4405eefc7687e718d9f6eebbb6cc1be304ef \\"
+          echo "  --hash=sha256:25fc8469e67857124ef10c002331c0ab416eb7b8d9e1d6e4c58e84e730013ece \\"
+          echo "  --hash=sha256:85625a9b6d5e88ff99c7eb79123d85570844e77ac076366cf75c609cc0b1b579 \\"
+          echo "  --hash=sha256:d5521b4a9e864505c550abae99ff593d501bd08225583e69b3a9a4ca7f36a03f"
+        } > "$requirements"
+        python3 -m pip install --disable-pip-version-check --no-deps --only-binary :all: --require-hashes \
+          --retries 10 --timeout 60 --target "$destination" --requirement "$requirements"
+        tools="$destination/cmake/data/bin"
+        suffix=
+        if [ "$RUNNER_OS" = Windows ]; then
+          suffix=.exe
+          tools=$(cygpath -w "$tools")
+        fi
+        for tool in cmake ctest; do
+          observed=$("$tools/$tool$suffix" --version)
+          test "${observed%%$'\n'*}" = "$tool version $version" || test "${observed%%$'\r'*}" = "$tool version $version"
+        done
+        echo "$tools" >> "$GITHUB_PATH"
     - if: inputs.component == 'python'
       uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
       with:
@@ -392,8 +449,10 @@ runs:
               *(value for name, item in capture_fields.items() for value in ('--' + name, item))],
               _continuation=validate)
           PY
-    - name: Retain exact external Dart provisioning diagnostics, including failures
+    - id: upload-artifact-1
+      name: Retain exact external Dart provisioning diagnostics, including failures
       if: always() && steps.identity.outcome == 'success' && steps.execute.outputs.dart_diagnostics != ''
+      continue-on-error: true
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: codex-agent-sdk-dart-dependencies-validation-${{ inputs.target }}-${{ steps.identity.outputs.key_hex }}-${{ inputs.tree }}-attempt-${{ github.run_attempt }}
@@ -403,7 +462,52 @@ runs:
         include-hidden-files: true
         compression-level: 0
         retention-days: 90
-    - if: always() && steps.identity.outcome == 'success'
+    - name: Wait before retrying an artifact upload lost to the runner network
+      if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+      shell: bash
+      run: |
+        echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+        sleep 30
+    - id: upload-artifact-1-retry
+      if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+      name: Retain exact external Dart provisioning diagnostics, including failures
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: codex-agent-sdk-dart-dependencies-validation-${{ inputs.target }}-${{ steps.identity.outputs.key_hex }}-${{ inputs.tree }}-attempt-${{ github.run_attempt }}
+        path: ${{ steps.execute.outputs.dart_diagnostics }}
+        if-no-files-found: warn
+        overwrite: false
+        include-hidden-files: true
+        compression-level: 0
+        retention-days: 90
+    - id: upload-artifact-2
+      if: always() && steps.identity.outcome == 'success'
+      continue-on-error: true
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: codex-agent-sdk-worker-${{ inputs.component }}-validation-${{ inputs.target }}-${{ steps.identity.outputs.key_hex }}-${{ inputs.tree }}-attempt-${{ github.run_attempt }}
+        # Successful originals already retain these inputs in the full evidence
+        # carrier. Keep failed workers intact for diagnosis; never prune originals.
+        path: |
+          build/sdk-worker
+          ${{ steps.execute.outcome == 'success' && '!build/sdk-worker/inputs' || '' }}
+          ${{ steps.execute.outcome == 'success' && '!build/sdk-worker/runtime-stages' || '' }}
+          ${{ steps.execute.outcome == 'success' && '!build/sdk-worker/package-inputs' || '' }}
+          ${{ steps.execute.outcome == 'success' && '!build/sdk-worker/prepared-upload/original' || '' }}
+          ${{ steps.execute.outcome == 'success' && '!build/sdk-worker/prepared-upload/transport.zip' || '' }}
+        if-no-files-found: warn
+        overwrite: false
+        include-hidden-files: true
+        compression-level: 0
+        retention-days: 90
+    - name: Wait before retrying an artifact upload lost to the runner network
+      if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+      shell: bash
+      run: |
+        echo 'artifact-upload-retry: upload-artifact-2 failed; retrying in 30s'
+        sleep 30
+    - id: upload-artifact-2-retry
+      if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: codex-agent-sdk-worker-${{ inputs.component }}-validation-${{ inputs.target }}-${{ steps.identity.outputs.key_hex }}-${{ inputs.tree }}-attempt-${{ github.run_attempt }}

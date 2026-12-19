@@ -109,8 +109,16 @@ class RuntimePackageToolingWorkflowTest(unittest.TestCase):
         action = (ROOT / '.github/actions/run-runtime-product-phase/action.yml').read_text()
         selected = action.split('    - id: package-tooling\n', 1)[1].split('    - id: archive\n', 1)[0]
         self.assertIn("inputs.phase == 'package'", selected)
-        self.assertIn('CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID', selected)
+        # Composite actions cannot read vars; the callers pass the protected run id as an input.
+        self.assertIn('TOOLING_RUN_ID: ${{ inputs.package-tooling-run-id }}', selected)
+        self.assertNotIn('${{ vars.', action)
+        workflow = (ROOT / '.github/workflows/product-validation.yml').read_text()
+        self.assertIn('package-tooling-run-id: ${{ vars.CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID }}', workflow)
         self.assertIn('--candidate-run-id "$TOOLING_RUN_ID"', selected)
+        # A stale or missing pin fails loudly, naming the pinned run and every miss reason.
+        self.assertIn('Pinned runtime-package tooling run $TOOLING_RUN_ID has no compatible artifact', selected)
+        self.assertIn('"$tooling_destination/discovery.json"', selected)
+        self.assertIn('vars.CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID is empty', selected)
         self.assertIn('tooling_destination="$RUNNER_TEMP/runtime-package-tooling"', selected)
         self.assertIn('--purpose runtime-package', selected)
         self.assertNotIn('workflow_runs', selected)

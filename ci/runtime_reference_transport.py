@@ -351,6 +351,50 @@ _APPLE_SDK_INPUTS = 5 * _GIB
 # its runner and log (136682707819), so these stay conservative estimates.
 _APPLE_XCODE_SCRATCH = {"ios-arm64": 12 * _GIB, "ios-simulator-arm64": 25 * _GIB}
 _HEADROOM_RESERVE = 6 * _GIB
+# Held (unpublished) package admission on a volume WITHOUT clones (hosted Linux collectors), measured after
+# its archive is unlinked: restored stage, SDK-input and aggregate captures, private byte-copied verifier
+# snapshots and the Kotlin execution replay. S89 sdk-collect-5 (run 48703332398, job 150081159653,
+# ubuntu-24.04) used all 56,291,389,440 free bytes on that work inside the replay's final comparison, which
+# extracts the two product archives (3,708,723,377 + 3,708,281,334 B uncompressed in upload 16535378966) and
+# then only reads: peak <= 63.71e9 B < 60 GiB. Volumes with clones keep the macOS figures above.
+_APPLE_HELD_VERIFICATION_BYTE_COPY = 60 * _GIB
+# Hosted Linux toolchains no SDK collector or completion step uses (probe run 48824911045, ubuntu-24.04
+# 20261129.29: 15.06e9 B by du, removed in 2 s). The Android SDK and .NET (18.58e9 B more) are removed only
+# in the explicitly reviewed jobs below. Retained Android and installed consumers need them.
+_UNUSED_HOSTED_LINUX_TOOLCHAINS = (
+    "/usr/local/.ghcup", "/opt/ghc", "/opt/hostedtoolcache/CodeQL", "/usr/share/swift",
+    "/usr/local/share/powershell", "/usr/local/share/chromium", "/opt/microsoft", "/opt/google", "/opt/az",
+    "/opt/hostedtoolcache/go", "/opt/hostedtoolcache/PyPy", "/opt/hostedtoolcache/Ruby",
+)
+_IOS_COLLECTOR_TOOLCHAINS = ("/usr/local/lib/android", "/usr/share/dotnet")
+# Hosted macOS jobs that admit and run the held iOS package (S91, run 49141656939: both sdk-ios-validation
+# workers on macos-26 20261207.0551 had 78.05e9 B free after setup against an 83.91e9 B budget). Probe run
+# 49245182804 (macos-26, 102.6e9 B free at start) measured what they never use: .NET 7.62e9 B (7 s), then six
+# Xcodes besides the pinned 26.6, about 4.7e9 B and 50 s each. The Android SDK (14.7e9 B) stays: these jobs run
+# the root Gradle build, whose codex-agent-core and codex-agent-sdk projects configure Android targets.
+_MACOS_IOS_JOBS = frozenset({"sdk-ios-package", *(job + repeat for job in ("sdk-ios-validation", "sdk-ios-metadata")
+                                                  for repeat in ("", "-retry-1", "-retry-2"))})
+_MACOS_APPLICATIONS = Path("/Applications")
+_UNUSED_HOSTED_MACOS_IOS_TOOLCHAINS = ("/Users/runner/.dotnet",)
+_IOS_COLLECTORS = {"sdk-collect-5": "ios-package", "sdk-collect-9": "ios-validation",
+                   "sdk-collect-10": "ios-metadata"}
+# sdk-completion and sdk-catalog replay a fresh reference-only V and so hold a recaptured iOS package too (Linux
+# budget S + 66 GiB = 90.8e9 B against an estimated ~75e9 B with Android and .NET kept, D53). Their state replay,
+# like the iOS collectors', uses neither: Android tooling is reached only through the Android workers, a caller's
+# Android metadata policy (never passed to these jobs) and the retained consumers. sdk-catalog never runs a consumer.
+# sdk-completion keeps both whenever the plan elected a retained consumer: those run gradlew with ANDROID_HOME, and
+# the installed consumers, in the same process while the package is held. With none elected, which is every full
+# requalification (retained_android needs native_resume_full_reuse), nothing in the job uses them. Any value other
+# than an exact "false" keeps them. These jobs free them only after the unused toolchains, and only if still short.
+# sdk-partial-catalog runs the same replay without consumers, after a failed wave.
+_RETAINED_CONSUMER_FLAGS = ("RETAINED_ANDROID", "RETAINED_NODE_JS", "RETAINED_CONSUMERS")
+_CONSUMERLESS_REPLAY_JOBS = frozenset({"sdk-catalog", "sdk-partial-catalog"})
+# A prior iOS package enters wave zero. Its full gate runs after the compact projection, then again
+# during Runtime replay and full-state advancement, even for a collector with a scoped worker read.
+_PACKAGE_REPLAY_COLLECTORS = {
+    "sdk-collect-4": "native-package", "sdk-collect-7": "native-validation", "sdk-collect-8": "native-metadata",
+    "sdk-collect-11": "core-binary", "sdk-collect-12": "core-package", "sdk-collect-13": "core-validation",
+}
 
 
 def native_clone_capable(*directories):
@@ -423,6 +467,89 @@ def require_volume_headroom(root, required_bytes, *, stage):
     return free
 
 
+def _unused_hosted_xcodes(environ):
+    """Every image Xcode except the one DEVELOPER_DIR pins and the image default; none if the pin is unclear.
+
+    Symlinked aliases (Xcode_26.6.0.app -> Xcode_26.6.app) are removed only with the app they name.
+    """
+    developer = environ.get("DEVELOPER_DIR") or ""
+    pinned = Path(developer).parent.parent
+    if (not developer or Path(developer).parts[-2:] != ("Contents", "Developer") or pinned.parent != _MACOS_APPLICATIONS
+            or not pinned.name.startswith("Xcode_") or not pinned.is_dir() or pinned.is_symlink()):
+        return ()
+    keep = {pinned.resolve(strict=True)}
+    default = _MACOS_APPLICATIONS / "Xcode.app"
+    if default.exists():
+        keep.add(default.resolve(strict=True))
+    candidates = sorted(_MACOS_APPLICATIONS.glob("Xcode_*.app"))
+    removed = [path for path in candidates
+               if path.is_dir() and not path.is_symlink() and path.resolve(strict=True) not in keep]
+    targets = {path.resolve(strict=True) for path in removed}
+    aliases = [path for path in candidates if path.is_symlink() and path.exists() and path.resolve() in targets]
+    return tuple(str(path) for path in removed + aliases)
+
+
+def reclaim_hosted_toolchains(root, required_bytes, *, stage, environ):
+    """On a short GitHub-hosted runner, remove hosted toolchains this job never uses; report before/after.
+
+    A capacity control only, never admission. Nothing is removed unless measured free space is below the
+    caller's exact budget, and never outside a GitHub-hosted Linux or macOS runner.
+    - Linux: unused toolchains everywhere; the Android SDK and .NET only on the iOS-only collectors,
+      identified by both job and SDK family. Consumerless replay jobs and the specific package
+      verification jobs below can reclaim them as a second stage after the unused ones.
+    - macOS, only in the hosted iOS jobs, in stages that stop once the budget fits: .NET, then every
+      Xcode except the pinned DEVELOPER_DIR one and the image default (none when the pin is unclear).
+    - Last, on either, if still short: this job's untrusted hydrated-evidence blobs on the same volume
+      (hydrated_evidence.evict), since a later miss costs a re-read of the authenticated original.
+    """
+    require_integer(required_bytes, "Required free bytes", 0)
+    if not isinstance(stage, str) or not stage:
+        raise ValueError("Hosted toolchain reclaim requires a stage name")
+    environ = {} if environ is None else environ
+    if environ.get("GITHUB_ACTIONS") != "true" or environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        return None
+    job = environ.get("GITHUB_JOB")
+    runner_os = environ.get("RUNNER_OS")
+    if runner_os == "Linux":
+        stages = (_UNUSED_HOSTED_LINUX_TOOLCHAINS + (
+            _IOS_COLLECTOR_TOOLCHAINS if job in _IOS_COLLECTORS and environ.get("SDK_FAMILY") == _IOS_COLLECTORS[job]
+            else ()),)
+        package_replay = stage == "apple-package-held-verification-byte-copy" and (
+            job in {"runtime-aggregate-continuation", "runtime-signing-prepare-aggregate"}
+            or job == "product-resume" and environ.get("CODEX_AGENT_COLD_APPLE_WORKSPACE") == "true"
+            or job in _PACKAGE_REPLAY_COLLECTORS and environ.get("SDK_FAMILY") == _PACKAGE_REPLAY_COLLECTORS[job])
+        if package_replay or job in _CONSUMERLESS_REPLAY_JOBS or job == "sdk-completion" and all(
+                environ.get(flag) == "false" for flag in _RETAINED_CONSUMER_FLAGS):
+            stages += (_IOS_COLLECTOR_TOOLCHAINS,)
+    elif runner_os == "macOS" and job in _MACOS_IOS_JOBS:
+        stages = (_UNUSED_HOSTED_MACOS_IOS_TOOLCHAINS, None)  # None: the unused Xcodes, listed only if needed
+    else:
+        return None
+    before = free = shutil.disk_usage(root).free
+    removed = []
+    for paths in stages:
+        if free >= required_bytes:
+            break
+        paths = _unused_hosted_xcodes(environ) if paths is None else paths
+        if paths:
+            subprocess.run(["sudo", "-n", "rm", "-rf", "--", *paths], check=True)
+            removed.extend(paths)
+            free = shutil.disk_usage(root).free
+    if free < required_bytes:
+        # S95 sdk-collect-5 (run 49450360981, job 152618803499): every toolchain stage had run and the held iOS
+        # verification still found 66.71e9 B free of 70.87e9 B. A fresh Runtime made the stored members and
+        # package body about 35e9 B of this job-local storage, which no verdict depends on.
+        import hydrated_evidence
+        evicted = hydrated_evidence.evict(root, environ)
+        if evicted is not None:
+            removed.append(str(evicted))
+            free = shutil.disk_usage(root).free
+    print("hosted-toolchain-reclaim " + json.dumps({"stage": stage, "job": job, "runnerOs": runner_os,
+        "beforeFreeBytes": before, "afterFreeBytes": free, "requiredFreeBytes": required_bytes,
+        "reclaimed": before < required_bytes, "removed": removed}, sort_keys=True), file=sys.stderr, flush=True)
+    return free
+
+
 # Authenticated size of the elected iOS package upload P (d1de146e, run
 # 44833963449). A start-of-job estimate only; exact uploads are rechecked by
 # apple_capture_preflight() from their authenticated metadata before download.
@@ -430,7 +557,7 @@ MEASURED_IOS_PACKAGE_ARCHIVE_BYTES = 19_941_206_953
 
 
 def sdk_ios_worker_preflight(target, roots, *, package_archive_bytes=MEASURED_IOS_PACKAGE_ARCHIVE_BYTES,
-                             binary_archive_bytes=0):
+                             binary_archive_bytes=0, environ=None):
     """Refuse an iOS V worker up front when its measured peak cannot fit.
 
     ``roots`` are the workspace/temp/destination directories the worker writes;
@@ -444,18 +571,89 @@ def sdk_ios_worker_preflight(target, roots, *, package_archive_bytes=MEASURED_IO
     clones = same_volume and native_clone_capable(*paths)
     required = sdk_ios_worker_required_free_bytes(target, package_archive_bytes=package_archive_bytes,
         binary_archive_bytes=binary_archive_bytes, clones=clones)
-    return require_volume_headroom(paths[0], required, stage=f"sdk-ios-validation-{target}"
-                                   + ("" if clones else "-byte-copy"))
+    stage = f"sdk-ios-validation-{target}" + ("" if clones else "-byte-copy")
+    reclaim_hosted_toolchains(paths[0], required, stage=stage, environ=environ)
+    return require_volume_headroom(paths[0], required, stage=stage)
 
 
-def apple_capture_preflight(prepared_parent, destination_parent, archive_bytes, *, phase):
-    """Before downloading an Apple original upload: room for archive + extraction (+ copies)."""
+def apple_capture_preflight(prepared_parent, destination_parent, archive_bytes, *, phase, compact=False,
+                            held=False, environ=None):
+    """Before downloading an Apple original upload: room for archive + extraction (+ copies).
+
+    ``compact`` captures keep only the authenticated archive before projection:
+    no full extraction and no published copy of the archive. Their projected
+    members are budgeted separately, after authentication, from exact sizes.
+
+    ``held`` captures (cold package admission) are consumed in place and never
+    published: before download they need the archive plus its verification
+    snapshot; their extraction is budgeted exactly by apple_extraction_preflight()
+    once the snapshot is gone (S81: the 4S byte-copy budget refused a 56 GB runner),
+    and their verification by apple_held_verification_preflight() once the archive
+    is unlinked (S89). Only held captures pass ``environ`` to reclaim hosted space.
+    """
     require_integer(archive_bytes, "Apple original archive bytes", 0)
+    if type(compact) is not bool or type(held) is not bool:
+        raise ValueError("Compact and held Apple capture flags must be boolean")
+    if compact and held:
+        raise ValueError("Held Apple capture is a full, unpublished capture")
+    if environ is not None and not held:
+        raise ValueError("Only a held Apple capture reclaims hosted toolchains")
+    if held:
+        # verified_zip_contents snapshots the whole archive before parsing it (S71: 2x archive peak).
+        required, stage = 2 * archive_bytes + _HEADROOM_RESERVE, f"apple-{phase}-held-capture"
+        reclaim_hosted_toolchains(Path(prepared_parent), required, stage=stage, environ=environ)
+        return require_volume_headroom(Path(prepared_parent), required, stage=stage)
+    if compact:
+        # verified_zip_contents snapshots the whole archive before parsing it (S71: 2x archive peak).
+        return require_volume_headroom(Path(prepared_parent), 2 * archive_bytes + _HEADROOM_RESERVE,
+                                       stage=f"apple-{phase}-compact-capture")
     paths = [Path(prepared_parent), Path(destination_parent)]
     clones = len({path.stat().st_dev for path in paths}) == 1 and native_clone_capable(*paths)
     required = (2 if clones else 4) * archive_bytes + _HEADROOM_RESERVE
     return require_volume_headroom(paths[0], required, stage=f"apple-{phase}-capture"
                                    + ("" if clones else "-byte-copy"))
+
+
+def apple_extraction_preflight(prepared_parent, extracted_bytes, *, phase, environ=None):
+    """After authenticating a held capture's archive: room for its exact extracted members."""
+    require_integer(extracted_bytes, "Apple original extracted bytes", 0)
+    required, stage = extracted_bytes + _HEADROOM_RESERVE, f"apple-{phase}-held-extraction"
+    reclaim_hosted_toolchains(Path(prepared_parent), required, stage=stage, environ=environ)
+    return require_volume_headroom(Path(prepared_parent), required, stage=stage)
+
+
+def apple_held_verification_bytes(*, clones):
+    """Verification work a held package admission still needs once only its extraction remains."""
+    if type(clones) is not bool:
+        raise ValueError("Clone capability must be boolean")
+    return _APPLE_SDK_INPUTS + _APPLE_VERIFIER_SCRATCH if clones else _APPLE_HELD_VERIFICATION_BYTE_COPY
+
+
+def apple_held_verification_preflight(root, *, phase, environ=None):
+    """After a held capture's archive is unlinked: room for its whole verification, measured now.
+
+    S89: the capture and extraction budgets passed a 56.3 GB Linux collector, then the restored stage,
+    SDK inputs, byte-copied verifier snapshots and execution replay exhausted it 21 minutes later.
+    """
+    root = Path(root)
+    clones = native_clone_capable(root)
+    required = apple_held_verification_bytes(clones=clones) + _HEADROOM_RESERVE
+    stage = f"apple-{phase}-held-verification" + ("" if clones else "-byte-copy")
+    reclaim_hosted_toolchains(root, required, stage=stage, environ=environ)
+    return require_volume_headroom(root, required, stage=stage)
+
+
+# Logical (expanded) size of a reference inventory: inherited files are read from the authenticated
+# predecessor, so this is not an upload size. Runtime and SDK handoffs both carry the prior-failed iOS
+# SDK aliases (S966 for SDK waves; S69 Runtime wave 1: 18.5 GiB with 4.67 GiB prior-failed-sdk), so every
+# reference inventory shares one bound. Upload archive limits and the per-file bound are unchanged.
+EXPANDED_REFERENCE_BYTES = 32 * 1024**3
+REFERENCE_FILE_BYTES = 8 * 1024**3
+
+
+def _exceeds_expanded_bounds(inventory):
+    return (sum(row["bytes"] for row in inventory) > EXPANDED_REFERENCE_BYTES
+            or any(row["bytes"] > REFERENCE_FILE_BYTES for row in inventory))
 
 
 def _path(value):
@@ -505,10 +703,7 @@ def validate_references(value, state_wave, *, sdk_state_wave=None):
     for record in inventory:
         validate_file_record(record, "Runtime reference file", with_kind=False, allow_empty=True)
         files[_path(record["relativePath"])] = record
-    # SDK carriers retain large iOS aliases; archive and individual-file bounds stay unchanged.
-    expanded_limit = (32 if sdk_state_wave is not None else 16) * 1024**3
-    if (sum(record["bytes"] for record in inventory) > expanded_limit
-            or any(record["bytes"] > 8 * 1024 * 1024 * 1024 for record in inventory)):
+    if _exceeds_expanded_bounds(inventory):
         raise ValueError("Expanded Runtime reference inventory exceeds the transport byte bounds")
     references = require_sorted_unique_records(value["references"], "Runtime references")
     if not references:
@@ -700,9 +895,13 @@ def selected_reference_paths(value, *, omit_sdk_ios_binary=False, completed_froz
             'product-resume-state/prior-failed-sdk/sdk-ios/binary/ios/original/shard/')
         and '/v1/objects/sha256/' in row['relativePath'] and row['relativePath'].endswith('.zip')}
     inherited = {row['relativePath'] for row in value['references']}
+    # These carriers verify or sign their entire original capture, including the
+    # shard ZIP whose digest also names a deferred object. Keep every such copy.
+    complete = ('/sdk-apple-validation-evidence/', '/sdk-maven-evidence/', '/sdk-metadata-evidence/')
     return {row['relativePath'] for row in value['inventory']
         if row['relativePath'] not in inherited or
-        ((row['bytes'], row['sha256']) not in bodies and row['sha256'] not in deferred
+        ((row['bytes'], row['sha256']) not in bodies
+         and (row['sha256'] not in deferred or any(name in row['relativePath'] for name in complete))
          and not (omit_resume_input_aliases
                   and row['relativePath'].startswith('product-resume-inputs/')
                   and row['relativePath'] != 'product-resume-inputs/plan/impact-plan.json'))}
@@ -775,8 +974,7 @@ def validate_sdk_runtime_reference(value):
         path = require_relative_path(row['relativePath'], 'SDK Runtime reference path')
         if path.split('/')[0] not in {'runtime-capture', 'sdk-inputs'} or '/' not in path:
             raise ValueError('SDK Runtime reference changes the standard input layout')
-    if (sum(row['bytes'] for row in inventory) > 16 * 1024**3
-            or any(row['bytes'] > 8 * 1024**3 for row in inventory)):
+    if _exceeds_expanded_bounds(inventory):
         raise ValueError('SDK Runtime reference exceeds the byte bound')
     if not any(row['relativePath'].startswith('runtime-capture/original/') for row in inventory):
         raise ValueError('SDK Runtime reference has no original body')
@@ -843,8 +1041,7 @@ def validate_original_references(value):
         if record["relativePath"].split("/")[0] not in {"product-resume-inputs", "product-resume-state"}:
             raise ValueError("Original reference inventory has unexpected roots")
         files[_path(record["relativePath"])] = record
-    if (sum(row["bytes"] for row in inventory) > 16 * 1024**3
-            or any(row["bytes"] > 8 * 1024**3 for row in inventory)):
+    if _exceeds_expanded_bounds(inventory):
         raise ValueError("Original reference inventory exceeds the transport byte bounds")
     sources = require_sorted_unique_records(value["sources"], "Original reference sources")
     if len(sources) > {1: 47, 2: 48, 3: 49 + len(SDK_FAMILY_INSTANCES["native-package"])}[value["schemaVersion"]]:

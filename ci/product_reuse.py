@@ -25,7 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from threading import Lock
+from threading import Lock, Timer
 from typing import Any, Mapping
 import urllib.error
 import urllib.parse
@@ -48,6 +48,290 @@ _RATE_LIMIT_MARGIN = 5  # Seconds past the advertised reset before the first re-
 _RATE_LIMIT_JITTER = (0, 20)  # Spread concurrent jobs that share one installation bucket.
 _RATE_LIMIT_STALE_BACKOFF = (15, 30)  # Reset not yet advanced: back off and re-read it.
 _RATE_LIMIT_WAITS = 3  # Primary-quota waits allowed per call.
+# GitHub secondary (concurrency/abuse) limits carry no exhausted quota headers.
+# Honour retry-after when given, otherwise back off exponentially from one minute.
+_SECONDARY_RATE_LIMIT_WAITS = 3
+_SECONDARY_RATE_LIMIT_BASE = 60
+_SECONDARY_RATE_LIMIT_MAX_RETRY_AFTER = 300
+_SECONDARY_RATE_LIMIT_JITTER = (0, 15)
+# S50: GitHub serves artifact and reference-archive bytes from signed redirects to these hosts,
+# which also answer 429. Only a bare 429 from them backs off; 403s and other hosts never do.
+_GITHUB_TRANSPORT_HOST_SUFFIXES = ('.blob.core.windows.net', '.actions.githubusercontent.com')
+
+
+# A Runtime phase Gradle run never takes this long when healthy; a stalled build fails here with its
+# log tail instead of silently holding the job until GitHub's 6-hour limit. The slowest healthy phase is
+# node-js/binary, whose production Kotlin/JS link (DCE) alone takes most of its 48-68 min (97ba3798,
+# bcce257a); 45 min stopped it three times (S39-S41), so the bound keeps ~1.75x headroom over that.
+_RUNTIME_PHASE_TIMEOUT_SECONDS = 120 * 60
+_SLOWEST_HEALTHY_RUNTIME_PHASE_SECONDS = 68 * 60
+_RUNTIME_PHASE_LOG_TAIL_LINES = 200
+# A stall prints nothing to gradle.log, so thread dumps of the live Gradle JVMs are taken this long
+# before the bound stops the build; they name the blocked task where the log cannot.
+_RUNTIME_PHASE_THREAD_DUMP_LEAD_SECONDS = 5 * 60
+_RUNTIME_PHASE_THREAD_DUMP_LINES = 1500
+_THREAD_DUMP_JVM_MARKERS = ("org.gradle", "kotlin.daemon")
+
+
+def _run_bounded_gradle(command, *, cwd, env, log, timeout=None, dump_directory=None, dump_after=None):
+    """Run one Runtime phase Gradle command, stopping it after the phase bound.
+
+    subprocess.run stops the Gradle client on timeout; the failing job's runner
+    then reaps the single-use daemon. The bound exists to turn a silent stall
+    into a named failure with the log tail, not to recover the run. With a
+    dump_directory, thread dumps of the live Gradle JVMs are taken dump_after
+    seconds in (default: the lead before the bound), while the stall is live.
+    """
+    timeout = _RUNTIME_PHASE_TIMEOUT_SECONDS if timeout is None else timeout
+    timer = None
+    if dump_directory is not None:
+        delay = max(timeout - _RUNTIME_PHASE_THREAD_DUMP_LEAD_SECONDS, 0) if dump_after is None else dump_after
+        timer = Timer(delay, _dump_gradle_threads, args=(Path(dump_directory),))
+        timer.daemon = True
+        timer.start()
+    try:
+        completed = subprocess.run(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                   check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if timer is not None:
+            timer.join(120)
+        return -9, True
+    finally:
+        if timer is not None:
+            timer.cancel()
+    return completed.returncode, False
+
+
+# Only a resolution failure before any product task ran is retried: configuration time, or while
+# only the included build-logic build was compiling (S82: a runner lost DNS while :build-logic
+# resolved its Kotlin compiler plugins). Nothing product-bearing has run, so a repeat changes no
+# product output and every verification still applies.
+# The plugin portal refuses a cold-cache kotlin-dsl fetch for minutes at a time (six campaigns in 9.5;
+# S42: three attempts within two minutes all refused), so retries back off for minutes, not seconds.
+_RUNTIME_PHASE_RESOLUTION_DELAYS_SECONDS = (60, 180, 360)
+_RUNTIME_PHASE_RESOLUTION_ATTEMPTS = len(_RUNTIME_PHASE_RESOLUTION_DELAYS_SECONDS) + 1
+_TRANSIENT_RESOLUTION_MARKERS = (
+    "could not resolve plugin artifact", "Could not resolve all files for configuration",
+    "Could not resolve all dependencies for configuration", "Could not resolve all artifacts for configuration",
+    "Could not GET ", "Could not HEAD ",
+    "Read timed out", "Connection reset", "Connect timed out",
+    # Lost name resolution; the same wordings as gradle_retry.NAME_RESOLUTION_FAILURES (parity-tested).
+    "UnknownHostException", "nodename nor servname provided", "Temporary failure in name resolution",
+    "Name or service not known", "No such host is known",
+)
+_GRADLE_TASK_LINE = re.compile(r"(?m)^> Task (:\S+)")
+_BUILD_LOGIC_TASK_PREFIX = ":build-logic:"
+
+
+def _transient_resolution_failure(log_path, offset):
+    """True when the Gradle attempt logged from offset failed resolving a dependency before any product task ran."""
+    try:
+        with open(log_path, "rb") as handle:
+            handle.seek(offset)
+            text = handle.read(4 * 1024 * 1024).decode("utf-8", "replace")
+    except OSError:
+        return False
+    if "FAILURE: Build failed" not in text:
+        return False
+    if any(not task.startswith(_BUILD_LOGIC_TASK_PREFIX) for task in _GRADLE_TASK_LINE.findall(text)):
+        return False
+    # Tests are evidence, never a fetch, even inside build-logic.
+    if "There were failing tests" in text or re.search(r"\d+ tests? completed", text):
+        return False
+    # A verification refusal is deterministic evidence, never a transient fetch.
+    if "Dependency verification failed" in text or "verification-metadata" in text:
+        return False
+    # S94 (job 151720846062): Central's edge answered 404 for kotlin-stdlib 2.4.0, which Central and its mirror
+    # served minutes later, under "Could not resolve all artifacts for configuration 'classpath'", a wording no
+    # marker named, so neither the probe nor the S92 mirror fallback ran. A module Gradle reports missing is known
+    # by the locations it searched, whatever wording encloses it (as gradle_retry.missing_at does).
+    return bool(_searched_locations(text)) or any(marker in text for marker in _TRANSIENT_RESOLUTION_MARKERS)
+
+
+_PLUGIN_ARTIFACT = re.compile(r"could not resolve plugin artifact '([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+):([A-Za-z0-9_.+-]+)'")
+_FAILED_FETCH = re.compile(r"Could not (?:GET|HEAD) '(https://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+)'")
+_PLUGIN_REPOSITORIES = ("https://repo.maven.apache.org/maven2/", "https://plugins.gradle.org/m2/")
+_RESOLUTION_PROBE_LIMIT = 4
+# S92 (job 151575931193): Maven Central's edge answered 404 to one runner for ~10 min for
+# kotlin-stdlib-jdk8-1.8.21.pom, which every other runner fetched at the same time. Gradle reports a missing module
+# as "Could not find" with the locations it searched, never as a refused fetch, so the probe skipped it and all four
+# attempts asked Central again. Under strict verification every module the build resolves is pinned by sha256, so a
+# module Central reported missing is read from its mirror for the remaining attempts; one the mirror lacks too
+# still fails.
+_SEARCHED_LOCATIONS = "Searched in the following locations:"
+_SEARCHED_LOCATION = re.compile(r"\s*-\s+(https://\S+)")
+
+
+def _searched_locations(text):
+    """The repository URLs Gradle searched for every module it reported missing ("Could not find")."""
+    urls, lines = [], text.splitlines()
+    for index, line in enumerate(lines):
+        if line.strip() == _SEARCHED_LOCATIONS:
+            for following in lines[index + 1:]:
+                match = _SEARCHED_LOCATION.fullmatch(following)
+                if match is None:
+                    break
+                urls.append(match.group(1))
+    return urls
+
+
+def _resolution_probe_urls(text):
+    """The repository URLs a failed resolution asked for. Gradle's "plugin was not found" names the
+    marker but hides the HTTP answer, so the marker POM is probed in every plugin repository."""
+    urls = []
+    for group, name, version in _PLUGIN_ARTIFACT.findall(text):
+        path = f"{group.replace('.', '/')}/{name}/{version}/{name}-{version}.pom"
+        urls.extend(base + path for base in _PLUGIN_REPOSITORIES)
+    urls.extend(_FAILED_FETCH.findall(text))
+    urls.extend(_searched_locations(text))
+    return list(dict.fromkeys(urls))[:_RESOLUTION_PROBE_LIMIT]
+
+
+# Maven Central throttles single hosted runners for many minutes (S45: HTTP 429 to the jvm worker for
+# 11 min while the plugin portal answered 200), and Gradle stops at that refusal instead of trying the
+# next repository. Once the probe sees Maven Central refuse, the remaining attempts of a strictly verified
+# fetch read Google's public mirror of Maven Central instead. Strict dependency verification still checks
+# every artifact and metadata file against the reviewed sha256 pins, so the mirror changes where bytes
+# come from, never which bytes are accepted. A healthy run never uses it.
+_MAVEN_CENTRAL = "https://repo.maven.apache.org/maven2/"
+_MAVEN_CENTRAL_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
+_MAVEN_CENTRAL_REFUSALS = frozenset({429, 500, 502, 503, 504})
+_MAVEN_CENTRAL_MIRROR_INIT = f"""// Written by ci/product_reuse.py only after Maven Central refused this runner.
+// --dependency-verification=strict still pins every artifact and metadata file by sha256.
+def central = '{_MAVEN_CENTRAL.rstrip("/")}'
+def mirror = new URI('{_MAVEN_CENTRAL_MIRROR}')
+def redirect = {{ handler ->
+    handler.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach {{ repository ->
+        if (repository.url.toString().replaceAll('/+$', '') == central) {{
+            repository.url = mirror
+        }}
+    }}
+}}
+beforeSettings {{ settings ->
+    redirect(settings.buildscript.repositories)
+    redirect(settings.pluginManagement.repositories)
+    redirect(settings.dependencyResolutionManagement.repositories)
+}}
+allprojects {{ project ->
+    redirect(project.buildscript.repositories)
+    redirect(project.repositories)
+}}
+"""
+
+
+def _with_maven_central_mirror(command, directory):
+    """The same strictly verified Gradle command, reading Maven Central through its mirror."""
+    if "--dependency-verification=strict" not in command:
+        raise ValueError("Only a strictly verified dependency fetch may read the Maven Central mirror")
+    script = Path(directory) / "maven-central-mirror.init.gradle"
+    with script.open("x", encoding="utf-8") as handle:
+        handle.write(_MAVEN_CENTRAL_MIRROR_INIT)
+    return [command[0], "-I", str(script), *command[1:]]
+
+
+def _probe_resolution_failure(log_path, offset, *, opener=None):
+    """Print what this runner gets from the repositories a failed resolution asked for.
+
+    Returns True when Maven Central itself refused (429 or 5xx), or when Gradle reported a module
+    missing after searching Maven Central (S92). Diagnostic otherwise: every failure is reported and
+    swallowed, and each line starts with "runtime-phase:" so none can start a workflow command.
+    """
+    import urllib.request
+    central_refused = False
+    try:
+        with open(log_path, "rb") as handle:
+            handle.seek(offset)
+            text = handle.read(4 * 1024 * 1024).decode("utf-8", "replace")
+        if any(url.startswith(_MAVEN_CENTRAL) for url in _searched_locations(text)):
+            central_refused = True
+            print("runtime-phase: Gradle reported a module missing at Maven Central", file=sys.stderr, flush=True)
+        opener = opener or urllib.request.build_opener()
+        for url in _resolution_probe_urls(text):
+            request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "codex-agent-ci-probe"})
+            try:
+                with opener.open(request, timeout=20) as response:
+                    outcome = f"{response.status} via {urllib.parse.urlsplit(response.geturl()).netloc}"
+            except urllib.error.HTTPError as error:
+                retry = error.headers.get("Retry-After") if error.headers else None
+                error.close()
+                outcome = f"HTTP {error.code}" + (f" Retry-After={retry[:40]!r}" if retry else "")
+                central_refused |= url.startswith(_MAVEN_CENTRAL) and error.code in _MAVEN_CENTRAL_REFUSALS
+            except Exception as error:  # noqa: BLE001 - diagnostic only
+                outcome = f"{type(error).__name__}: {str(error)[:160]!r}"
+            print(f"runtime-phase: probe {url} -> {outcome}", file=sys.stderr, flush=True)
+    except Exception as error:  # noqa: BLE001 - diagnostic only
+        print(f"runtime-phase: resolution probe failed: {type(error).__name__}", file=sys.stderr, flush=True)
+    return central_refused
+
+
+def _jcmd():
+    java_home = os.environ.get("JAVA_HOME")
+    candidate = Path(java_home) / "bin" / ("jcmd.exe" if os.name == "nt" else "jcmd") if java_home else None
+    return str(candidate) if candidate is not None and candidate.is_file() else shutil.which("jcmd")
+
+
+def _dump_gradle_threads(directory, *, lines=_RUNTIME_PHASE_THREAD_DUMP_LINES):
+    """Write thread dumps of this user's Gradle/Kotlin JVMs and print a bounded excerpt.
+
+    Diagnostic only: every failure here is reported and swallowed, so it can never
+    change the phase outcome. Lines are indented so none can start a workflow command.
+    """
+    try:
+        jcmd = _jcmd()
+        if jcmd is None:
+            print("runtime-phase: thread dump skipped: jcmd not found", file=sys.stderr, flush=True)
+            return
+        listing = subprocess.run([jcmd, "-l"], capture_output=True, text=True, timeout=60, check=False).stdout
+        targets = []
+        for row in listing.splitlines():
+            pid, _, name = row.strip().partition(" ")
+            if pid.isdigit() and int(pid) != os.getpid() and any(m in name for m in _THREAD_DUMP_JVM_MARKERS):
+                targets.append((pid, name.split(" ")[0]))
+        directory.mkdir(parents=True, exist_ok=True)
+        budget = lines
+        print(f"runtime-phase: thread dumps of {len(targets)} Gradle JVM(s), written under {directory}:",
+              file=sys.stderr)
+        for pid, name in targets:
+            dump = subprocess.run([jcmd, pid, "Thread.print", "-l"], capture_output=True, text=True,
+                                  timeout=60, check=False).stdout
+            (directory / f"thread-dump-{pid}.txt").write_text(dump, encoding="utf-8")
+            print(f"  | === pid {pid} {name}", file=sys.stderr)
+            # Idle pool threads say nothing about a stall: keep only blocks that run build code.
+            blocks = dump.split("\n\n")
+            # Worker threads first: they hold the running task, and the excerpt is bounded.
+            blocks.sort(key=lambda block: not ("Execution worker" in block or "Daemon worker" in block))
+            for block in blocks:
+                if budget <= 0:
+                    break
+                if not any(marker in block for marker in ("org.gradle", "codexagent", "kotlin")):
+                    continue
+                if "TIMED_WAITING (parking)" in block and "Execution worker" not in block and "Daemon worker" not in block:
+                    continue
+                for text in block.splitlines()[:60]:
+                    if budget <= 0:
+                        break
+                    print(f"  | {text}", file=sys.stderr)
+                    budget -= 1
+                print("  |", file=sys.stderr)
+        sys.stderr.flush()
+    except Exception as error:  # noqa: BLE001 - diagnostics must never fail the phase
+        print(f"runtime-phase: thread dump failed: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+
+
+def _print_gradle_log_tail(log_path, *, lines=_RUNTIME_PHASE_LOG_TAIL_LINES):
+    """Copy the end of a private Gradle log into the job log, never as workflow commands."""
+    try:
+        with open(log_path, "rb") as handle:
+            tail = deque(handle, maxlen=lines)
+    except OSError as error:
+        print(f"runtime-phase: gradle.log unavailable: {error}", file=sys.stderr, flush=True)
+        return
+    print(f"runtime-phase: last {len(tail)} lines of {log_path}:", file=sys.stderr)
+    for raw in tail:
+        text = raw.decode("utf-8", "replace").rstrip("\r\n")
+        # A leading "::" would be parsed as a workflow command; indent every line.
+        print(f"  | {text}", file=sys.stderr)
+    sys.stderr.flush()
 
 
 def _uniform(low, high):
@@ -87,6 +371,34 @@ def _primary_rate_limit_window(error, *, previous_reset=None):
     return reset, max(0, delay)
 
 
+def _secondary_rate_limit_delay(error, waits):
+    """Seconds to wait for a GitHub API secondary rate limit, else None.
+
+    A secondary limit is a 429, or a 403 carrying retry-after, from api.github.com
+    without an exhausted primary quota (that case is _primary_rate_limit_window's).
+    Other 403s (permission, scope) never qualify.
+    """
+    if not isinstance(error, urllib.error.HTTPError) or error.code not in {403, 429}:
+        return None
+    origin = urllib.parse.urlsplit(error.geturl())
+    if origin.scheme != 'https' or origin.username or origin.password or origin.port is not None:
+        return None
+    if origin.netloc != 'api.github.com':
+        host = origin.hostname or ''
+        if error.code != 429 or not host.endswith(_GITHUB_TRANSPORT_HOST_SUFFIXES):
+            return None
+    retry_after = error.headers.get('retry-after') if error.headers else None
+    if retry_after is not None:
+        if not isinstance(retry_after, str) or re.fullmatch(r'[0-9]{1,4}', retry_after) is None:
+            return None
+        if int(retry_after) > _SECONDARY_RATE_LIMIT_MAX_RETRY_AFTER:
+            return None
+        return int(retry_after) + _uniform(*_SECONDARY_RATE_LIMIT_JITTER)
+    if error.code != 429:
+        return None
+    return _SECONDARY_RATE_LIMIT_BASE * 2 ** waits + _uniform(*_SECONDARY_RATE_LIMIT_JITTER)
+
+
 def _primary_rate_limit_delay(error):
     """Only a GitHub API exhaustion response authorizes waiting for its reset.
 
@@ -108,6 +420,7 @@ def _retry_github_get(operation, *, retry_delays=(1, 2, 4)):
     def retry(*args, **kwargs):
         transient_retries = 0
         rate_limit_waits = 0
+        secondary_waits = 0
         last_reset = None
         while True:
             try:
@@ -119,9 +432,21 @@ def _retry_github_get(operation, *, retry_delays=(1, 2, 4)):
                     or isinstance(error, urllib.error.HTTPError) and error.code in {500, 502, 503, 504}
                     or isinstance(error, urllib.error.URLError)
                     and isinstance(error.reason, (socket.gaierror, TimeoutError, ConnectionError)))
-                if window is None and (not transient or transient_retries == len(retry_delays)):
+                secondary = (None if window is not None or secondary_waits >= _SECONDARY_RATE_LIMIT_WAITS
+                             else _secondary_rate_limit_delay(error, secondary_waits))
+                if (window is None and secondary is None
+                        and (not transient or transient_retries == len(retry_delays))):
                     raise
-                if window is not None:
+                if secondary is not None:
+                    report_api_error(error)
+                    secondary_waits += 1
+                    delay = secondary
+                    count('secondaryRateLimitRetries')
+                    count('secondaryRateLimitWaitSeconds', delay)
+                    print(f'github-api-rate-limit: waiting {delay:.3f}s for a secondary rate limit'
+                          f' (wait {secondary_waits}/{_SECONDARY_RATE_LIMIT_WAITS})',
+                          file=sys.stderr, flush=True)
+                elif window is not None:
                     reset, wait = window
                     report_api_error(error)
                     rate_limit_waits += 1
@@ -145,11 +470,25 @@ def _retry_github_get(operation, *, retry_delays=(1, 2, 4)):
     return retry
 
 
+# S59: a GitHub outage outlasted 2 minutes of retries; S82/S86: runners lost DNS for minutes. About 12.5 minutes.
+_TRANSIENT_GET_DELAYS = (1, 2, 4, 8, 16, 30, 30, 60, 120, 180, 300)
+
 # Retry only the failing metadata GET, not earlier pages or expensive product work.
-api_json = _retry_github_get(api_json, retry_delays=(1, 2, 4, 8, 16, 30, 30))
+api_json = _retry_github_get(api_json, retry_delays=_TRANSIENT_GET_DELAYS)
 paginated_items = partial(paginated_items, request_json=api_json)
-download_artifact = _retry_github_get(download_artifact)
-download_artifact_to_file = _retry_github_get(download_artifact_to_file)
+download_artifact = _retry_github_get(download_artifact, retry_delays=_TRANSIENT_GET_DELAYS)
+
+
+def _api_json_array(url, token):
+    """One same-origin GitHub API array (``api_json`` admits only objects), retried like it."""
+    import json
+    from reuse import api_request
+    from runtime_reference_transport import token_for
+    return json.loads(api_request(url, token_for(url, token)))
+
+
+_api_json_array = _retry_github_get(_api_json_array, retry_delays=_TRANSIENT_GET_DELAYS)
+download_artifact_to_file = _retry_github_get(download_artifact_to_file, retry_delays=_TRANSIENT_GET_DELAYS)
 from products.aggregate import RUNTIME_EVIDENCE_TARGETS, RUNTIME_TARGETS, validate_product_index
 from products.contract_attestation import (
     validate_contract_attestation, verify_contract_attestation, verify_contract_execution_closure,
@@ -392,6 +731,77 @@ def _git_value(root: Path, *arguments: str) -> str:
         raise ValueError("The checked-out Git identity is unavailable") from error
 
 
+# S93 (run 49285326456): a hosted runner lost github.com for minutes, and a pinned-commit fetch died after one
+# 2 s retry, killing a ~20 h campaign in setup. Every caller fetches one fixed public commit by SHA and then
+# requires its exact tree, so a retry can never accept anything a first attempt could not. Permanent answers stay
+# fatal at once; any other failure backs off 5, 30, then 90 s. Only fixed phrases are reported, never Git's
+# stderr. The protected consumer's history fetch (.reuse/consumer.py) follows the same policy.
+_PINNED_FETCH_BACKOFF_SECONDS = (5, 30, 90)
+_PINNED_FETCH_PERMANENT = frozenset({"authentication", "certificate", "object-unavailable", "http-permanent"})
+_PINNED_FETCH_SIGNALS = (
+    b"operation timed out", b"connection timed out", b"operation too slow", b"connection reset by peer",
+    b"connection was reset", b"failed to connect", b"couldn't connect to server", b"could not resolve host",
+    b"connection refused", b"network is unreachable", b"early eof", b"rpc failed",
+    b"the remote end hung up unexpectedly", b"unexpected disconnect", b"transfer closed", b"empty reply from server",
+    b"http/2 stream", b"gnutls", b"ssl_read", b"ssl_error_syscall", b"index-pack failed", b"internal server error",
+)
+
+
+def _pinned_fetch_failure(error: BaseException) -> tuple[str, bytes]:
+    raw = getattr(error, "stderr", None) or b""
+    text = (raw.encode("utf-8", "replace") if isinstance(raw, str) else bytes(raw)).lower()
+    for kind, markers in (
+        ("authentication", (b"authentication failed", b"could not read username", b"permission denied",
+                            b"repository not found")),
+        ("certificate", (b"certificate", b"ssl peer")),
+        ("object-unavailable", (b"not our ref", b"couldn't find remote ref", b"unadvertised object",
+                                b"bad object", b"not a valid object")),
+    ):
+        if any(marker in text for marker in markers):
+            return kind, text
+    status = re.findall(rb"requested url returned error: ([0-9]{3})(?:\D|$)", text)
+    if status:
+        transient = all(int(code) == 429 or 500 <= int(code) <= 599 for code in status)
+        return ("http-transient" if transient else "http-permanent"), text
+    for kind, markers in (
+        ("transport-timeout", (b"operation timed out", b"connection timed out", b"operation too slow")),
+        ("transport-reset", (b"connection reset by peer", b"connection was reset")),
+        ("transport-connect", (b"failed to connect", b"couldn't connect to server", b"could not resolve host",
+                               b"connection refused", b"network is unreachable")),
+        ("transport-interrupted", (b"early eof", b"rpc failed", b"the remote end hung up unexpectedly",
+                                   b"unexpected disconnect", b"transfer closed", b"empty reply from server",
+                                   b"http/2 stream", b"gnutls", b"ssl_read", b"ssl_error_syscall",
+                                   b"index-pack failed")),
+    ):
+        if isinstance(error, subprocess.TimeoutExpired) and kind == "transport-timeout" or any(
+                marker in text for marker in markers):
+            return kind, text
+    return "unknown", text
+
+
+def _fetch_pinned_commit(operation):
+    """Run one exact fetch of a pinned public commit, retrying transport failures; the caller verifies the tree."""
+    import hashlib
+    import json
+    attempts = 1 + len(_PINNED_FETCH_BACKOFF_SECONDS)
+    for attempt in range(attempts):
+        try:
+            return operation()
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            kind, text = _pinned_fetch_failure(error)
+            retry = attempt + 1 < attempts and kind not in _PINNED_FETCH_PERMANENT
+            raw = getattr(error, "stderr", None) or b""
+            print("pinned-commit-fetch " + json.dumps({
+                "attempt": attempt + 1, "exitCode": getattr(error, "returncode", None), "failure": kind,
+                "retry": retry, "signals": [signal.decode() for signal in _PINNED_FETCH_SIGNALS if signal in text],
+                "stderrSha256": "sha256:" + hashlib.sha256(
+                    raw.encode("utf-8", "replace") if isinstance(raw, str) else bytes(raw)).hexdigest(),
+            }, sort_keys=True), file=sys.stderr, flush=True)
+            if not retry:
+                raise
+            time.sleep(_PINNED_FETCH_BACKOFF_SECONDS[attempt])
+
+
 def _prepare_destination(destination: Path, repository_root: Path) -> Path:
     lexical_root = Path(os.path.abspath(repository_root))
     requested = Path(os.path.abspath(destination))
@@ -461,10 +871,7 @@ def _association_fetch(api, repository, token):
     def fetch(path):
         url = f"{api}/repos/{repository}/{path}"
         if path.startswith("commits/") and path.endswith("/pulls"):
-            import json
-            from reuse import api_request
-            from runtime_reference_transport import token_for
-            return json.loads(api_request(url, token_for(url, token)))
+            return _api_json_array(url, token)
         return api_json(url, token)
     return fetch
 
@@ -628,6 +1035,10 @@ def _iter_prior_failed_pr_attempts(
             original = api_json(f"{prefix}/{run_id}/attempts/{attempt}", token)
             if original.get("conclusion") not in {"failure", "cancelled"}:
                 continue
+            # The artifact index is repository-wide, and GitHub empties pull_requests once a PR closes:
+            # another PR's attempt is never a candidate, exactly as in the run listing below.
+            if isinstance(original.get("pull_requests"), list) and not run_matches_pr(original, plan["pullRequest"]):
+                continue
             if not eligible(original, run_id, attempt):
                 raise ValueError("Artifact recovery hint differs from its original PR attempt")
             yield original
@@ -767,7 +1178,26 @@ def _runtime_prior_workflow_sha(run, current_sha):
                              "8f8b138c41312885be34e397e1ce088d80ec17c8",
                              "de7be70f78755f05e91661c0c8405604cf4f63a2",
                              # Publisher of run 44833963449 (new iOS package d1de146e).
-                             "6b9843249ac85b1c2746e18e324357686b761cd5")):
+                             "6b9843249ac85b1c2746e18e324357686b761cd5",
+                             # S95, PR 40 originals from runs 49324359246 through 49450360981.
+                             "7d380a87d16f84c738110b61d720e1ee929ee14e",
+                             # S98, PR 40 originals from run 49711424296.
+                             "b35a5fb7b9ac25a3e9d0f44f9973ab652f7567f2",
+                             # S99, PR 40 originals from run 49750082908.
+                             "b01bfb3afac818ce8332479a88ab711bdb63a74d",
+                             # S100, PR 40 originals from run 49822953741.
+                             "b66964032dc094a19dc59083e26a6ac58d55dc5a",
+                             # S101 and S102, PR 40 originals from runs 49932645495 and 49944882544.
+                             "5c52f2cb1e7feff2e85f2cd5f59878be63035db4",
+                             "042e1f7db14654f7b88646efe05c97a3c52a1f94",
+                             # S104, PR 40 originals from run 49972354481.
+                             "4ade5f1cf6ee2233962f10d2f24a5d46dbeca16a",
+                             "fd3268ca9e03924c74c706bb7add6f90cd9dcdca",
+                             "6407ea1b0321400c8eab53e5466dd232621fef12",
+                             "8eb95945fbeffae4731518499266c6536a1244c1",
+                             "e435acc503a7b2d52efcf40cd8241590ec16f147",
+                             "eb8418255ddf92fd7117cbb4da1877210c540fa8",
+                             "d156f9c0d980696d99daf8a70cfe3d4a37a91707")):
         try:
             _require_ci_workflow_reference(run,
                 f"codex-agent-labs/codex-agent/.github/workflows/product-validation.yml@{sha}", sha)
@@ -775,6 +1205,63 @@ def _runtime_prior_workflow_sha(run, current_sha):
         except ValueError:
             continue
     return None
+
+
+_PRIOR_UPLOAD_HINTS = "prior-worker-hints.json"
+
+
+def _prior_upload_hints(artifacts):
+    """Only unexpired worker names from the existing global listing. Never admission inputs."""
+    hints = []
+    for artifact in artifacts:
+        if not isinstance(artifact, dict) or artifact.get("expired") is not False:
+            continue
+        name, run = artifact.get("name"), artifact.get("workflow_run")
+        if (isinstance(name, str) and isinstance(run, dict) and type(run.get("id")) is int
+                and re.fullmatch(r"codex-agent-(runtime|sdk)-worker-[a-z0-9-]+-[0-9a-f]{64}-[0-9a-f]{40}-attempt-[1-9][0-9]*", name)):
+            hints.append([run["id"], name])
+    return hints
+
+
+def _warn_unreviewed_publishers(attempts, phases, current_sha, discovery, artifact_inventory=None):
+    """Explain final build elections using already observed same-PR attempts and listing hints."""
+    try:
+        prefixes = _resume_recovery_artifact_prefixes(phases)
+        wanted = {}
+        for row in phases:
+            if row["state"] == "build":
+                prefix = _worker_artifact_prefix(row["product"], _identity(row))
+                if prefix in prefixes:
+                    wanted[prefix + row["buildKey"][7:]] = "/".join(row[field] for field in _IDENTITY_KEYS)
+        if not wanted:
+            return
+        hints = (_prior_upload_hints(artifact_inventory) if artifact_inventory is not None else
+                 _canonical_control(discovery / _PRIOR_UPLOAD_HINTS, "Prior worker hints")["uploads"])
+        by_attempt = {}
+        for run_id, name in hints:
+            match = re.fullmatch(r"(.+)-[0-9a-f]{40}-attempt-([1-9][0-9]*)", name)
+            if match and match[1] in wanted:
+                by_attempt.setdefault((run_id, int(match[2])), set()).add(wanted[match[1]])
+        path = "codex-agent-labs/codex-agent/.github/workflows/product-validation.yml@"
+        for run in attempts:
+            key = run["id"], run["run_attempt"]
+            if key not in by_attempt or _runtime_prior_workflow_sha(run, current_sha) is not None:
+                continue
+            refs = [ref for ref in run.get("referenced_workflows") or [] if isinstance(ref, dict)
+                    and isinstance(ref.get("path"), str) and ref["path"].startswith(path)]
+            if (len(refs) != 1 or not isinstance(refs[0].get("sha"), str)
+                    or _OID.fullmatch(refs[0]["sha"]) is None):
+                continue
+            sha = refs[0]["sha"]
+            try:
+                _require_ci_workflow_reference(run, path + sha, sha)
+            except ValueError:
+                continue
+            print("::warning::[route:prior-attempt:unreviewed-publisher] Skipped exact-key upload candidates "
+                  f"(run={key[0]} attempt={key[1]} publisher={sha} phases={','.join(sorted(by_attempt[key]))})",
+                  file=sys.stderr, flush=True)
+    except Exception:
+        pass  # Missing/old plan hints or a broken diagnostic sink must never change the election.
 
 
 def _matching_ci_jobs(jobs, name, *, expected_build_key=None):
@@ -806,10 +1293,16 @@ def _matching_ci_jobs(jobs, name, *, expected_build_key=None):
         "product-validation / product-contracts",
         "product-validation / contract-validation / product-contracts",
     } else None
-    return [job for job in jobs if job.get("name") in names or (
+    matches = [job for job in jobs if job.get("name") in names or (
         matrix_name is not None and type(job.get("name")) is str
         and matrix_name.fullmatch(job["name"]) is not None
     )]
+    if len(matches) < 2:
+        return matches
+    # A request GitHub never gave a machine produced nothing and may be repeated
+    # under the same name. Any two jobs that really ran remain ambiguous.
+    from sdk_native_continuation import acquired_requests
+    return acquired_requests(matches)
 
 
 _CI_OBSERVATIONS = ContextVar("original_ci_observation_batch", default=None)
@@ -917,11 +1410,11 @@ def _fresh_ci_observation(producer, token):
     """One invocation's independent reads; callers retain their own role gates."""
     from products.restore import bounded_verify
     producer = load_canonical_json_bytes(canonical_json_bytes(validate_producer(producer)))
-    # PR-31 originals are owner-pinned identities; otherwise only the executing
+    # Reviewed owner PRs supply pinned identities; otherwise only the executing
     # run's own PR scope may be observed (same-run checkpoints of a new PR).
     if ((producer["repository"], producer["workflowPath"], producer["event"]) != (
             "codex-agent-labs/codex-agent", ".github/workflows/ci.yml", "pull_request")
-            or producer["pullRequest"] not in {31, producer_scope.current_pull_request(os.environ)}):
+            or producer["pullRequest"] not in {*producer_scope.OWNER_PULL_REQUESTS, producer_scope.current_pull_request(os.environ)}):
         raise ValueError("Fresh checkpoint observation requires its exact CI producer")
     base = f"https://api.github.com/repos/{producer['repository']}"
     attempt = f"{base}/actions/runs/{producer['runId']}/attempts/{producer['runAttempt']}"
@@ -1008,7 +1501,7 @@ def _observe_ci_producer_jobs(
     attempts: dict[tuple[int, int], dict[str, Any]] = {}
     for phase in jobs_by_phase:
         producer = validate_producer(producers[phase], f"Contract {phase} producer")
-        if native_job_id is not None and (producer["event"] != "pull_request" or producer["pullRequest"] != 31):
+        if native_job_id is not None and (producer["event"] != "pull_request" or producer["pullRequest"] not in producer_scope.OWNER_PULL_REQUESTS):
             raise ValueError("Native original lookup changes its authenticated PR scope")
         if (producer["repository"] != repository
                 or producer["workflowPath"] != ".github/workflows/ci.yml"
@@ -2178,7 +2671,7 @@ def _runtime_capture_identity(observation: Mapping[str, Any], instance: PhaseIns
 def _prior_failed_runtime_objects(
     capture_root: Path, artifact_root: Path, *, trusted_workflow_sha: str | None = None,
     token: str | None = None, plan: Mapping[str, Any] | None = None,
-    consumer_producer: Mapping[str, Any] | None = None, completed_frozen=None,
+    consumer_producer: Mapping[str, Any] | None = None, completed_frozen=None, live_consumer=None,
 ) -> list[dict[str, Any]]:
     """Read captured originals; optionally re-admit them from their original CI."""
     if not capture_root.exists() and not capture_root.is_symlink():
@@ -2191,6 +2684,11 @@ def _prior_failed_runtime_objects(
         raise ValueError("Prior Runtime recheck requires the canonical PR and token")
     if completed_frozen is not None and (plan is None or not trusted_workflow_sha):
         raise ValueError("Completed Runtime replay requires fresh caller-owned original observations")
+    # The original capture bounds chronology. Only the live job may use a checkpoint.
+    authority = consumer_producer
+    if live_consumer is not None:
+        _same_run_state_consumer(live_consumer, consumer_producer)
+        authority = live_consumer["producer"]
     targets = sorted(capture_root.iterdir())
     if not targets:
         raise ValueError("Prior failed Runtime capture is empty")
@@ -2212,7 +2710,7 @@ def _prior_failed_runtime_objects(
                   "artifactId": original_artifact["id"],
                   "artifactSha256": original_artifact["digest"]}
         artifact, _, observed, workflow = _authenticate_runtime_original_reference_source(
-            plan, consumer_producer, source, trusted_workflow_sha=original_workflow_sha, token=token,
+            plan, authority, source, trusted_workflow_sha=original_workflow_sha, token=token,
             pinned=completed_frozen)
         job_name = f"product-validation / runtime-{instance.component}-{instance.phase}-{instance.target}"
         job = _matching_ci_jobs(observed[0]["jobs"], job_name)[0]
@@ -2255,7 +2753,7 @@ def _prior_failed_runtime_objects(
                     pinned_original = (plan is not None and completed_frozen is not None
                                        and completed_frozen.pins_receipt(receipt))
                     if pinned_original:
-                        completed_frozen.check_consumer({"kind": "ci", "producer": consumer_producer})
+                        completed_frozen.check_consumer({"kind": "ci", "producer": authority})
                         if plan.get("pullRequest") != completed_frozen.admitted_pull_request():
                             raise ValueError("Pinned Runtime consumer plan differs from its admitted scope [scope:consumer]")
                     if (receipt["trustDomain"] != "development" or producer["event"] != "pull_request"
@@ -3186,6 +3684,14 @@ def _discover_catalogs(
         sdk_default = selected["defaultRuntimeVersion"]
     listing = _catalog_artifacts if _artifact_listing is None else _artifact_listing
     artifacts = listing(f"{api}/repos/{repository}/actions/artifacts", token)
+    if plan["event"] == "pull_request" and contract_candidate_runs is not None:
+        # Ordinary resume runs in a different job and never lists unreviewed runs' artifacts.
+        try:
+            hints = _prior_upload_hints(artifacts)
+            if hints:
+                write_canonical_json(destination / _PRIOR_UPLOAD_HINTS, {"uploads": hints})
+        except Exception:
+            pass  # Optional diagnostics only.
     if tooling_candidate_runs is not None:
         from tooling_discovery import candidate_run_ids
         tooling_candidate_runs.extend(candidate_run_ids(artifacts))
@@ -4181,13 +4687,16 @@ def _plan_with_sdk_tooling(request, tooling, *, apple_policy=None, apple_package
                 kwargs["sdk_javascript_index_projection"] = javascript_indexes
         completed = kwargs.get("completed_frozen")
         if (completed is not None and tooling is not None and apple_package_origin is not None
-                and "completed_sdk_validation_projection_provider" not in kwargs
-                and any(sdk_validation_dependencies(identity) and identity not in completed.completed_phases()
-                    for identity in _dependency_closure(tuple(_identity(row) for row in request["requested"])))):
-            from sdk_native_metadata_workflow import completed_validation_recovery
-            recovery = completed_validation_recovery(completed, request, tooling, apple_package_origin)
-            if recovery is not None:
-                kwargs["completed_sdk_validation_projection_provider"] = recovery["verify"]
+                and "completed_sdk_validation_projection_provider" not in kwargs):
+            # A same-run checkpoint can contain metadata built after discovery.
+            # Only candidates authenticated for this request can skip host recovery.
+            closure = _dependency_closure(tuple(_identity(row) for row in request["requested"]))
+            metadata = {identity for identity in closure if sdk_validation_dependencies(identity)}
+            if metadata and not metadata.issubset(completed.check_request(request)):
+                from sdk_native_metadata_workflow import completed_validation_recovery
+                recovery = completed_validation_recovery(completed, request, tooling, apple_package_origin)
+                if recovery is not None:
+                    kwargs["completed_sdk_validation_projection_provider"] = recovery["verify"]
         result = plan_reuse_wave(invocation,
             **({"sdk_apple_package_admission_factory": factory} if factory is not None else {}), **kwargs)
     if apple_package_origin is not None and needs_package and apple_policy is not None:
@@ -4378,7 +4887,8 @@ def _completed_contract_objects(plan, state, artifact_root, environment, *, comp
     result = _canonical_control(state / "contract-reuse-result.json", "Completed Contract result")
     _, selected, phases = _validate_reuse_result(result, (contract,), require_complete=True)
     carrier = verify_carrier(state / "carrier", selected, _consumer(plan, environment, **original_arguments), object_root=state,
-        **({"completed_frozen": completed_frozen} if completed_frozen is not None else {}))
+        **({"completed_frozen": completed_frozen, "live_consumer": _consumer(plan, environment)}
+           if completed_frozen is not None else {}))
     phases_by_id = {_identity(phase): phase for phase in phases}
     sources = {}
     for record in carrier["objects"]:
@@ -5092,7 +5602,8 @@ def _verified_product_state(
         prior_records = _prior_failed_runtime_objects(
             prior_capture, discovery_root, trusted_workflow_sha=sdk_original_workflow_sha,
             token=environment.get("GITHUB_TOKEN"), plan=plan, consumer_producer=consumer["producer"],
-            **({"completed_frozen": completed_frozen} if completed_frozen is not None else {}))
+            **({"completed_frozen": completed_frozen, "live_consumer": current_consumer}
+               if completed_frozen is not None else {}))
     sdk_replays = []
     sdk_capture = discovery_root / "prior-failed-sdk"
     if (requested_scope is None or PhaseInstanceId("sdk", "sdk-ios", "binary", "ios") in closure) and (sdk_capture.exists() or sdk_capture.is_symlink()):
@@ -5139,6 +5650,11 @@ def _verified_product_state(
         if extension is not None:
             native_ids.update(_identity(row) for row in extension["spec"]["completedPhases"])
         native_ids.intersection_update(completed_frozen.completed_phases())
+    # Only signed originals re-observe under the live checkpoint witness.
+    # Ordinary failed-run discovery still uses the original attempt as its cutoff.
+    if consumer != current_consumer:
+        sdk_replays = [(instance, partial(replay, consumer_producer=current_consumer["producer"])
+                        if instance in native_ids else replay) for instance, replay in sdk_replays]
     if sdk_replays and all(instance in native_ids for instance, _ in sdk_replays):
         from products.restore import bounded_verify
         # Only compact, independently qualified controls run concurrently.
@@ -5275,7 +5791,8 @@ def _verified_product_state(
         current_consumer, _canonical_control(state_root / "producer.json", "Product state producer")))
     if prior_materialized:
         carrier = verify_carrier(carrier_root, full_materialized, state_consumer, object_root=state_root,
-            **({"completed_frozen": completed_frozen} if completed_frozen is not None else {}),
+            **({"completed_frozen": completed_frozen, "live_consumer": current_consumer}
+               if completed_frozen is not None else {}),
             **({"selected_instances": prior_materialized} if requested_scope is not None else {}))
         prior_carrier_phases = {
             _identity(phase): phase for phase in carrier["resolution"]["phases"]
@@ -5712,7 +6229,7 @@ def snapshot_reuse_inputs(source, destination, *, completed_frozen=None):
 
 
 def _stage_completed_objects(phases, sources, destination, completed_frozen):
-    """Carry qualified references; preserve Contract bodies without original-member authority."""
+    """Carry qualified references; preserve bodies that this authority does not defer."""
     from runtime_reference_transport import _copy_exact
     from reuse_qualification import CompletedFrozenReuse
     if type(completed_frozen) is not CompletedFrozenReuse:
@@ -5724,8 +6241,8 @@ def _stage_completed_objects(phases, sources, destination, completed_frozen):
         target = destination / "original-objects" / object_relative_path(
             phase["buildKey"], phase["receiptSha256"])
         if (completed_frozen.envelope(phase) is None
-                or instance.product == "contract" and phase["objectSha256"] not in deferred
-                   and (sources[instance].exists() or sources[instance].is_symlink())):
+                or phase["objectSha256"] not in deferred and (instance.product != "contract"
+                    or sources[instance].exists() or sources[instance].is_symlink())):
             _copy_exact(sources[instance], target,
                 {"bytes": sources[instance].stat().st_size, "sha256": phase["objectSha256"]})
         staged[instance] = target
@@ -6469,7 +6986,10 @@ def _provision_runtime_native_toolchain(root, revision, component, destination, 
 
 
 def _allow_locked_runtime_node_fetch(instance, environment):
-    if (instance.component in {"node-js", "node-wasm"} and instance.phase == "binary" and
+    # Binary phases install the project locks; node-wasm validation also installs the wasmJsNodeTest
+    # tooling lock (runtime/gradle/kotlin-js-store/wasm-tooling). Every entry is sha512-pinned.
+    node_fetch_phases = {"node-js": {"binary"}, "node-wasm": {"binary", "validation"}}
+    if (instance.phase in node_fetch_phases.get(instance.component, ()) and
             environment.get("CODEX_AGENT_VERIFIED_DEPENDENCY_FETCH") == "true"):
         environment["npm_config_offline"] = "false"
         environment["npm_config_registry"] = "https://registry.npmjs.org/"
@@ -6729,6 +7249,7 @@ def execute_runtime_phase(
                 root, state.producer["commit"], environment, runtime_package_tooling))
         started = time.monotonic_ns()
         log_path = destination / ("package.log" if instance.phase == "package" else "gradle.log")
+        timed_out = False
         with log_path.open("xb") as log:
             if instance.phase == "package":
                 if native_package:
@@ -6742,15 +7263,39 @@ def execute_runtime_phase(
                 command, return_code = execution["command"], execution["returnCode"]
             else:
                 command = _runtime_worker_command(wrapper, properties, environment, init_script=init_script)
-                completed = subprocess.run(command, cwd=root, env=environment, stdout=log,
-                                           stderr=subprocess.STDOUT, check=False)
-                return_code = completed.returncode
+                for attempt in range(1, _RUNTIME_PHASE_RESOLUTION_ATTEMPTS + 1):
+                    attempt_start = log.tell()
+                    return_code, timed_out = _run_bounded_gradle(command, cwd=root, env=environment, log=log,
+                                                                     dump_directory=log_path.parent / "thread-dumps")
+                    if return_code == 0 or timed_out or not _transient_resolution_failure(log_path, attempt_start):
+                        break
+                    central_refused = _probe_resolution_failure(log_path, attempt_start)
+                    if attempt == _RUNTIME_PHASE_RESOLUTION_ATTEMPTS:
+                        break
+                    if (central_refused and "--dependency-verification=strict" in command
+                            and not any(part.endswith("maven-central-mirror.init.gradle") for part in command)):
+                        command = _with_maven_central_mirror(command, package_scope.enter_context(
+                            tempfile.TemporaryDirectory(prefix="codex-maven-central-mirror-")))
+                        print(f"runtime-phase: Maven Central refused this runner or reported a module missing;"
+                              f" the remaining attempts read"
+                              f" {_MAVEN_CENTRAL_MIRROR} under strict dependency verification",
+                              file=sys.stderr, flush=True)
+                    delay = _RUNTIME_PHASE_RESOLUTION_DELAYS_SECONDS[attempt - 1]
+                    print(f"runtime-phase: Gradle could not resolve a build dependency before any task ran"
+                          f" (attempt {attempt}); retrying in {delay}s", file=sys.stderr, flush=True)
+                    log.write(f"\n--- runtime-phase: resolution retry {attempt + 1} ---\n".encode())
+                    log.flush()
+                    time.sleep(delay)
         write_canonical_json(destination / "execution.json", {
             "schemaVersion": 1, "producer": state.producer, "buildKey": ready["buildKey"],
             "command": command, "host": host, "observations": observation,
             "returnCode": return_code, "elapsedNs": time.monotonic_ns() - started,
         })
         if return_code != 0:
+            _print_gradle_log_tail(log_path)
+            if timed_out:
+                raise ValueError(f"Runtime phase Gradle run exceeded {_RUNTIME_PHASE_TIMEOUT_SECONDS // 60} min"
+                                 f" and was stopped; see the thread dumps and log tail above and {log_path}")
             raise ValueError(f"Runtime phase failed with exit code {return_code}; see {log_path}")
         _runtime_worker_checkout(root, state.producer)
         if (destination / "python-bytecode").exists() or (destination / "python-bytecode").is_symlink():
@@ -7058,14 +7603,14 @@ def preflight_worker_uploads(plan_path, *, product, wave, family=None,
            and item["name"].startswith(prefixes) and item["name"].endswith(suffixes)
            for item in artifacts):
         return
-    if (product, family, wave) in (("sdk", "core-binary", 11), ("sdk", "core-package", 12),
+    if (product, family, wave) in (("sdk", "core-binary", 11),
                                   ("sdk", "core-metadata", 14), ("sdk", "android-binary", 15),
                                   ("sdk", "android-metadata", 18)):
         from sdk_campaign_original_locator import (
-            RETAINED_CORE_BINARY_KEY, RETAINED_CORE_PACKAGE_KEY, RETAINED_CORE_METADATA_KEY, RETAINED_ANDROID_BINARY_KEY,
+            REQUALIFIED_CORE_BINARY_KEY, RETAINED_CORE_METADATA_KEY, RETAINED_ANDROID_BINARY_KEY,
             RETAINED_ANDROID_METADATA_KEY,
             locate_retained_core_binary_upload)
-        retained_keys = {"core-binary": RETAINED_CORE_BINARY_KEY, "core-package": RETAINED_CORE_PACKAGE_KEY,
+        retained_keys = {"core-binary": REQUALIFIED_CORE_BINARY_KEY,
                          "core-metadata": RETAINED_CORE_METADATA_KEY, "android-binary": RETAINED_ANDROID_BINARY_KEY,
                          "android-metadata": RETAINED_ANDROID_METADATA_KEY}
         # Retained workers deliberately upload nothing in this run. This only
@@ -7148,6 +7693,29 @@ def _native_collection_rows(operation, selected):
                 submit()
 
         yield ordered()
+
+
+def _require_failed_sdk_upload(producer, uploads, name, key, token, workflow_sha, child_workflow):
+    """Discard an older duplicate only with proof that its worker failed."""
+    observation, = _observe_ci_producer_jobs({"resume": producer},
+        jobs_by_phase={"resume": "product-validation / product-resume"},
+        trusted_workflow_sha=workflow_sha, token=token)
+    run = observation["run"]
+    if child_workflow:
+        _require_ci_workflow_reference(run,
+            f"{producer['repository']}/{child_workflow}@{workflow_sha}", workflow_sha)
+    jobs = _matching_ci_jobs(observation["jobs"], name, expected_build_key=key)
+    if len(jobs) != 1 or len(uploads) != 1:
+        raise ValueError("SDK worker has ambiguous prior uploads without a pinned handoff")
+    job, = jobs
+    upload, = uploads
+    origin = {"id": producer["runId"], "head_sha": run["head_sha"]}
+    if (job.get("status") != "completed" or job.get("conclusion") not in {"failure", "cancelled", "timed_out"}
+            or job.get("run_attempt") != producer["runAttempt"] or job.get("run_id") != producer["runId"]
+            or job.get("head_sha") != run["head_sha"] or type(upload.get("workflow_run")) is not dict
+            or any(upload["workflow_run"].get(field) != value for field, value in origin.items())):
+        raise ValueError("SDK worker has ambiguous prior uploads without a pinned handoff")
+    _require_artifact_job_window(observation, job["name"], upload)
 
 
 @measured
@@ -7306,19 +7874,31 @@ def collect_runtime_workers(
                         older = [item for item in artifacts if isinstance(item, dict)
                                  and item.get("name") == f"{prefix}-attempt-{attempt}"]
                         if older:
+                            if candidates:
+                                _require_failed_sdk_upload({**producer, "runAttempt": attempt}, older,
+                                    job_name, ready["buildKey"], token, trusted_workflow_sha, sdk_worker_workflow_path)
+                                continue
                             candidates, artifact_name = older, f"{prefix}-attempt-{attempt}"
                             original_producer = {**producer, "runAttempt": attempt}
                             row["artifactName"] = artifact_name
-                            break
                 if product == "sdk" and (original_producer != producer or resume_producer != producer):
                     original_workflow_sha = retained_worker["workflow_sha"] if retained_worker else trusted_workflow_sha
                     workflow_policy = ({"trusted_workflows_by_phase": {"worker": {
                         "path": sdk_worker_workflow_path, "sha": original_workflow_sha}}}
                         if sdk_worker_workflow_path is not None else {"trusted_workflow_sha":
                             original_workflow_sha})
-                    original_observed = _observe_ci_producer_jobs({"worker": original_producer},
+                    carried = retained_worker is None and original_producer != producer
+                    original_observed = _observe_ci_producer_jobs({"worker": producer if carried else original_producer},
                         jobs_by_phase={"worker": job_name}, token=token, **workflow_policy,
                         build_keys_by_phase={"worker": ready["buildKey"]})
+                    if carried:
+                        from sdk_apple_upload_locator import resolve_job_origin
+                        execution, original_observed[0] = resolve_job_origin(producer, original_observed[0],
+                            job=job_name, trusted_workflow_sha=trusted_workflow_sha, token=token,
+                            expected_build_key=ready["buildKey"],
+                            workflow_path=sdk_worker_workflow_path or ".github/workflows/product-validation.yml")
+                        if execution != original_producer:
+                            raise ValueError("SDK worker upload differs from its actual execution attempt")
                     original_jobs = original_observed[0]["jobs"]
                     row["originalObservation"] = original_observed
                 matrix_key = ready["buildKey"] if product == "sdk" else None
@@ -7344,8 +7924,20 @@ def collect_runtime_workers(
                     signer_observation = (retained_attestation["observed"] if retained_attestation else
                                           observed if retained_validation else original_observed)
                     signer_job = f"product-validation / sdk-apple-validation-attestation-{instance.target}"
-                    signer_jobs = [item for item in (retained_attestation["observed"][0]["jobs"] if retained_attestation else
-                                   current_jobs if retained_validation else original_jobs)
+                    if (retained_attestation is None and producer["runAttempt"] > 1
+                            and original_producer != producer):
+                        # A signer can finish in a later attempt than its worker
+                        # and itself be retained when the collector is repeated.
+                        from sdk_apple_upload_locator import resolve_job_origin
+                        signer_observation = _observe_ci_producer_jobs({"attestation": producer},
+                            jobs_by_phase={"attestation": signer_job}, token=token,
+                            trusted_workflow_sha=trusted_workflow_sha)
+                        signer_producer, signer_observation[0] = resolve_job_origin(
+                            producer, signer_observation[0], job=signer_job,
+                            trusted_workflow_sha=trusted_workflow_sha, token=token)
+                        if not retained_validation and signer_producer["runAttempt"] < original_producer["runAttempt"]:
+                            raise ValueError("Apple signer predates its validation worker")
+                    signer_jobs = [item for item in signer_observation[0]["jobs"]
                                    if item.get("name") == signer_job]
                     signer_failed = (len(signer_jobs) != 1 or signer_jobs[0].get("conclusion") != "success"
                         or signer_jobs[0].get("run_id") != signer_producer["runId"]
@@ -8397,7 +8989,7 @@ def _authenticate_runtime_original_reference_source(plan, producer, source, *,
         from reuse_qualification import CompletedFrozenReuse
         import producer_scope
         owner_pinned = (type(pinned) is CompletedFrozenReuse and original["event"] == "pull_request"
-                        and original["pullRequest"] == producer_scope.PINNED_PULL_REQUEST
+                        and original["pullRequest"] in producer_scope.OWNER_PULL_REQUESTS
                         and plan["event"] in producer_scope.CONSUMER_EVENTS and pinned.pins_original(source))
     if owner_pinned:
         # The consumer and its plan are the capability's admitted scope N (PR N
@@ -8703,6 +9295,12 @@ def _restore_checkpoint_projection(locator, *, plan, producer, original, refs,
     count("restoredCheckpointProjections")
 
 
+# The initial state of a resumed campaign: controls and references, never the original bodies. PR 40's were
+# 293 MB (S91) and 373 MB (S95), above the former 256 MiB, so every later job downloaded all 45 original
+# Runtime uploads again (29.0e9 B, 6 to 33 minutes). A full legacy state (over 8 GB) stays out.
+_PROJECTION_CARRIER_LIMIT = 2 * 1024**3
+
+
 @measured
 def _restore_runtime_original_projections(plan, producer, state, *, trusted_workflow_sha, token,
                                           completed_frozen=None):
@@ -8738,7 +9336,7 @@ def _restore_runtime_original_projections(plan, producer, state, *, trusted_work
     _require_artifact_job_window(observed[0], "product-validation / product-resume", artifact)
     # ponytail: bounded reference carriers only; large legacy full states keep
     # their existing cold original verification instead of another bulk transfer.
-    if artifact["size_in_bytes"] > 256 * 1024**2:
+    if artifact["size_in_bytes"] > _PROJECTION_CARRIER_LIMIT:
         return
     identity = {"bytes": artifact["size_in_bytes"], "sha256": artifact["digest"]}
     plan_member = "product-resume-inputs/plan/impact-plan.json"
@@ -8747,7 +9345,7 @@ def _restore_runtime_original_projections(plan, producer, state, *, trusted_work
         cached = hydrated_evidence.copy(identity, archive)
         if not cached:
             _reuse_contract_ci_upload(artifact, producer, observed[0]["run"], token,
-                destination=archive, limit=256 * 1024**2,
+                destination=archive, limit=_PROJECTION_CARRIER_LIMIT,
                 artifact_sha256=identity["sha256"], size=identity["bytes"])
         zipped, controls, verified = verified_zip_contents(archive,
             retained_paths=(ORIGINAL_REFERENCE_NAME, plan_member), max_retained_bytes=32 * 1024**2,
@@ -8766,33 +9364,38 @@ def _restore_runtime_original_projections(plan, producer, state, *, trusted_work
         original = Path(state).parent
         sources, transports = [], []
         for source in references["sources"]:
-            if source["kind"] != "phase":
+            sdk = source["kind"] in {"sdk-binary", "sdk-package"}
+            if source["kind"] != "phase" and not sdk:
                 continue
             projected = original / source["relativePath"]
             if not projected.exists() and not projected.is_symlink():
                 continue  # This consumer may have materialized a narrower scope.
             instance = _identity(source["receipt"])
+            prefix = source["relativePath"] + "/"
+            declared = [{**row, "relativePath": row["relativePath"].removeprefix(prefix)}
+                        for row in references["inventory"] if row["relativePath"].startswith(prefix)]
+            if sdk and regular_file_inventory(projected, allow_empty=True) != declared:
+                continue  # A narrower scope keeps its controls only; the cold replay owns any other difference.
             shard = verify_phase_shard(projected / "shard", instance,
                 **({"completed_frozen": completed_frozen} if completed_frozen is not None else {}))
             if shard["receipt"] != source["receipt"]:
                 raise ValueError("Restored projection changes its carrier-bound receipt")
             if completed_frozen is not None and completed_frozen.envelope(shard, shard["receiptBytes"]) is not None:
                 continue  # Preserve the existing native-qualified, body-free path.
-            observation_path = projected.parents[2] / "transport/original-ci-phases.json"
+            observation_path = (projected.parent / "capture-transport.json" if sdk else
+                                projected.parents[2] / "transport/original-ci-phases.json")
             raw = read_regular_file_bytes(observation_path, max_bytes=16 * 1024**2, reject_symlink_parents=True)
             path = observation_path.relative_to(original).as_posix()
             if inventory.get(path) != {"relativePath": path, "bytes": len(raw), "sha256": sha256_bytes(raw)}:
                 raise ValueError("Restored original observation differs from the authenticated carrier")
-            observation = load_canonical_json_bytes(raw)
-            if "recoveryProjection" not in observation:
-                continue
-            prefix = source["relativePath"] + "/"
-            declared = [{**row, "relativePath": row["relativePath"].removeprefix(prefix)}
-                        for row in references["inventory"] if row["relativePath"].startswith(prefix)]
-            expected = [row for row in observation["recoveryProjection"]["originalFiles"][instance.phase]
-                        if not row["relativePath"].startswith("inputs/")]
-            if declared != expected:
-                raise ValueError("Restored projection inventory differs from the authenticated carrier")
+            if not sdk:
+                observation = load_canonical_json_bytes(raw)
+                if "recoveryProjection" not in observation:
+                    continue
+                expected = [row for row in observation["recoveryProjection"]["originalFiles"][instance.phase]
+                            if not row["relativePath"].startswith("inputs/")]
+                if declared != expected:
+                    raise ValueError("Restored projection inventory differs from the authenticated carrier")
             upload, origin, fresh, _ = _authenticate_runtime_original_reference_source(plan, producer, source,
                 trusted_workflow_sha=trusted_workflow_sha, token=token, pinned=completed_frozen)
             sources.append(source)
@@ -9269,7 +9872,7 @@ def capture_runtime_aggregate_release_upload(plan_path, destination, *, artifact
                             and _identity(original_receipt) == PhaseInstanceId(
                                 "runtime", "runtime-aggregate", "metadata", "aggregate")
                             and producer["event"] == "pull_request"
-                            and producer["pullRequest"] == producer_scope.PINNED_PULL_REQUEST
+                            and producer["pullRequest"] in producer_scope.OWNER_PULL_REQUESTS
                             and current["event"] in producer_scope.CONSUMER_EVENTS
                             and completed_frozen.pins_receipt(original_receipt))
         if owner_pinned:
@@ -9788,9 +10391,22 @@ def _prepare_qualified_core_metadata_workspace(root, environ, state, completed_f
         raise ValueError("Core metadata capacity requires hosted sdk-collect-14 with native predecessors")
     predecessors = [PhaseInstanceId("sdk", "sdk-core", "package", "common"),
         *(PhaseInstanceId("sdk", "sdk-core", "validation", target) for target in SDK_FACADE_TARGETS)]
-    if not all(identity in state.prior_by_instance and
-            state.prior_by_instance[identity]["state"] == "retained" and
-            completed_frozen.envelope(state.prior_by_instance[identity]) is not None for identity in predecessors):
+    def retained(identity):
+        row = state.prior_by_instance.get(identity)
+        if row is None or row["state"] != "retained":
+            return False
+        if completed_frozen.envelope(row) is not None:
+            return True
+        # With Runtime and iOS pins only, waves 12 and 13 supplied real objects.
+        # Check their exact current-attempt identities for the disk reservation.
+        # held_collection_admission still requires the full original replay.
+        source = getattr(state, "sources", {}).get(identity)
+        if source is None or identity in completed_frozen.completed_phases():
+            return False
+        receipt = verify_object(source, build_key=row["buildKey"],
+            receipt_sha256=row["receiptSha256"], object_sha256=row["objectSha256"])["receipt"]
+        return _identity(receipt) == identity and receipt["producer"] == state.producer
+    if not all(retained(identity) for identity in predecessors):
         raise ValueError("Core metadata capacity requires exact native package and eleven validation originals")
     session = _VERIFICATION_SESSION.get()
     if session is None:
@@ -9985,13 +10601,23 @@ class _StreamedZipMembers:
             raise ValueError("Original upload ZIP stream ended before every member")
 
 
+def _mark_sparse(path):
+    """NTFS files are not sparse unless flagged: writing a late span would allocate every earlier
+    byte (a 16.5 GB projection on a 28 GB Windows runner, S71). POSIX filesystems need no flag."""
+    if os.name == "nt":
+        subprocess.run(["fsutil", "sparse", "setflag", str(path)], check=True,
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+
+
 def _stream_upload_projection(artifact, *, token, etag, download_url, members, spans, sparse, max_bytes):
     """Hash the whole official body once; keep only selected byte spans on disk."""
     from runtime_reference_archive import _Archive, _DOWNLOAD_BLOCK_BYTES
     import hashlib
     size = artifact["size_in_bytes"]
     bound = max(16 * 1024**3, max_bytes)
-    with sparse.open("xb") as output:
+    sparse.open("xb").close()
+    _mark_sparse(sparse)
+    with sparse.open("r+b") as output:
         output.truncate(size)
         digest = hashlib.sha256()
 
@@ -10040,7 +10666,7 @@ def _stream_upload_projection(artifact, *, token, etag, download_url, members, s
 
 @measured
 def _project_sdk_ios_package_upload(artifact, token, original, scratch, environment, limits):
-    """Plan-time compact P: full outer SHA and member CRCs, but only shard/ bytes on disk.
+    """Compact binary or package capture: full outer SHA and member CRCs, but only shard/ bytes on disk.
 
     The whole 20 GB upload is streamed through SHA-256 and per-member CRC/size
     checks without being stored. Consumers still authenticate the complete
@@ -10070,7 +10696,8 @@ def _project_sdk_ios_package_upload(artifact, token, original, scratch, environm
     _prepare_cold_apple_workspace(scratch, environment, projected)
     if environment.get("GITHUB_ACTIONS") == "true":
         from runtime_reference_transport import apple_capture_preflight
-        apple_capture_preflight(scratch, original.parent, projected, phase="package-projection")
+        # The shard is extracted below scratch too; original.parent does not exist yet (D60).
+        apple_capture_preflight(scratch, scratch, projected, phase="package-projection")
     sparse = scratch / "projected-transport.zip"
     try:
         _stream_upload_projection(artifact, token=token, etag=etag, download_url=download_url,
@@ -10129,7 +10756,7 @@ def captured_sdk_ios_package_for_admission(plan_path, destination, *, package_re
     authenticated bytes survive until context exit. No persisted verdict is issued.
     """
     with _captured_sdk_ios_upload(plan_path, destination, phase="package",
-            receipt_path=package_receipt_path, **arguments) as (prepared, _, expected):
+            receipt_path=package_receipt_path, held=True, **arguments) as (prepared, _, expected):
         archive = prepared / "transport.zip"
         with verification_session() as session:
             cached = session.get("iosPackageUploads", {})
@@ -10139,6 +10766,12 @@ def captured_sdk_ios_package_for_admission(plan_path, destination, *, package_re
                     del cached[provenance]
         archive.unlink()
         expected = [row for row in expected if row["relativePath"] != "transport.zip"]
+        environment = os.environ if arguments.get("environ") is None else arguments["environ"]
+        if environment.get("GITHUB_ACTIONS") == "true":
+            # S89: capture and extraction fit a 56.3 GB Linux collector; the verification after them did
+            # not. Measured now, with only the extraction left on disk, before any of that work starts.
+            from runtime_reference_transport import apple_held_verification_preflight
+            apple_held_verification_preflight(prepared.parent, phase="package", environ=environment)
         try:
             yield prepared
         finally:
@@ -10146,11 +10779,16 @@ def captured_sdk_ios_package_for_admission(plan_path, destination, *, package_re
                 raise ValueError("Original Apple admission capture changed during use")
 
 
+def _windows_runner():
+    from products.inventory import _is_windows
+    return _is_windows()
+
+
 @contextmanager
 def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
         artifact_id, artifact_sha256, trusted_workflow_sha, repository_root, environ, token,
         elected_target=None, elected_build_key=None, compact_recovery=False, qualify_original=False,
-        expected_plan_revision=None, transport_archive=None):
+        expected_plan_revision=None, transport_archive=None, held=False):
     from products.sdk_package import _require_capability_output_separate
     from products.signing_isolation import require_no_signing_secret
     bootstrap = receipt_path is None
@@ -10161,6 +10799,8 @@ def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
         raise ValueError("Compact Apple capture requires an exact original binary or package receipt")
     if type(qualify_original) is not bool or qualify_original and (not compact_recovery or phase != "binary"):
         raise ValueError("SDK qualification requires full cold authentication of an original binary")
+    if type(held) is not bool or held and (phase != "package" or compact_recovery or transport_archive is not None):
+        raise ValueError("Held Apple capture requires a full, unpublished original package capture")
     environment = os.environ if environ is None else environ
     if bootstrap:
         require_no_signing_secret(environment)
@@ -10248,6 +10888,10 @@ def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
             observed = _observe_ci_producer_jobs({f"ios-{phase}": producer},
                 jobs_by_phase={f"ios-{phase}": job}, build_keys_by_phase={f"ios-{phase}": build_key},
                 trusted_workflow_sha=trusted_workflow_sha, token=token)
+            if bootstrap and retained_validation is None:
+                from sdk_apple_upload_locator import resolve_job_origin
+                producer, observed[0] = resolve_job_origin(producer, observed[0], job=job,
+                    trusted_workflow_sha=trusted_workflow_sha, token=token, expected_build_key=build_key)
         matching = _matching_ci_jobs(observed[0]["jobs"], job, expected_build_key=build_key)
         if retained_validation is not None and matching[0].get("id") != retained_validation["job_id"]:
             raise ValueError("Apple retained validation differs from its reviewed successful job")
@@ -10273,8 +10917,11 @@ def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
                 raise ValueError("SDK original qualification has an unsupported projection")
             for row in retained:
                 _copy_exact(source / row["relativePath"], original / row["relativePath"], row)
-        elif phase == "package" and compact_recovery and transport_archive is None:
-            # Plan/product-resume need only the shard: never store the whole upload there.
+        elif (compact_recovery and not qualify_original and transport_archive is None
+                and (phase == "package" or _windows_runner())):
+            # Plan/product-resume need only the shard: never store the whole upload there. S71: a
+            # stored 16.5 GB binary upload plus its full verification snapshot exhausted 28-31 GB
+            # Windows runners. The streamed projection still hashes the full upload and every CRC.
             streamed_projection = True
             retained = _project_sdk_ios_package_upload(artifact, token, original, prepared.parent,
                 environment, _ios_upload_zip_limits(phase))
@@ -10286,7 +10933,8 @@ def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
                     from runtime_reference_transport import apple_capture_preflight
                     apple_capture_preflight(prepared.parent,
                         destination.parent if destination.parent.is_dir() else prepared.parent,
-                        artifact["size_in_bytes"], phase=phase)
+                        artifact["size_in_bytes"], phase=phase, compact=compact_recovery,
+                        **({"held": True, "environ": environment} if held else {}))
                 _reuse_contract_ci_upload(artifact, producer, observed[0]["run"], token,
                     destination=archive, limit=_ios_upload_zip_limits(phase)["max_archive_bytes"], artifact_sha256=artifact_sha256,
                     size=artifact["size_in_bytes"])
@@ -10303,8 +10951,21 @@ def _captured_sdk_ios_upload(plan_path, destination, *, phase, receipt_path,
             retained = ([row for row in zipped if row["relativePath"].startswith("shard/")]
                         if compact_recovery else zipped)
             if compact_recovery:
+                if environment.get("GITHUB_ACTIONS") == "true":
+                    # The archive is already on disk: budget only the exact
+                    # authenticated projection (+ its publication copy).
+                    from runtime_reference_transport import apple_capture_preflight
+                    apple_capture_preflight(prepared.parent,
+                        destination.parent if destination.parent.is_dir() else prepared.parent,
+                        sum(row["bytes"] for row in retained), phase=f"{phase}-projection")
                 _extract_runtime_original_projection(archive, retained, original)
             else:
+                if held and environment.get("GITHUB_ACTIONS") == "true":
+                    # The verification snapshot is gone and nothing is published:
+                    # budget only the exact authenticated extraction beside the archive.
+                    from runtime_reference_transport import apple_extraction_preflight
+                    apple_extraction_preflight(prepared.parent, sum(row["bytes"] for row in zipped), phase=phase,
+                                               environ=environment)
                 safe_extract(archive, original)
         verified = verify_phase_shard(original / "shard", instance)
         if bootstrap:
@@ -11225,6 +11886,9 @@ def resume_products(
                         apple_package_origin=_apple_package_origin(captured_plan, root,
                             sdk_original_workflow_sha, environment), build_plan_consumer=retain,
                         **_metadata_admissions(sdk_facade_metadata_admission, sdk_android_metadata_admission))
+            if attempts:
+                _warn_unreviewed_publishers(attempts, reuse["phases"], sdk_original_workflow_sha,
+                    prepared / "discovery", recovery_hints.get("artifact_inventory"))
         _, selected, phases = _validate_reuse_result(reuse, requested, require_complete=False,
             sdk_runtime_external=wave.get("sdkRuntimeSource") == "released-default")
         by_id = {_identity(phase): phase for phase in phases}
@@ -11452,6 +12116,8 @@ def discover(
     def native_completion():
         from reuse_qualification import CompletedFrozenReuse
         cap = completed_frozen_future.result()
+        if cap is None:
+            return None  # Not applicable to the current inputs; reported by completed_frozen_options.
         if type(cap) is not CompletedFrozenReuse:
             raise ValueError("Deferred native discovery requires concrete native completion")
         return cap
@@ -12107,8 +12773,17 @@ def main(argv: list[str] | None = None) -> int:
                         "artifactSha256": getattr(arguments, f"{name}_control_sha256")}
                         for name in ("state", "release")}} if all(value is not None for value in controls) else {}))
             elif arguments.command == "prepare-contract-resume-controls":
-                prepare_contract_resume_controls(arguments.plan, arguments.discovery_root, arguments.state_root,
-                    arguments.destination, **semantic)
+                if "completed_frozen" in semantic:
+                    prepare_contract_resume_controls(arguments.plan, arguments.discovery_root, arguments.state_root,
+                        arguments.destination, **semantic)
+                elif not arguments.completed_frozen_policy:
+                    raise ValueError("Contract resume controls require the completed-reuse policy")
+                else:
+                    # completed_frozen_options declined the approved reuse because the current inputs changed
+                    # (it already warned). The Contract was built in this run, so there is nothing to resume and
+                    # no controls are published; consumers then authenticate the fresh state without them.
+                    print("::notice::[route:completed-reuse:inputs-changed] Contract resume controls not prepared",
+                          file=sys.stderr, flush=True)
             elif arguments.command == "prepare-contract-release-controls":
                 prepare_contract_release_controls(arguments.handoff_root, arguments.destination)
             elif arguments.command == "resume-products":
@@ -12179,6 +12854,9 @@ def main(argv: list[str] | None = None) -> int:
                     with_receipt=arguments.with_receipt,
                 )
     except (OSError, ValueError) as error:
+        if isinstance(error, urllib.error.HTTPError):
+            # S50: name the refusing host (never the signed path or query) so a refusal is attributable.
+            parser().error(f"{error} from {urllib.parse.urlsplit(error.geturl() or '').hostname or 'unknown host'}")
         parser().error(str(error))
     return 0
 

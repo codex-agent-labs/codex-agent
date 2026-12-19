@@ -122,7 +122,7 @@ class CrossLanguageBindingTasksTest {
 
             val result = GradleRunner.create()
                 .withProjectDir(root)
-                .withArguments("auditCrossLanguageBindingParity", "--stacktrace")
+                .withArguments("auditCrossLanguageBindingParity", "--offline", "--stacktrace")
                 .buildAndFail()
 
             assertEquals(
@@ -290,6 +290,7 @@ class CrossLanguageBindingTasksTest {
             } + root.staleFile("build/reports/sdk/imported-binding-parity.json")
             val arguments = listOf(
                 "auditSdkParity",
+                "--offline",
                 "--continue",
                 "--parallel",
                 "--configuration-cache",
@@ -421,6 +422,7 @@ class CrossLanguageBindingTasksTest {
                 .withProjectDir(root)
                 .withArguments(
                     ":ios:generateCodexAgentAppleBindingEvidence",
+                    "--offline",
                     "--parallel",
                     "--stacktrace",
                 )
@@ -449,7 +451,7 @@ class CrossLanguageBindingTasksTest {
             objectiveC.apply { parentFile.mkdirs(); writeText("stale Objective-C success") }
             val directResult = GradleRunner.create()
                 .withProjectDir(root)
-                .withArguments(":ios:directAppleGate", "--parallel", "--stacktrace")
+                .withArguments(":ios:directAppleGate", "--offline", "--parallel", "--stacktrace")
                 .buildAndFail()
             assertEquals(
                 TaskOutcome.SUCCESS,

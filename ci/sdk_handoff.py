@@ -98,10 +98,11 @@ def _ensure_pinned_git_commit(repository, commit, tree, token):
             ('x-access-token:' + token).encode()).decode()}
     try:
         if present.returncode != 0:
-            subprocess.run([*command, 'fetch', '--no-tags', '--no-write-fetch-head',
+            product_reuse._fetch_pinned_commit(lambda: subprocess.run([
+                *command, 'fetch', '--no-tags', '--no-write-fetch-head',
                 '--no-recurse-submodules', '--no-auto-maintenance',
                 'https://github.com/codex-agent-labs/codex-agent.git', commit],
-                env=environment, check=True, capture_output=True, timeout=120)
+                env=environment, check=True, capture_output=True, timeout=120))
         if (oid(commit + '^{commit}') != commit or oid(commit + '^{tree}') != tree
                 or oid('HEAD') != head):
             raise ValueError('Original SDK source identity or caller HEAD changed')
@@ -125,7 +126,7 @@ def _owner_pinned_sdk_sources(completed_frozen, source, runtime_source, current)
     if current['event'] not in producer_scope.CONSUMER_EVENTS or any(
             not isinstance(value['producer'], dict)
             or value['producer'].get('event') != 'pull_request'
-            or value['producer'].get('pullRequest') != producer_scope.PINNED_PULL_REQUEST
+            or value['producer'].get('pullRequest') not in producer_scope.OWNER_PULL_REQUESTS
             for value in (source, runtime_source)):
         return False
     from sdk_workflow import retained_sdk_input_source

@@ -381,6 +381,7 @@ runs:
         PY
     - uses: ./.github/actions/setup-kmp
       if: steps.retained.outputs.reused != 'true'
+      id: worker_setup
       with:
         cache-read-only: 'true'
         product-worker: 'true'
@@ -414,6 +415,7 @@ runs:
       with:
         mode: execute
         script: |
+          printf 'verdict-started %s\n' "$BUILD_KEY"
           python3 -B - <<'PY'
           import os, subprocess, sys
           from pathlib import Path
@@ -475,11 +477,19 @@ runs:
               fields['--retained-sdk-inputs-source'] = os.environ['CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE']
           command = [sys.executable, '-B', '-m', 'ci.sdk_workflow', 'maven-' + phase]
           command += [part for flag, value in fields.items() for part in (flag, value)]
-          subprocess.run(command, cwd=root, check=True)
+          try:
+              subprocess.run(command, cwd=root, check=True)
+          except subprocess.CalledProcessError as error:
+              if error.returncode == 75:
+                  with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                      output.write('fetch_exit=75\n')
+                  raise SystemExit(75) from None
+              raise
           require_no_signing_secret(os.environ)
           PY
-    - id: upload
+    - id: upload-first
       if: always() && steps.identity.outcome == 'success' && steps.retained.outputs.reused != 'true'
+      continue-on-error: true
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: codex-agent-sdk-worker-${{ inputs.component }}-${{ inputs.phase }}-${{ inputs.component == 'sdk-android' && 'android' || 'common' }}-${{ steps.identity.outputs.key_hex }}-${{ inputs.tree }}-attempt-${{ github.run_attempt }}
@@ -489,3 +499,55 @@ runs:
         include-hidden-files: true
         compression-level: 0
         retention-days: 90
+    - name: Wait before retrying an artifact upload lost to the runner network
+      if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+      shell: bash
+      run: |
+        echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+        sleep 30
+    - id: upload-retry
+      if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: codex-agent-sdk-worker-${{ inputs.component }}-${{ inputs.phase }}-${{ inputs.component == 'sdk-android' && 'android' || 'common' }}-${{ steps.identity.outputs.key_hex }}-${{ inputs.tree }}-attempt-${{ github.run_attempt }}
+        path: build/${{ inputs.component }}-maven-worker
+        if-no-files-found: warn
+        overwrite: false
+        include-hidden-files: true
+        compression-level: 0
+        retention-days: 90
+    - id: upload
+      if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+      shell: bash
+      env:
+        FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+        RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+        ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+        ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+        ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+      run: |
+        if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+          echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+          exit 1
+        fi
+        { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+
+    - name: Report the failed worker stage
+      if: failure()
+      shell: bash
+      env:
+        KEY: ${{ inputs.build-key }}
+        IDENTITY: ${{ steps.identity.outcome || 'skipped' }}
+        SETUP: ${{ steps.worker_setup.outcome || 'skipped' }}
+        ANDROID: skipped
+        SEED: skipped
+        FETCH: ${{ steps.execute.outputs.fetch || 'none' }}
+        FETCH_EXIT: ${{ steps.execute.outputs.fetch_exit }}
+        EXECUTION: ${{ steps.execute.outcome || 'skipped' }}
+        RETRY: ${{ steps.upload-retry.outcome || 'skipped' }}
+      run: |
+        printf 'worker-ended %s %s %s %s %s %s %s %s\n' "$KEY" "$IDENTITY" "$SETUP" "$ANDROID" "$SEED" "$FETCH" "$EXECUTION" "$RETRY"
+        # The Node cache adapter can fail without a runner exit-code annotation.
+        if [ "$EXECUTION" = failure ] && [ "$FETCH" = transport ] && [ "$FETCH_EXIT" = 75 ]; then
+          exit 75
+        fi

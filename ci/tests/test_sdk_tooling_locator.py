@@ -7,6 +7,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,8 +28,8 @@ PRODUCER = {
 class SdkToolingLocatorTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.source_text = WORKFLOW.read_text(encoding="utf-8")
-        cls.child_text = (WORKFLOW.parent / "contract-validation.yml").read_text(encoding="utf-8")
+        cls.source_text = collapse(WORKFLOW.read_text(encoding="utf-8"))
+        cls.child_text = collapse((WORKFLOW.parent / "contract-validation.yml").read_text(encoding="utf-8"))
         cls.job = cls.source_text.split("\n  sdk-plan:\n", 1)[1].split("\n  sdk-workers-1:\n", 1)[0]
         cls.locator_job = cls.child_text.split("\n  product-tooling:\n", 1)[1].split(
             "\n  contract-continuation:\n", 1)[0]

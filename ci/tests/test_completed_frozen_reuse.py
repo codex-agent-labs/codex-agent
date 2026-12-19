@@ -1,13 +1,15 @@
 """Completed semantic reuse with synthetic native/Git observations, never hosted acceptance."""
 import copy
 from contextlib import ExitStack, contextmanager
+import inspect
 import io
 import os
+import re
 from pathlib import Path
 import tempfile
 import unittest
 import zipfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import product_reuse
 import reuse_qualification as qualification
@@ -1718,6 +1720,76 @@ class CompletedFrozenReuseTest(unittest.TestCase):
                         release.set()
                     self.assertFalse(paths[0].exists())
 
+    def test_changed_inputs_fall_back_to_cold_build_but_scope_disagreement_still_fails(self):
+        # S32 (campaign 46306893786): a batch that changes Contract metadata inputs must build cold, not abort
+        # the plan. Only QualificationInputsChanged falls back; any other incompatibility still raises.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            plan_path, policy_path = root / 'plan.json', root / 'policy.json'
+            policy = dict(schemaVersion=1, kind='completed-frozen-reuse', consumerCommit='c' * 40,
+                verifierPolicySha256=POLICY, artifactId=71, artifactSha256='sha256:' + 'e' * 64,
+                runId=72, runAttempt=1, signerCommit='b' * 40, sourceCommit='a' * 40)
+            plan_path.write_bytes(b'current plan')
+            inventory.write_canonical_json(policy_path, policy)
+            values = dict(plan=plan_path, repository_root=root, completed_frozen_policy=policy_path)
+            changed = qualification.QualificationInputsChanged(
+                'Requalification requires unchanged complete Contract evidence')
+            self.assertIsInstance(changed, qualification.QualificationIncompatible)
+            for defer in (False, True):
+                with self.subTest(defer=defer), \
+                        patch.object(product_reuse, '_validate_plan', return_value={'validationCommit': 'd' * 40}), \
+                        patch.object(qualification, 'fetch_completed_frozen', side_effect=changed), \
+                        patch.object(qualification.sys, 'stderr', new_callable=io.StringIO) as log:
+                    with qualification.completed_frozen_options(dict(values), defer=defer) as options:
+                        if defer:
+                            self.assertIsNone(options['completed_frozen_future'].result(timeout=5))
+                        else:
+                            self.assertEqual({}, options)
+                    self.assertIn('::warning::[route:completed-reuse:inputs-changed] reused=false: '
+                                  'Requalification requires unchanged complete Contract evidence', log.getvalue())
+                scope = qualification.QualificationIncompatible('consumer differs [scope:consumer]')
+                with self.subTest(defer=defer, failure='scope'), \
+                        patch.object(product_reuse, '_validate_plan', return_value={'validationCommit': 'd' * 40}), \
+                        patch.object(qualification, 'fetch_completed_frozen', side_effect=scope):
+                    with self.assertRaisesRegex(qualification.QualificationIncompatible, 'scope:consumer'):
+                        with qualification.completed_frozen_options(dict(values), defer=defer) as options:
+                            if defer:
+                                options['completed_frozen_future'].result(timeout=5)
+
+    def test_declined_completed_reuse_publishes_no_contract_resume_controls(self):
+        # S34 (job 141524608921): after the cold fallback declined completed reuse, the controls command still
+        # demanded a completed capability and crashed. Declined reuse means the Contract was built in-run: publish
+        # nothing. Without any completed policy the command still refuses.
+        @contextmanager
+        def declined(arguments, **_):
+            yield {}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            destination = root / 'controls'
+            argv = ['prepare-contract-resume-controls', '--plan', str(root / 'plan.json'), '--discovery-root',
+                    str(root / 'discovery'), '--state-root', str(root / 'state'), '--destination', str(destination)]
+            with patch.object(qualification, 'completed_frozen_options', declined), \
+                    patch.object(product_reuse, 'prepare_contract_resume_controls') as prepare, \
+                    patch.object(product_reuse.sys, 'stderr', new_callable=io.StringIO) as log:
+                self.assertEqual(0, product_reuse.main([*argv, '--completed-frozen-policy', str(root / 'p.json')]))
+                prepare.assert_not_called()
+                self.assertFalse(destination.exists())
+                self.assertIn('[route:completed-reuse:inputs-changed] Contract resume controls not prepared',
+                              log.getvalue())
+                with self.assertRaises(SystemExit):
+                    product_reuse.main(argv)
+                prepare.assert_not_called()
+        workflow = (Path(__file__).resolve().parents[2] / '.github/workflows/contract-validation.yml').read_text()
+        self.assertIn("if: steps.prepare_resume_controls.outputs.prepared == 'true'", workflow)
+
+    def test_restriction_reports_input_drift_with_the_cold_build_subclass(self):
+        source = inspect.getsource(qualification._restrict_completed_reuse)
+        for message in ('changes public trust', 'changes current authorities or versions',
+                        'requires unchanged complete Contract evidence'):
+            with self.subTest(message=message):
+                self.assertRegex(source, r'raise QualificationInputsChanged\("Requalification ' + re.escape(message))
+        self.assertNotIn('raise QualificationIncompatible(', source)
+
     def test_sdk_join_requires_exact_completed_receipts_and_signed_checkpoint(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
@@ -1759,6 +1831,62 @@ class CompletedFrozenReuseTest(unittest.TestCase):
             current.write_bytes(b"tampered object")
             with self.assertRaisesRegex(ValueError, "digest"):
                 product_reuse._stage_completed_objects([runtime, fresh], sources, root / "rejected", cap)
+
+    def test_collector_keeps_exactly_the_bodies_its_bootstrap_consumers_cannot_defer(self):
+        import completed_sdk_reuse as completed
+        from runtime_reference_transport import selected_reference_paths
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            cap, _ = self.fetched(root)
+            everything = cap.deferred_objects()
+            cap.keep_checkpoint_bodies(root, "token")
+            self.assertEqual(everything, cap.deferred_objects())
+            rows = [dict(row) for row in self.spec["expectedResult"]["phases"] if row["product"] == "runtime"][:3]
+            same, changed, added = (product_reuse._identity(row) for row in rows)
+            baseline = {same: rows[0], changed: {**rows[1], "receiptSha256": "sha256:" + "9" * 64}}
+            witness = Mock()
+            witness.bootstrap.return_value = {"signerCommit": "a" * 40}
+            cap._checkpoint = witness
+            with patch.object(qualification.CompletedFrozenReuse, "sdk_extension",
+                        return_value={"spec": {"completedPhases": rows}}), \
+                    patch.object(completed, "checkpoint_bootstrap_phases", return_value=baseline) as read:
+                cap.keep_checkpoint_bodies(root, "token")
+                read.assert_called_once_with({"signerCommit": "a" * 40}, root, cap._revision, "token")
+            kept = {rows[1]["objectSha256"], rows[2]["objectSha256"]}
+            self.assertEqual(everything - kept, cap.deferred_objects())
+            inventory_rows = [dict(relativePath=f"product-resume-state/original-objects/{index}.zip", bytes=1,
+                                   sha256=row["objectSha256"]) for index, row in enumerate(rows)]
+            self.assertEqual({row["relativePath"] for row in inventory_rows[1:]}, selected_reference_paths(
+                {"inventory": inventory_rows, "references": inventory_rows}, completed_frozen=cap))
+
+            body = root / "kept.zip"
+            body.write_bytes(b"kept body")
+            phase = {**rows[2], "objectSha256": sha256_bytes(b"kept body")}
+            cap._kept = frozenset({phase["objectSha256"]})
+            sources = {same: root / "absent", added: body}
+            with patch.object(qualification.CompletedFrozenReuse, "envelope", return_value={}):
+                staged = product_reuse._stage_completed_objects([rows[0], phase], sources, root / "state", cap)
+                self.assertFalse(staged[same].exists())
+                self.assertEqual(b"kept body", staged[added].read_bytes())
+                body.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    product_reuse._stage_completed_objects([rows[0], phase], sources, root / "lost", cap)
+
+    def test_only_waves_holding_a_checkpoint_have_bootstrap_only_successors(self):
+        import sdk_workflow
+        source = inspect.getsource(sdk_workflow)
+        self.assertEqual(1, source.count(".keep_checkpoint_bodies("))
+        families = re.search(r'arguments\.get\("family"\) in \{([^}]+)\}:\s+semantic\["completed_frozen"\]\.keep', source)
+        self.assertEqual({"ios-metadata", "core-binary", "core-package"}, set(re.findall(r'"([^"]+)"', families[1])))
+        github = Path(__file__).resolve().parents[2] / ".github"
+        collector = (github / "actions/collect-runtime-wave/action.yml").read_text()
+        # Every checkpoint collector is listed here; only Android metadata feeds checkpoint-holding jobs.
+        self.assertIn("ios-metadata:10:sdk-collect-10|core-binary:11:sdk-collect-11|core-package:12:sdk-collect-12) ;;", collector)
+        self.assertIn("android-metadata:18:sdk-collect-18)", collector)
+        for name in ("sdk-core-validation", "sdk-core-metadata-validation", "sdk-android-binary-validation",
+                     "sdk-android-package-validation", "sdk-android-validation"):
+            with self.subTest(name=name):
+                self.assertNotIn("CODEX_AGENT_SDK_CHECKPOINT", (github / f"workflows/{name}.yml").read_text())
 
 
 if __name__ == "__main__":

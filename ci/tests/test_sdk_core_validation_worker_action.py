@@ -16,6 +16,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "ci"))
 from ci.products.inventory import canonical_json_bytes
+from ci.tests.upload_retry_shape import collapse
 
 
 KEY = "sha256:" + "a" * 64
@@ -25,7 +26,7 @@ TREE = "b" * 40
 class CoreValidationWorkerActionTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.action = (ROOT / ".github/actions/sdk-core-validation-worker/action.yml").read_text()
+        cls.action = collapse((ROOT / ".github/actions/sdk-core-validation-worker/action.yml").read_text())
 
     def script(self, step):
         match = re.search(rf"(?ms)^    - id: {re.escape(step)}\n.*?(?=^    - |\Z)", self.action)
@@ -75,6 +76,9 @@ class CoreValidationWorkerActionTest(unittest.TestCase):
     def test_retained_original_skips_only_production_after_exact_lookup(self):
         self.assertLess(self.action.index("- id: identity"), self.action.index("- id: retained"))
         steps = re.split(r"(?m)^    - ", self.action.split("    - id: request", 1)[1])
+        report = steps.pop()
+        self.assertTrue(report.startswith("name: Report the failed worker stage\n      if: failure()"))
+        self.assertIn("steps.execute.outcome", report)
         self.assertEqual(6, len(steps))
         for step in steps:
             self.assertIn("steps.retained.outputs.reused != 'true'", step)

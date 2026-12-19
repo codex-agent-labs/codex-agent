@@ -44,6 +44,7 @@ class RuntimeAdapterCollectionTest(unittest.TestCase):
         producer = self.producer
         run = {
             "id": producer["runId"], "run_attempt": producer["runAttempt"],
+            "run_started_at": "2026-09-08T09:59:00Z",
             "path": producer["workflowPath"], "event": producer["event"],
             "status": "completed", "conclusion": "failure", "head_sha": producer["commit"],
             "repository": {"full_name": producer["repository"], "fork": False},
@@ -58,6 +59,7 @@ class RuntimeAdapterCollectionTest(unittest.TestCase):
         commit = {"sha": producer["commit"], "tree": {"sha": producer["tree"]},
                   "parents": [{"sha": "1" * 40}, {"sha": "2" * 40}]}
         base_job = {"run_id": producer["runId"], "head_sha": producer["commit"],
+                    "run_attempt": producer["runAttempt"],
                     "status": "completed", "started_at": "2026-09-08T10:00:00Z",
                     "completed_at": "2026-09-08T10:10:00Z"}
         jobs = [{**base_job, "id": 900, "name": "product-validation / product-resume",

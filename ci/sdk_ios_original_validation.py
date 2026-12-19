@@ -53,22 +53,39 @@ _GIB = 1024**3
 _RECAPTURE_SCRATCH_BYTES = 46 * _GIB
 
 
-def package_recapture_required_free_bytes(package_archive_bytes, *, clones):
+def package_recapture_required_free_bytes(package_archive_bytes, *, clones, held=False):
     """Free space one full P recapture plus one Apple replay needs on its volume.
 
     A retained capture is archive + extraction (~2 S); without native clones the
-    staged publication and private replay snapshots add about 2 S more.
+    staged publication and private replay snapshots add about 2 S more. A held
+    capture is never published: its archive is deleted once extracted, so only
+    the extraction (~S) stays beside the replay scratch, and its own transient
+    2 S verification peak is preflighted again by the capture itself. Without
+    clones the held P verification alone needs the measured S89 Linux work
+    (60 GiB + reserve), more than the macOS V/M figure.
     """
+    from runtime_reference_transport import _HEADROOM_RESERVE, apple_held_verification_bytes
     require_integer(package_archive_bytes, "Apple original archive bytes", 0)
-    if type(clones) is not bool:
-        raise ValueError("Clone capability must be boolean")
+    if type(clones) is not bool or type(held) is not bool:
+        raise ValueError("Clone capability and held capture must be boolean")
+    if held:
+        return package_archive_bytes + (_RECAPTURE_SCRATCH_BYTES if clones else
+                                        apple_held_verification_bytes(clones=False) + _HEADROOM_RESERVE)
     return (2 if clones else 4) * package_archive_bytes + _RECAPTURE_SCRATCH_BYTES
 
 
-def package_recapture_preflight(roots, *, stage, package_archive_bytes=None):
-    """Refuse a full P recapture up front when the measured peak cannot fit."""
+def package_recapture_preflight(roots, *, stage, package_archive_bytes=None, held=False, environ=None):
+    """Refuse a full P recapture up front when the measured peak cannot fit.
+
+    On a hosted Linux runner that is short, hosted toolchains this job never uses
+    are removed first (S82: ubuntu-24.04 collectors start with ~56 GB free); the
+    Android SDK and .NET on the iOS-only collectors, in sdk-catalog, and in
+    sdk-completion only when the plan elected no retained consumer (S92/S93).
+    Capacity is printed before and after, never inferred.
+    """
     from runtime_reference_transport import (
-        MEASURED_IOS_PACKAGE_ARCHIVE_BYTES, native_clone_capable, require_volume_headroom,
+        MEASURED_IOS_PACKAGE_ARCHIVE_BYTES, native_clone_capable, reclaim_hosted_toolchains,
+        require_volume_headroom,
     )
     paths = [Path(root) for root in roots]
     if not paths or any(not path.is_dir() for path in paths):
@@ -76,8 +93,10 @@ def package_recapture_preflight(roots, *, stage, package_archive_bytes=None):
     clones = len({path.stat().st_dev for path in paths}) == 1 and native_clone_capable(*paths)
     required = package_recapture_required_free_bytes(
         MEASURED_IOS_PACKAGE_ARCHIVE_BYTES if package_archive_bytes is None else package_archive_bytes,
-        clones=clones)
-    return require_volume_headroom(paths[0], required, stage=stage + ("" if clones else "-byte-copy"))
+        clones=clones, held=held)
+    reclaim_hosted_toolchains(paths[0], required, stage=stage, environ=environ)
+    suffix = "-held" if held else "" if clones else "-byte-copy"
+    return require_volume_headroom(paths[0], required, stage=stage + suffix)
 
 
 @contextmanager
@@ -135,7 +154,7 @@ def _recaptured_reference_package(plan, package_path, locator, **policy):
             # Phase 9.1 capacity control, never admission: refuse before a ~20 GB
             # download that cannot fit (e.g. a Linux collector without clones).
             package_recapture_preflight([Path(tempfile.gettempdir()).resolve()],
-                                        stage="apple-package-reference-recapture")
+                                        stage="apple-package-reference-recapture", held=True, environ=environment)
         # The held private receipt copy outlives this V replay's private directory.
         receipt_root = Path(state["held"].enter_context(tempfile.TemporaryDirectory(
             prefix="ios-package-reference-receipt-"))).resolve()
@@ -144,7 +163,8 @@ def _recaptured_reference_package(plan, package_path, locator, **policy):
         held = state["held"].enter_context(verified_original_ios_package(plan, receipt_copy,
             artifact_id=locator["artifactId"], artifact_sha256=locator["artifactSha256"],
             trusted_workflow_sha=state["trustedWorkflowSha"], environ=state["environ"], token=state["token"],
-            **policy))
+            # Held for the wave, never published: the admission capture drops its archive once extracted.
+            ephemeral_capture=True, **policy))
         state["captures"][key] = (identity, held)
     else:
         from runtime_reference_transport import count
@@ -154,24 +174,16 @@ def _recaptured_reference_package(plan, package_path, locator, **policy):
     return held
 
 
-def validation_recovery_origin(phase):
-    """One reviewed raw production candidate; never a receipt or admission.
+# The PR 31 raw worker required a live PR association even on replay
+# (_require_prior). Closed PRs cannot supply it. New candidates need review.
+_VALIDATION_RECOVERY_ORIGINS = {}
 
-    ponytail: recover the known successful production, not all historical jobs.
-    Additional candidates require explicit review and the same complete replay.
-    """
-    if (phase.get("product"), phase.get("component"), phase.get("phase"),
-            phase.get("target"), phase.get("buildKey")) != (
-            "sdk", "sdk-ios", "validation", "ios-simulator-arm64",
-            "sha256:e7958fc10f983e5ddc41714a80587eacf8cd9ccd715b1829873113fd606917b7"):
-        return None
-    return {"schemaVersion": 1, "artifactId": 11887642828,
-        "artifactSha256": "sha256:1fcabf764b6704874b128cf7920a73450c738105fbb53e03a992c23626f0ec1d",
-        "jobId": 115797844805, "workflowSha": "d465d7c7bbc488ae3eefaee3e4319a67780ae3c3",
-        "producer": {"repository": "codex-agent-labs/codex-agent", "workflowPath": ".github/workflows/ci.yml",
-            "commit": "ab0dbd1924a6307a1dcf75dfeeca522cb84d216c",
-            "tree": "94ad174c3467edbb7c4bb43a78afb0a76710fda1", "event": "pull_request",
-            "runId": 38546591891, "runAttempt": 1, "pullRequest": 31}}
+
+def validation_recovery_origin(phase):
+    """Look up an exact independently reviewed raw production candidate."""
+    key = tuple(phase.get(name) for name in ("product", "component", "phase", "target", "buildKey"))
+    candidate = _VALIDATION_RECOVERY_ORIGINS.get(key)
+    return None if candidate is None else load_canonical_json_bytes(canonical_json_bytes(candidate))
 
 
 def observe_validation_recovery(plan, consumer, phase, origin, *, repository_root, token):
@@ -598,8 +610,13 @@ def _verified_ios_validation(plan, validation_receipt_path, *, validation_captur
             reference = (original / "originals/package" / PACKAGE_REFERENCE_NAME).exists()
             if reference and (compact or recovery or validation_capture is None):
                 raise ValueError("Reference-only Apple package requires an ordinary retained validation carrier")
-            if compact and completed_frozen is None:
-                raise ValueError("Compact Apple validation requires independently authenticated native completion")
+            authority = completed_frozen
+            if compact:
+                from in_run_package_completion import package_authority
+                authority = package_authority(completed_frozen, read_regular_file_bytes(
+                    original / "originals/completed/package-receipt.json", max_bytes=_LIMIT, reject_symlink_parents=True))
+                if authority is None:
+                    raise ValueError("Compact Apple validation requires independently authenticated native completion")
             if recovery and not compact:
                 raise ValueError("Recovered Apple validation requires its native predecessor closure")
             layouts = {
@@ -668,7 +685,7 @@ def _verified_ios_validation(plan, validation_receipt_path, *, validation_captur
                     package_path = original / "originals/completed/package-receipt.json"
                     package_bytes = read_regular_file_bytes(package_path, max_bytes=_LIMIT, reject_symlink_parents=True)
                     package = stack.enter_context(verified_completed_ios_package(plan, package_path,
-                        completed_frozen=completed_frozen, repository_root=root,
+                        completed_frozen=authority, repository_root=root,
                         environ=os.environ if environ is None else environ,
                         token=os.environ.get("GITHUB_TOKEN", "") if token is None else token,
                         trusted_workflow_sha=trusted_workflow_sha, retained=original / "originals/completed"))

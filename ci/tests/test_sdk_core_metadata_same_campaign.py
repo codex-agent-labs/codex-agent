@@ -132,6 +132,18 @@ class SameCampaignCoreMetadataTest(unittest.TestCase):
         writer.assert_not_called()  # The generic collector owns the mandatory full admission.
         verified.assert_not_called()  # Generic advance performs the new-state admission while held.
 
+    def test_previous_attempt_still_requires_observation_capture_and_full_policy(self):
+        self.producer = dict(self.producer, runId=17, runAttempt=2)
+        self.receipt["producer"] = dict(self.producer, runAttempt=1)
+        write_canonical_json(self.receipt_path, self.receipt)
+        self.digest = sha256_bytes(self.receipt_path.read_bytes())
+        with mock.patch("ci.sdk_facade_original_inputs._same_campaign_original", create=True,
+                        return_value=True) as live:
+            locator, captured, writer, verified = self.invoke()
+            live.assert_called_once_with(self.receipt, self.producer, "e" * 40, "token")
+            for required in (locator, captured, writer, verified):
+                required.assert_called_once()
+
     def test_reviewed_retained_metadata_keeps_original_pins_and_full_admission(self):
         self.receipt["producer"] = {"commit": "f" * 40}
         write_canonical_json(self.receipt_path, self.receipt)

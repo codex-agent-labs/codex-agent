@@ -34,7 +34,11 @@ class AndroidBinaryWorkflowTest(unittest.TestCase):
         self.assertIn("uses: ./.github/workflows/sdk-android-binary-validation.yml", caller)
         self.assertIn("needs.sdk-core-validation-wave.result == 'success'", caller)
         self.assertIn("needs.sdk-core-metadata-wave.result == 'success'", caller)
-        self.assertIn("validationWave: ${{ toJSON(needs.sdk-core-validation-wave) }}", caller)
+        # A recovered child reports "cancelled"; only its own uploaded result stands in for success.
+        wave = "needs.sdk-core-validation-wave"
+        self.assertIn("validationWave: ${{ " + wave + ".result == 'cancelled' && " + wave + ".outputs.artifact_id != '' && "
+                      "format('{{\"result\":\"success\",\"outputs\":{0}}}', toJSON(" + wave + ".outputs)) || "
+                      "toJSON(" + wave + ") }}", caller)
         self.assertIn("metadataWave: ${{ toJSON(needs.sdk-core-metadata-wave) }}", caller)
         for gate in ("sdk-completion", "sdk-parity", "merge-gate"):
             self.assertIn("sdk-android-binary-result", job(source, gate).split("    needs:", 1)[1])

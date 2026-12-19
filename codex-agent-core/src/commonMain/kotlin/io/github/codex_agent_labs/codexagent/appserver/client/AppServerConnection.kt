@@ -33,6 +33,10 @@ internal class AppServerConnection(
     internal val requestTimeoutMillis: Long = 30.seconds.inWholeMilliseconds,
     commandCapacity: Int = DEFAULT_COMMAND_CAPACITY,
     internal val eventCapacity: Int = DEFAULT_EVENT_CAPACITY,
+    // Runs in the caller once a runtime is ready, with the number of runtime failures so far. A client that
+    // keeps state per runtime waits here until it has discarded the state of every failed runtime, so a
+    // restart can never be used with state that belongs to the runtime it replaced.
+    internal val beforeUse: (suspend (runtimeFailures: Long) -> Unit)? = null,
 ) : AutoCloseable {
     init {
         require(requestTimeoutMillis > 0) { "Request timeout must be positive" }
@@ -45,6 +49,9 @@ internal class AppServerConnection(
     internal val eventChannel = Channel<AppServerEvent>(eventCapacity)
     internal val mutableState = MutableStateFlow<AppServerConnectionState>(AppServerConnectionState.Stopped)
     internal val closed = CompletableDeferred<Unit>()
+
+    // Incremented by the command loop when a runtime fails, before that runtime is closed or replaced.
+    internal val runtimeFailures = MutableStateFlow(0L)
 
     public val state: StateFlow<AppServerConnectionState> = mutableState.asStateFlow()
     public val events: Flow<AppServerEvent> = eventChannel.receiveAsFlow()
@@ -67,7 +74,7 @@ internal class AppServerConnection(
         try {
             return withAppServerTimeout(timeoutMillis, "App-server startup") {
                 commands.send(ConnectionCommand.Start(response))
-                response.await()
+                response.await().also { beforeUse?.invoke(runtimeFailures.value) }
             }
         } finally {
             withContext(NonCancellable) {

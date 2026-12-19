@@ -234,9 +234,14 @@ runs:
             selected_before = regular_file_inventory(prepared, allow_empty=True)
             if caller_snapshot()[0] != before:
                 raise ValueError('Android original caller inputs changed before official replay')
+            from sdk_android_upload_locator import historical_validation_origin
+            origin = historical_validation_origin(semantic.get('completed_frozen'),
+                load_canonical_json_bytes(receipt_raw), product_reuse._consumer(current, os.environ)['producer'],
+                os.environ['GITHUB_TOKEN'], artifact=(control['validationArtifactId'], control['validationArtifactSha256']))
+            validation_workflow = origin['workflowSha'] if origin else os.environ['TRUSTED_WORKFLOW_SHA']
             locator = locate_sdk_android_validation_upload(
                 plan, receipt, expected_receipt_sha256=control['validationReceiptSha256'],
-                trusted_workflow_sha=os.environ['TRUSTED_WORKFLOW_SHA'], repository_root=root,
+                trusted_workflow_sha=validation_workflow, repository_root=root,
                 environ=os.environ, token=os.environ['GITHUB_TOKEN'])
             if locator != {'artifact_id': control['validationArtifactId'],
                            'artifact_sha256': control['validationArtifactSha256']}:
@@ -244,7 +249,7 @@ runs:
             with verified_original_android_firebase_validation(
                     plan, receipt, validation_artifact_id=control['validationArtifactId'],
                     validation_artifact_sha256=control['validationArtifactSha256'],
-                    trusted_workflow_sha=os.environ['TRUSTED_WORKFLOW_SHA'],
+                    trusted_workflow_sha=validation_workflow,
                     trusted_android_workflow_sha=control['trustedAndroidWorkflowSha'],
                     expected_original_run_id=control['expectedOriginalRunId'],
                     expected_original_run_attempt=control['expectedOriginalRunAttempt'],

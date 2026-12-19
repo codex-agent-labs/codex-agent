@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import textwrap
 import unittest
+from ci.tests.upload_retry_shape import collapse
 
 ROOT = Path(os.environ.get('TOOLING_ONLY_CANDIDATE_ROOT', Path(__file__).resolve().parents[2]))
 
@@ -50,7 +51,7 @@ def evaluate(expression, *, tooling=True, authorized=True, event='pull_request')
 class ToolingOnlyWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.source=(ROOT/'.github/workflows/product-validation.yml').read_text()
+        cls.source=collapse((ROOT/'.github/workflows/product-validation.yml').read_text())
         cls.jobs=jobs(cls.source)
 
     def test_tooling_mode_schedules_no_normal_product_or_merge_jobs(self):
@@ -185,7 +186,7 @@ class ToolingOnlyWorkflowTest(unittest.TestCase):
         self.assertIn('needs.tooling-plan.outputs.publisher_sha',caller)
         self.assertIn('needs.tooling-plan.outputs.source_sha',caller)
         self.assertNotIn('CI / merge-gate',self.jobs['tooling-only-status'])
-        ci=(ROOT/'.github/workflows/ci.yml').read_text()
+        ci=collapse((ROOT/'.github/workflows/ci.yml').read_text())
         self.assertIn("toolingOnly: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:tooling-only') }}",ci)
         # Existing event-authority logic remains byte-identical above; the selector
         # label neither replaces ci:remote-final nor grants release authority.

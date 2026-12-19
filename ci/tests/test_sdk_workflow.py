@@ -31,7 +31,8 @@ def _sdk_input_recovery_arguments(source, runtime):
 class SdkWorkflowTest(unittest.TestCase):
     def test_compact_apple_pins_select_retained_completion_not_legacy_recovery_hint(self):
         import sdk_apple_upload_locator as locator
-        spec = json.loads((Path(__file__).parent / "data/requalified-sdk-completed-resume.json").read_bytes())
+        # PR 31's last extension stays a fixture; PR 40 opens a new root (below).
+        spec = json.loads((Path(__file__).parent / "data/requalified-sdk-completed-resume-pr31.json").read_bytes())
         # The 0.8.0 pointer changed P's inputs: the recipe admits the new P d1de146e.
         # Run 45264669881 rebuilt both V and M (sdk-collect-10, over q2): all three
         # are new members that the next native completion must qualify.
@@ -62,6 +63,74 @@ class SdkWorkflowTest(unittest.TestCase):
              "artifactSha256": "sha256:835b2c7641fb225ff2a35f8f8f326746b6bf456cdffc45a2ff07c12ede280202",
              "jobId": 116893614838},
             locator.RETAINED_PARITY_SOURCE)
+
+    def test_exact_campaign_105_extension(self):
+        from products.inventory import sha256_bytes
+        data = Path(__file__).parent / "data"
+        current = (data / "requalified-sdk-completed-resume-x4.json").read_bytes()
+        self.assertEqual("sha256:250bb28f53fe79c111e843044e2bbf54d4e272f6aed41f60968fb72eaff5f46f", sha256_bytes(current))
+        self.assertEqual("sha256:2ad5a08a79ba2f3dffbf3e0c53ab34c25d13adcaff0aae4a68c4a9883a264d74", sha256_bytes((data / "requalified-sdk-completed-resume-x3.json").read_bytes()))
+        self.assertEqual(42, len(json.loads(current)["completedPhases"]))
+
+    def test_exact_campaign_106_extension(self):
+        from products.inventory import sha256_bytes
+        data = Path(__file__).parent / "data"
+        current = (data / "requalified-sdk-completed-resume-x5.json").read_bytes()
+        self.assertEqual("sha256:b5f1f5d97307d3729daddb360d0dfba27dd18a47eb5edffdc9dd1115e4537390", sha256_bytes(current))
+        self.assertEqual("sha256:250bb28f53fe79c111e843044e2bbf54d4e272f6aed41f60968fb72eaff5f46f", sha256_bytes((data / "requalified-sdk-completed-resume-x4.json").read_bytes()))
+        self.assertEqual(43, len(json.loads(current)["completedPhases"]))
+
+    def test_exact_campaign_107_extension(self):
+        from products.inventory import sha256_bytes
+        data = Path(__file__).parent / "data"
+        current = (data / "requalified-sdk-completed-resume-x6.json").read_bytes()
+        self.assertEqual("sha256:d376337fb02a18e3635b4d130ea43eff2518d1ac5ddc04eb9afbd7f83bb01969", sha256_bytes(current))
+        self.assertEqual("sha256:b5f1f5d97307d3729daddb360d0dfba27dd18a47eb5edffdc9dd1115e4537390", sha256_bytes((data / "requalified-sdk-completed-resume-x5.json").read_bytes()))
+        self.assertEqual(57, len(json.loads(current)["completedPhases"]))
+
+    def test_exact_campaign_108_extension(self):
+        from products.inventory import sha256_bytes
+        data = Path(__file__).parent / "data"
+        current = (data / "requalified-sdk-completed-resume-x7.json").read_bytes()
+        self.assertEqual("sha256:cfd06583a1d3f05aaef8b2b66bb14b050bae96f89e40bd34b22fa83880018c78", sha256_bytes(current))
+        self.assertEqual("sha256:d376337fb02a18e3635b4d130ea43eff2518d1ac5ddc04eb9afbd7f83bb01969", sha256_bytes((data / "requalified-sdk-completed-resume-x6.json").read_bytes()))
+        self.assertEqual(60, len(json.loads(current)["completedPhases"]))
+
+    def test_exact_campaign_109_extension(self):
+        from products.inventory import sha256_bytes
+        data = Path(__file__).parent / "data"
+        current = (data / "requalified-sdk-completed-resume-x8.json").read_bytes()
+        self.assertEqual("sha256:cd06e161bfcc9cfe39a2de54ed44633b00e7cac61b8770bebb21f5dd2cf1b31f", sha256_bytes(current))
+        self.assertEqual("sha256:cfd06583a1d3f05aaef8b2b66bb14b050bae96f89e40bd34b22fa83880018c78", sha256_bytes((data / "requalified-sdk-completed-resume-x7.json").read_bytes()))
+        self.assertEqual(61, len(json.loads(current)["completedPhases"]))
+
+    def test_exact_campaign_110_extension(self):
+        from products.inventory import sha256_bytes
+        data = Path(__file__).parent / "data"
+        current = (data / "requalified-sdk-completed-resume.json").read_bytes()
+        self.assertEqual("sha256:fc18104d15ef18c2d682f27c2a30bcf9cd31aa0a25963c09ee7356b2f764aef7", sha256_bytes(current))
+        self.assertEqual("sha256:cd06e161bfcc9cfe39a2de54ed44633b00e7cac61b8770bebb21f5dd2cf1b31f", sha256_bytes((data / "requalified-sdk-completed-resume-x8.json").read_bytes()))
+        self.assertEqual(61, len(json.loads(current)["completedPhases"]))
+
+    def test_current_completion_extends_campaign_100_with_campaign_104_phases(self):
+        """Every native validation is pinned; only the Rust metadata campaign 104 could not finish is built again."""
+        spec = json.loads((Path(__file__).parent / "data/requalified-sdk-completed-resume-x3.json").read_bytes())
+        self.assertEqual((4, "product-validation / sdk-collect-8", 49972354481, 17087743171, 154098412779),
+            (spec["schemaVersion"], spec["source"]["jobName"], spec["source"]["producer"]["runId"],
+             spec["source"]["artifactId"], spec["source"]["jobId"]))
+        # The iOS binary stays pinned by the parent root; it is not qualified twice.
+        self.assertEqual((16940212311, 49669224369), (spec["parent"]["artifactId"], spec["parent"]["runId"]))
+        # Campaign 100's 31 phases keep their own signed completion, which this one extends.
+        self.assertEqual((17054444818, 49920524035),
+                         (spec["reuseCompletion"]["artifactId"], spec["reuseCompletion"]["runId"]))
+        hosts = {f"{system}-{machine}" for system in ("linux", "macos") for machine in ("arm64", "x64")} | {"windows-x64"}
+        languages = ("cpp", "csharp", "dart", "python", "rust")
+        expected = ({(name, "package", "desktop") for name in languages} | {("csharp", "binary", "desktop"), ("sdk-ios", "package", "ios")}
+            | {("javascript", phase, "node") for phase in ("package", "validation", "metadata")}
+            | {(name, "validation", host) for name in languages for host in hosts}
+            | {(name, "metadata", "desktop") for name in languages if name != "rust"})
+        for rows in (spec["completedPhases"], spec["originals"]):
+            self.assertEqual(sorted(expected), sorted((row["component"], row["phase"], row["target"]) for row in rows))
 
     def test_updated_raw_report_pins_preserve_authenticated_content(self):
         import sdk_apple_upload_locator as locator
@@ -156,6 +225,11 @@ class SdkWorkflowTest(unittest.TestCase):
             "jobId": 138052173408,
         }
         self.assertEqual(q3_origin, locator.Q3_PARITY_SOURCE)
+        spec = json.loads((Path(__file__).parent / "data/requalified-sdk-completed-resume-x4.json").read_bytes())
+        [device] = [r for r in spec["completedPhases"] if workflow.product_reuse._identity(r) == identity]
+        [upload] = [r for r in spec["originals"] if workflow.product_reuse._identity(r) == identity]
+        q4_origin = {**{k: device[k] for k in ("buildKey", "receiptSha256")},
+                     **{k: upload[k] for k in ("artifactId", "artifactSha256", "jobId")}}
         row = {field: origin[field] for field in ("buildKey", "receiptSha256")}
         envelope = dict(receipt={"producer": consumer})
         verified = SimpleNamespace(completed_frozen=cap, consumer={"kind": "ci", "producer": consumer},
@@ -170,6 +244,7 @@ class SdkWorkflowTest(unittest.TestCase):
         outer = io.BytesIO()
         with ZipFile(outer, "w") as archive:
             archive.writestr("execution/apple-validation-evidence.zip", inner.getvalue())
+        q4_origin["artifactSha256"] = workflow.sha256_bytes(outer.getvalue())
         cases = [(origin, defect) for defect in (None, "authority", "receipt", "upload", "job", "report")]
         cases += [(current_origin, defect) for defect in (None, "key", "authority")]
         cases += [(updated_origin, defect) for defect in (None, "key", "authority", "receipt", "upload", "job", "report", "authority-exit")]
@@ -177,10 +252,18 @@ class SdkWorkflowTest(unittest.TestCase):
                                                      "authority-exit", "ambiguous")]
         cases += [(q3_origin, defect) for defect in (None, "key", "authority", "receipt", "upload", "job", "report",
                                                      "authority-exit", "ambiguous")]
+        cases += [(q4_origin, defect) for defect in (None, "size", "key", "authority", "receipt", "upload", "job",
+            "report", "authority-exit", "missing", "duplicate-phase", "duplicate-origin", "duplicate-locator",
+            "object", "workflow", "digest", "foreign-target", "unsigned", "recipe")]
         for origin, defect in cases:
-            prefix = ("Q3" if origin is q3_origin else "Q2" if origin is q2_origin else "UPDATED" if origin is updated_origin else
+            prefix = ("Q4" if origin is q4_origin else "Q3" if origin is q3_origin else
+                      "Q2" if origin is q2_origin else "UPDATED" if origin is updated_origin else
                       "CURRENT" if origin is current_origin else "RETAINED")
             row = {field: origin[field] for field in ("buildKey", "receiptSha256")}
+            if origin is q4_origin:
+                row = {**device, **row}
+                if defect == "object":
+                    row["objectSha256"] = workflow.sha256_bytes(b"other object")
             artifact = dict(id=origin["artifactId"], digest=origin["artifactSha256"])
             observed = [{"jobs": [{"id": origin["jobId"]}]}]
             destination = self.root / ("apple-parity-" + prefix + "-" + str(defect))
@@ -202,12 +285,45 @@ class SdkWorkflowTest(unittest.TestCase):
                 stack.enter_context(patch.object(CompletedFrozenReuse, "observe_extended_sdk", return_value=(None,
                     {**artifact, "id": 1} if defect == "upload" else artifact,
                     [{"jobs": [{"id": 1}]}] if defect == "job" else observed)))
-                stack.enter_context(patch.object(locator, prefix + "_PARITY_ARCHIVE_BYTES", len(inner.getvalue()), create=True))
-                stack.enter_context(patch.object(locator, prefix + "_PARITY_REPORTS",
-                    [{**r, "sha256": workflow.sha256_bytes(b"wrong")} for r in reports] if defect == "report" else reports, create=True))
-                archive = stack.enter_context(ZipFile(io.BytesIO(outer.getvalue())))
-                opened = stack.enter_context(patch.object(transport, "open_reference_archive",
-                    return_value=nullcontext((archive, None))))
+                if origin is q4_origin:
+                    body = outer.getvalue()
+                    original = {**upload, "artifactSha256": origin["artifactSha256"]}
+                    recipe = dict(schemaVersion=4, completedPhases=[device], originals=[original])
+                    signed = dict(instance={k: device[k] for k in workflow.product_reuse._IDENTITY_KEYS},
+                        artifact=dict(artifact, size_in_bytes=len(body)), job={"id": origin["jobId"]},
+                        workflowSha=original["workflowSha"])
+                    if defect == "workflow":
+                        signed["workflowSha"] = "0" * 40
+                    if defect == "digest":
+                        signed["artifact"]["digest"] = workflow.sha256_bytes(b"changed")
+                    if defect == "foreign-target":
+                        signed["instance"]["target"] = "ios-simulator-arm64"
+                    if defect == "duplicate-phase":
+                        recipe["completedPhases"].append(device)
+                    if defect == "duplicate-origin":
+                        recipe["originals"].append(original)
+                    if defect == "missing":
+                        recipe["originals"] = []
+                    proof = dict(originals=[signed] * (2 if defect == "duplicate-locator" else 1),
+                        specSha256=workflow.sha256_bytes(workflow.canonical_json_bytes(recipe)))
+                    if defect == "recipe":
+                        proof["specSha256"] = workflow.sha256_bytes(b"wrong")
+                    extension = None if defect == "unsigned" else dict(spec=recipe, proof=proof)
+                    stack.enter_context(patch.object(CompletedFrozenReuse, "sdk_extension", return_value=extension))
+                    artifact["size_in_bytes"] = len(body) + int(defect == "size")
+                    # Keep the actual downloader and its full SHA check. Corrupt
+                    # even a byte outside the two reports to test the boundary.
+                    stream = io.BytesIO(body[:-1] + b"x" if defect == "report" else body)
+                    stream.size = len(body)
+                    opened = stack.enter_context(patch.object(transport, "_Archive", return_value=stream))
+                else:
+                    stack.enter_context(patch.object(CompletedFrozenReuse, "sdk_extension", return_value=None))
+                    stack.enter_context(patch.object(locator, prefix + "_PARITY_ARCHIVE_BYTES", len(inner.getvalue()), create=True))
+                    stack.enter_context(patch.object(locator, prefix + "_PARITY_REPORTS",
+                        [{**r, "sha256": workflow.sha256_bytes(b"wrong")} for r in reports] if defect == "report" else reports, create=True))
+                    archive = stack.enter_context(ZipFile(io.BytesIO(outer.getvalue())))
+                    opened = stack.enter_context(patch.object(transport, "open_reference_archive",
+                        return_value=nullcontext((archive, None))))
                 if defect:
                     with self.assertRaises(ValueError):
                         workflow._completed_apple_parity_files(verified, destination, token="fixture")
@@ -217,6 +333,68 @@ class SdkWorkflowTest(unittest.TestCase):
                     files = workflow._completed_apple_parity_files(verified, destination, token="fixture")
                     self.assertEqual({"swift-parity.json", "objective-c-parity.json"}, set(files))
                     self.assertTrue(all(path.read_bytes() == raw for path in files.values()))
+
+    def test_parity_native_recovery_after_swift_checksum_rebuild(self):
+        # 110b: both pins provisioned, generic source export deliberately blank.
+        # Use the real native recovery through the first selected envelope lookup.
+        from products import inventory
+        from reuse_qualification import CompletedFrozenReuse
+        base = "a" * 40
+        source = {"producer": {"commit": base}}
+        policy = self.root / "completed-reuse-policy.json"
+        policy.write_bytes(workflow.canonical_json_bytes({"requalificationBaseline": base}))
+        caller = self.root / "retained-sdk-inputs-source.json"
+        caller.write_bytes(workflow.canonical_json_bytes(source))
+        key = "CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE"
+        env = {key: "", "CODEX_AGENT_COMPLETED_REUSE_POLICY": str(policy),
+               "CODEX_AGENT_SDK_RUNTIME_VALIDATION_AUTHORIZATION": '{"fixture":"runtime"}'}
+        tooling = dict(evidence=None, publicKey=None, javaExecutable=None,
+                       requiredTrustDomain="release", keyring=None, keysDirectory=None)
+        rows = [dict(state="retained", receiptSha256="sha256:" + "1" * 64,
+                     **{k: getattr(i, k) for k in workflow.product_reuse._IDENTITY_KEYS})
+                for i in workflow.PHASE_INSTANCE_IDS]
+        cap = object.__new__(CompletedFrozenReuse)
+        verified = SimpleNamespace(prior={"phases": rows}, sources=set(workflow.PHASE_INSTANCE_IDS),
+            rebased_request=dict(repositoryRevision=self.revision, versions={"sdk": "0.8.0"}),
+            completed_frozen=cap)
+        manifests = {rev: b'  checksum: "' + rev[0].encode() * 64 + b'"\n' for rev in (base, self.revision)}
+        extra = {}
+        def entries(root, rev):
+            return {"Package.swift": "100644\tblob\t" + rev + "\tPackage.swift",
+                    **(extra if rev == self.revision else {})}.items()
+        def verify(environment, expected):
+            with self.assertRaisesRegex(ValueError, expected), workflow.verification_session():
+                with workflow._parity_context_inputs(verified, self.plan, self.plan.read_bytes(),
+                        self.state, root=self.repository, environ=environment,
+                        sdk_validation_tooling=tooling, sdk_original_workflow_sha=self.revision):
+                    self.fail("No actual host objects in fixture")
+        with ExitStack() as stack:
+            for name, result in (("check_request", None), ("check_consumer", None),
+                    ("_values", ({}, {})), ("envelope", None),
+                    ("sdk_original", {"spec": {"sdkInputs": {"source": source, "runtimeSource": {}}}})):
+                stack.enter_context(patch.object(CompletedFrozenReuse, name, return_value=result))
+            stack.enter_context(patch.object(workflow.product_reuse, "_consumer", return_value={"producer": {}}))
+            stack.enter_context(patch.object(workflow.product_reuse, "_retained_sdk_handoffs", return_value=[]))
+            stack.enter_context(patch.object(inventory, "tree_entries", side_effect=entries))
+            stack.enter_context(patch.object(inventory, "git_regular_blob_bytes",
+                side_effect=lambda root, rev, path, **kw: manifests[rev]))
+            missing = "Parity lacks authenticated native recovery authority"
+            # The next gate still requires the selected, authenticated host.
+            verify(env, "Parity lacks an authenticated selected native host")
+            self.assertEqual("", env[key])
+            verify({k: v for k, v in env.items() if k != key}, missing)
+            verify(dict(env, CODEX_AGENT_SDK_RUNTIME_VALIDATION_AUTHORIZATION=""), missing)
+            for path in ("settings.gradle.kts", "ci/products/sdk_inputs.py", "gradle/release/keys/test"):
+                extra[path] = "changed"
+                verify(env, missing)
+                extra.clear()
+            manifests[self.revision] += b"other change"
+            verify(env, missing)
+            verify({**env, key: str(caller)}, "Parity lacks an authenticated selected native host")
+            manifests[self.revision] = manifests[base].replace(b"a", b"b")
+            caller.write_bytes(workflow.canonical_json_bytes({"artifactId": 99}))
+            for path in ("", str(caller)):
+                verify({**env, key: path}, "Native SDK recovery input source differs from caller policy")
 
     def test_compact_parity_borrows_qualified_categories_for_entire_consumer_lifetime(self):
         from products.restore import _VERIFICATION_SESSION
@@ -460,6 +638,7 @@ class SdkWorkflowTest(unittest.TestCase):
             elif "-jar" in command:
                 output = Path(command[command.index("--output") + 1])
                 output.write_bytes(b"synthetic derived audit or receipt\n")
+            return workflow.subprocess.CompletedProcess(command, 0)
 
         for failure in (None, "original", "context", "child", "capability"):
             @contextmanager

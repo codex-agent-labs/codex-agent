@@ -82,7 +82,7 @@ class StreamedArtifactTest(unittest.TestCase):
                 self.assertEqual("Bearer token", opener.open.call_args.args[0].get_header("Authorization"))
 
     def test_permanent_or_exhausted_get_failure_is_not_admitted(self):
-        for code, attempts in ((403, 1), (502, 4)):
+        for code, attempts in ((403, 1), (502, 12)):
             with self.subTest(code=code), mock.patch("product_reuse.time.sleep"), \
                     mock.patch("reuse.urllib.request.build_opener") as builder:
                 builder.return_value.open.side_effect = urllib.error.HTTPError(

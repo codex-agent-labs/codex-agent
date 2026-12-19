@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from ci.tests.upload_retry_shape import collapse
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/contract-promoted-catalog.yml"
@@ -17,7 +18,7 @@ PARENT = WORKFLOW.with_name("promote.yml")
 
 class ContractPromotedCatalogWorkflowTest(unittest.TestCase):
     def test_parent_calls_catalog_only_after_non_authoritative_arm_switch(self):
-        parent = PARENT.read_text()
+        parent = collapse(PARENT.read_text())
         job = parent.split("  contract-promoted-catalog:\n", 1)[1]
         self.assertIn("github.ref == 'refs/heads/main' && github.ref_protected", job)
         self.assertIn("vars.CI_MERGE_QUEUE_ENABLED == 'true'", job)
@@ -27,7 +28,7 @@ class ContractPromotedCatalogWorkflowTest(unittest.TestCase):
         self.assertIn("uses: ./.github/workflows/contract-promoted-catalog.yml", job)
 
     def test_authority_rejects_missing_or_mismatched_protected_values_before_checkout(self):
-        source = WORKFLOW.read_text()
+        source = collapse(WORKFLOW.read_text())
         precheckout = source.split("      - name: Require independently approved S1048 Contract selection before checkout\n", 1)[1]
         script = textwrap.dedent(precheckout.split("        run: |\n", 1)[1].split(
             "      - name: Check out reviewed Contract promotion verifier only\n", 1)[0])
@@ -57,7 +58,7 @@ class ContractPromotedCatalogWorkflowTest(unittest.TestCase):
                         output.unlink()
 
     def test_capture_precedes_secret_and_source_only_workflow_has_no_build(self):
-        source = WORKFLOW.read_text()
+        source = collapse(WORKFLOW.read_text())
         self.assertIn("  workflow_call:\n", source)
         self.assertNotIn("  workflow_dispatch:\n", source)
         self.assertIn("environment: product-attestation", source)

@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import unittest
 from ci.tests.test_reviewed_workflow_publication import publication
+from ci.tests.upload_retry_shape import collapse
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/runtime-phase10-maven.yml"
@@ -13,7 +14,7 @@ PARENT = WORKFLOW.with_name("product-validation.yml")
 class RuntimePhase10MavenWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.source = WORKFLOW.read_text(encoding="utf-8")
+        cls.source = collapse(WORKFLOW.read_text(encoding="utf-8"))
 
     def test_protected_source_and_public_pgp_key_precede_checkout(self):
         source = self.source
@@ -43,14 +44,14 @@ class RuntimePhase10MavenWorkflowTest(unittest.TestCase):
         self.assertIn("sidecarArtifactSha256:\n        value: ${{ jobs.sidecars.outputs.artifact_sha256 }}", source)
 
     def test_parent_pins_reviewed_child_and_gates_its_exact_upload(self):
-        parent = PARENT.read_text(encoding="utf-8")
+        parent = collapse(PARENT.read_text(encoding="utf-8"))
         job = parent.split("  runtime-phase10-maven:\n", 1)[1].split("\n  sdk-inputs:", 1)[0]
         self.assertIn(f"    uses: {publication.PROJECT}.github/workflows/"
                       f"{WORKFLOW.name}@{publication.PROTECTED_REF}\n", job)
         root = WORKFLOW.parents[2]
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
         reviewed = publication.reviewed_workflow_closure(root, revision)
-        self.assertEqual(self.source.encode("utf-8"), reviewed[f".github/workflows/{WORKFLOW.name}"])
+        self.assertEqual(WORKFLOW.read_bytes(), reviewed[f".github/workflows/{WORKFLOW.name}"])
         self.assertEqual(PARENT.read_bytes(), reviewed[publication.ENTRYPOINT])
         self.assertIn("trustedWorkflowSha: ${{ needs.plan.outputs.publisher_sha }}", job)
         self.assertIn("trustedSourceSha: ${{ needs.plan.outputs.source_sha }}", job)
@@ -67,7 +68,7 @@ class RuntimePhase10MavenWorkflowTest(unittest.TestCase):
         """Native-Contract-complete runs skip contract-phase10-pgp-authority, so
         runtime-phase10-maven cannot run; the gate must not require it then."""
         from test_workflow_job_status_gates import _Evaluator
-        parent = PARENT.read_text(encoding="utf-8")
+        parent = collapse(PARENT.read_text(encoding="utf-8"))
         gate = parent.split("  merge-gate:\n", 1)[1]
         needs = gate.split("    runs-on:", 1)[0]
         self.assertIn("contract-phase10-pgp-authority", needs)

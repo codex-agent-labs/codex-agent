@@ -10,6 +10,7 @@ import textwrap
 import unittest
 
 from ci.products.inventory import canonical_json_bytes, sha256_bytes
+from ci.tests.upload_retry_shape import collapse
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/sdk-phase10-later-authority.yml"
@@ -17,7 +18,7 @@ WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/sdk-phase10-
 
 class SdkPhase10AuthorityWorkflowTest(unittest.TestCase):
     def test_dispatch_pins_authority_child_and_requires_exact_upload(self):
-        caller = WORKFLOW.with_name("ci.yml").read_text(encoding="utf-8")
+        caller = collapse(WORKFLOW.with_name("ci.yml").read_text(encoding="utf-8"))
         child = caller.split("  sdk-phase10-authority:\n", 1)[1].split("\n  merge-gate:", 1)[0]
         self.assertIn("inputs.purpose == 'sdk-phase10-authority'", child)
         from ci.tests.test_reviewed_workflow_publication import publication
@@ -48,7 +49,7 @@ class SdkPhase10AuthorityWorkflowTest(unittest.TestCase):
                              (changed, result.stderr))
 
     def test_protected_authority_digest_is_checked_before_checkout(self):
-        source = WORKFLOW.read_text(encoding="utf-8")
+        source = collapse(WORKFLOW.read_text(encoding="utf-8"))
         before, after = source.split("      - name: Check out protected reviewed authority verifier\n", 1)
         self.assertIn("github.event.inputs.purpose == 'sdk-phase10-authority'", before)
         self.assertIn("environment: product-attestation", before)

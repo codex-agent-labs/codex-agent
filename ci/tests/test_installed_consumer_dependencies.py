@@ -47,6 +47,8 @@ class InstalledConsumerDependenciesTest(unittest.TestCase):
             side_effect=lambda root, revision, relative, **limits: self.blobs[relative]))
         self.run = self.enterContext(patch.object(dependencies.subprocess, "run",
             return_value=subprocess.CompletedProcess([], 0)))
+        from products import gradle_bootstrap
+        self.sleep = self.enterContext(patch.object(gradle_bootstrap.time, "sleep"))
         self.enterContext(verification_session())
 
     def prepare(self, target="common", **changes):
@@ -209,6 +211,9 @@ class InstalledConsumerDependenciesTest(unittest.TestCase):
             self.prepare()
         self.assertTrue((self.root / "seed/gradle.log").is_file())
         self.assertFalse((self.root / "seed/result.json").exists())
+        # A non-refusal failure keeps the two short repeats of every online seed, with the same command.
+        self.assertEqual([10, 30], [call.args[0] for call in self.sleep.call_args_list])
+        self.assertTrue(all(call.args[0] == self.run.call_args_list[0].args[0] for call in self.run.call_args_list))
 
     def test_equal_size_late_product_mutation_is_rejected_in_real_session(self):
         def mutate(*args, **kwargs):

@@ -4,6 +4,9 @@ inputs:
   phase:
     required: true
     description: Exactly binary or package.
+  core14-plan:
+    required: true
+    description: Plan path bound to the Core replay policy.
   plan-id:
     required: true
     description: Exact original plan upload ID.
@@ -380,6 +383,7 @@ runs:
       name: Capture current Core predecessor state transport
       shell: bash
       env:
+        PLAN: ${{ inputs.core14-plan }}
         ARTIFACT_ID: ${{ inputs.core13-artifact-id }}
         ARTIFACT_SHA256: ${{ inputs.core13-artifact-sha256 }}
         STATE_WAVE: ${{ inputs.core13-state-wave }}
@@ -388,12 +392,13 @@ runs:
         GITHUB_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
+        cmp -- "$PLAN" build/sdk-android-core14-plan/impact-plan.json
         wave=()
         if [ -n "$SDK_STATE_WAVE" ]; then wave=(--sdk-state-wave "$SDK_STATE_WAVE"); fi
         reuse=()
         if [ -n "${CODEX_AGENT_COMPLETED_REUSE_POLICY:-}" ]; then reuse+=(--completed-frozen-policy "$CODEX_AGENT_COMPLETED_REUSE_POLICY"); fi
         python3 -B -m ci.sdk_workflow capture-transport \
-          --plan build/sdk-android-core14-plan/impact-plan.json \
+          --plan "$PLAN" \
           --destination build/sdk-android-core13-transport \
           --artifact-id "$ARTIFACT_ID" --artifact-sha256 "$ARTIFACT_SHA256" \
           --state-wave "$STATE_WAVE" ${wave[@]+"${wave[@]}"} --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" \
@@ -402,6 +407,7 @@ runs:
       name: Capture exact original Core metadata state transport
       shell: bash
       env:
+        PLAN: ${{ steps.before.outputs.plan_path }}
         ARTIFACT_ID: ${{ inputs.phase == 'package' && inputs.core14-artifact-id || inputs.artifact-id }}
         ARTIFACT_SHA256: ${{ inputs.phase == 'package' && inputs.core14-artifact-sha256 || inputs.artifact-sha256 }}
         STATE_WAVE: ${{ inputs.phase == 'package' && inputs.core14-state-wave || inputs.state-wave }}
@@ -418,7 +424,7 @@ runs:
         reuse=()
         if [ -n "${CODEX_AGENT_COMPLETED_REUSE_POLICY:-}" ]; then reuse+=(--completed-frozen-policy "$CODEX_AGENT_COMPLETED_REUSE_POLICY"); fi
         python3 -B -m ci.sdk_workflow capture-transport \
-          --plan build/sdk-android-core14-plan/impact-plan.json \
+          --plan "$PLAN" \
           --destination build/sdk-android-core14-transport \
           --artifact-id "$ARTIFACT_ID" --artifact-sha256 "$ARTIFACT_SHA256" \
           --state-wave "$STATE_WAVE" ${wave[@]+"${wave[@]}"} --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" \
@@ -428,6 +434,7 @@ runs:
       name: Capture exact original Android binary state transport
       shell: bash
       env:
+        PLAN: ${{ steps.before.outputs.plan_path }}
         ARTIFACT_ID: ${{ inputs.artifact-id }}
         ARTIFACT_SHA256: ${{ inputs.artifact-sha256 }}
         STATE_WAVE: ${{ inputs.state-wave }}
@@ -441,7 +448,7 @@ runs:
         reuse=()
         if [ -n "${CODEX_AGENT_COMPLETED_REUSE_POLICY:-}" ]; then reuse+=(--completed-frozen-policy "$CODEX_AGENT_COMPLETED_REUSE_POLICY"); fi
         python3 -B -m ci.sdk_workflow capture-transport \
-          --plan build/sdk-android-core14-plan/impact-plan.json \
+          --plan "$PLAN" \
           --destination build/sdk-android-binary-transport \
           --artifact-id "$ARTIFACT_ID" --artifact-sha256 "$ARTIFACT_SHA256" \
           --state-wave "$STATE_WAVE" ${wave[@]+"${wave[@]}"} --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" \
@@ -528,6 +535,7 @@ runs:
             --keyring "$KEYRING" --keys-directory "$KEYS_DIRECTORY")
         fi
         if [ -n "$APPLE_POLICY" ]; then args+=(--sdk-apple-validation-policy "$APPLE_POLICY"); fi
+        if [ -n "${CODEX_AGENT_COMPLETED_REUSE_POLICY:-}" ]; then args+=(--completed-frozen-policy "$CODEX_AGENT_COMPLETED_REUSE_POLICY"); fi
         python3 -B -m ci.sdk_android_core14_caller preflight "${args[@]}"
     - id: identity
       name: Require exact Android election and independent caller inputs before setup
@@ -573,8 +581,8 @@ runs:
         sys.path.insert(0, str(Path.cwd() / 'ci'))
         from native_wrappers import host_classifier
         from products.inventory import (canonical_json_bytes, git_regular_blob_bytes,
-            load_canonical_json_bytes, read_regular_file_bytes, regular_file_inventory, require_exact_keys,
-            require_sha256, sha256_bytes, sha256_file)
+            load_canonical_json_bytes, load_json_bytes, read_regular_file_bytes, regular_file_inventory,
+            require_exact_keys, require_sha256, sha256_bytes, sha256_file)
         from products.signing_isolation import require_no_signing_secret
         from products.sdk_facade_inputs import _EVIDENCE_FIELDS
         from products.toolchain import _properties
@@ -680,12 +688,14 @@ runs:
             output.write('value=' + value + '\n')
         PY
     - uses: ./.github/actions/setup-kmp
+      id: worker_setup
       with:
         cache-read-only: 'true'
         product-worker: 'true'
     - uses: android-actions/setup-android@40fd30fb8d7440372e1316f5d1809ec01dcd3699 # v4.0.1
       with:
         packages: platform-tools
+      id: worker_android
     - id: execute
       name: Execute exact Android Maven phase with held original inputs
       shell: bash
@@ -734,6 +744,7 @@ runs:
         GITHUB_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
+        printf 'verdict-started %s\n' "$BUILD_KEY"
         python3 -B - <<'PY'
         import os
         from pathlib import Path
@@ -808,11 +819,16 @@ runs:
             --binary-original-job-name "$BINARY_ORIGINAL_JOB_NAME" \
             --keyring "$GITHUB_WORKSPACE/gradle/release/product-signing-keys.json" \
             --keys-directory "$GITHUB_WORKSPACE/gradle/release/keys")
+          if [ -n "${CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE:-}" ]; then
+            core+=(--retained-sdk-inputs-source "$CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE")
+          fi
         fi
         if [ -n "$SDK_APPLE_VALIDATION_POLICY" ]; then core+=(--sdk-apple-validation-policy "$SDK_APPLE_VALIDATION_POLICY"); fi
+        if [ -n "${CODEX_AGENT_COMPLETED_REUSE_POLICY:-}" ]; then core+=(--completed-frozen-policy "$CODEX_AGENT_COMPLETED_REUSE_POLICY"); fi
         python3 -B -m ci.sdk_android_core14_caller execute "${core[@]}"
-    - id: upload
+    - id: upload-first
       if: always() && steps.identity.outcome == 'success'
+      continue-on-error: true
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: codex-agent-sdk-worker-sdk-android-${{ inputs.phase }}-android-${{ steps.identity.outputs.key_hex }}-${{ inputs.tree }}-attempt-${{ github.run_attempt }}
@@ -822,3 +838,50 @@ runs:
         include-hidden-files: true
         compression-level: 0
         retention-days: 90
+    - name: Wait before retrying an artifact upload lost to the runner network
+      if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+      shell: bash
+      run: |
+        echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+        sleep 30
+    - id: upload-retry
+      if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: codex-agent-sdk-worker-sdk-android-${{ inputs.phase }}-android-${{ steps.identity.outputs.key_hex }}-${{ inputs.tree }}-attempt-${{ github.run_attempt }}
+        path: build/sdk-android-maven-worker
+        if-no-files-found: warn
+        overwrite: false
+        include-hidden-files: true
+        compression-level: 0
+        retention-days: 90
+    - id: upload
+      if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+      shell: bash
+      env:
+        FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+        RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+        ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+        ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+        ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+      run: |
+        if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+          echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+          exit 1
+        fi
+        { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+
+    - name: Report the failed worker stage
+      if: failure()
+      shell: bash
+      env:
+        KEY: ${{ inputs.build-key }}
+        IDENTITY: ${{ steps.identity.outcome || 'skipped' }}
+        SETUP: ${{ steps.worker_setup.outcome || 'skipped' }}
+        ANDROID: ${{ steps.worker_android.outcome || 'skipped' }}
+        SEED: skipped
+        FETCH: ${{ steps.execute.outputs.fetch || 'none' }}
+        EXECUTION: ${{ steps.execute.outcome || 'skipped' }}
+        RETRY: ${{ steps.upload-retry.outcome || 'skipped' }}
+      run: |
+        printf 'worker-ended %s %s %s %s %s %s %s %s\n' "$KEY" "$IDENTITY" "$SETUP" "$ANDROID" "$SEED" "$FETCH" "$EXECUTION" "$RETRY"

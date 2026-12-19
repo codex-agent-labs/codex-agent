@@ -13,6 +13,7 @@ from products.inventory import (
     canonical_json_bytes, load_canonical_json_bytes, load_json_bytes, require_exact_keys,
     require_relative_path, require_sha256, sha256_bytes, validate_file_record,
 )
+from producer_scope import OWNER_PULL_REQUESTS
 from products.receipt import validate_phase_receipt, validate_producer
 from products.registry import PHASE_INSTANCE_IDS, PhaseInstanceId
 from sdk_phase import CHECKPOINT_ROUTES, SDK_FAMILY_INSTANCES
@@ -236,7 +237,7 @@ def observe_original(original, receipt, token, *, native_locator=None, _fresh_ob
     receipt = validate_phase_receipt(receipt)
     producer = validate_producer(receipt["producer"])
     if (producer["repository"] != "codex-agent-labs/codex-agent" or producer["event"] != "pull_request"
-            or producer["pullRequest"] != 31 or producer["workflowPath"] != ".github/workflows/ci.yml"):
+            or producer["pullRequest"] not in OWNER_PULL_REQUESTS or producer["workflowPath"] != ".github/workflows/ci.yml"):
         raise ValueError("Incremental original changes its approved repository or PR scope")
     instance = _identity(receipt)
     if instance.product != "sdk" or instance not in PHASE_INSTANCE_IDS:
@@ -280,7 +281,7 @@ def observe_source(source, token, *, contract=False, native_locator=None, _fresh
     import reuse_qualification as native
     producer = validate_producer(source["producer"])
     if (producer["repository"] != native.REPOSITORY or producer["event"] != "pull_request"
-            or producer["pullRequest"] != 31 or producer["workflowPath"] != ".github/workflows/ci.yml"):
+            or producer["pullRequest"] not in OWNER_PULL_REQUESTS or producer["workflowPath"] != ".github/workflows/ci.yml"):
         raise ValueError("Incremental source changes its approved producer scope")
     if contract:
         job, prefix = ("product-validation / contract-validation / contract-attestation",
@@ -525,9 +526,13 @@ def validate_extension(spec, proof, arguments, *, root, revision, frozen, token,
         raise ValueError("Incremental SDK original native observations changed")
     # A fresh runner may lack the original PR merge even with full branch history.
     # Acquire only the exact native-pinned tree after its live source checks pass.
-    validate_current(request, phases, receipts, root=root,
-                     revision=(requalification_baseline if requalification_baseline is not None else
-                               consumer_revision if source_predecessor_context(spec) else revision),
+    # A same-run checkpoint proves newly elected products on the consumer
+    # tree. The frozen parent above still uses its own approved baseline.
+    # Historical extensions keep their baseline and subsequent restriction.
+    target = consumer_revision if source_predecessor_context(spec) else revision
+    if requalification_baseline is not None and type(_checkpoint) is not _CheckpointConsumer:
+        target = requalification_baseline
+    validate_current(request, phases, receipts, root=root, revision=target,
                      original_revision=_inventory_revision(spec, root, token=token))
     available = _records(request["availableObjects"], "Incremental original objects")
     if type(proof["members"]) is not list or len(proof["members"]) != len(phases):
@@ -726,6 +731,21 @@ def _checkpoint_historical_publisher(run, source, path, history):
     return selected.pop()
 
 
+def _carried_job(live, producer, name, path, workflow_sha, token, *, key=None, observation=None):
+    """Follow an earlier job only through the live role's authenticated success."""
+    import product_reuse as products
+    from sdk_apple_upload_locator import resolve_job_origin
+    current, = products._observe_ci_producer_jobs({"carried": live},
+        jobs_by_phase={"carried": name}, token=token, _fresh_observation=observation,
+        trusted_workflows_by_phase={"carried": {"path": path, "sha": workflow_sha}},
+        **({"build_keys_by_phase": {"carried": key}} if key else {}))
+    origin, observed = resolve_job_origin(live, current, job=name, trusted_workflow_sha=workflow_sha,
+        token=token, expected_build_key=key, workflow_path=path)
+    if origin != producer:
+        raise ValueError("Checkpoint source differs from latest successful execution")
+    return observed
+
+
 def _checkpoint_originals(controls, prior, base, source, observation, token, *, _history=None):
     """Keep qualified pins; resolve new originals at their own reviewed source."""
     import product_reuse as products
@@ -768,7 +788,8 @@ def _checkpoint_originals(controls, prior, base, source, observation, token, *, 
                       if row.child and instance in SDK_FAMILY_INSTANCES[row.family]), None)
         path = child.workflow_path if child is not None else ".github/workflows/product-validation.yml"
         retained = None
-        if not current:
+        same_run = producer["runId"] == source["producer"]["runId"]
+        if not same_run:
             if instance.component == "sdk-ios" and instance.phase == "validation":
                 from sdk_apple_upload_locator import retained_validation_origin
                 retained = retained_validation_origin(instance.target, phase["buildKey"], source["producer"])
@@ -784,7 +805,7 @@ def _checkpoint_originals(controls, prior, base, source, observation, token, *, 
                 raise ValueError("Checkpoint retained original changes its reviewed tuple or registered route")
             workflow_sha = retained["workflow_sha"]
         else:
-            if current:
+            if same_run:
                 workflow_sha = source["workflowSha"]
             else:
                 original_run = products._original_ci_run(producer, token)
@@ -793,10 +814,14 @@ def _checkpoint_originals(controls, prior, base, source, observation, token, *, 
                     workflow_sha = _checkpoint_historical_publisher(original_run, source, path, _history)
         if workflow_sha is None:
             raise ValueError("New checkpoint original lacks its reviewed original workflow")
-        observed = products._observe_ci_producer_jobs({"original": receipt["producer"]},
-            jobs_by_phase={"original": job}, build_keys_by_phase={"original": receipt["buildKey"]},
-            trusted_workflows_by_phase={"original": {"path": path, "sha": workflow_sha}},
-            token=token, **({"_fresh_observation": observation} if current else {}))[0]
+        if same_run and not current:
+            observed = _carried_job(source["producer"], producer, job, path, workflow_sha, token,
+                                    key=receipt["buildKey"], observation=observation)
+        else:
+            observed = products._observe_ci_producer_jobs({"original": receipt["producer"]},
+                jobs_by_phase={"original": job}, build_keys_by_phase={"original": receipt["buildKey"]},
+                trusted_workflows_by_phase={"original": {"path": path, "sha": workflow_sha}},
+                token=token, **({"_fresh_observation": observation} if current else {}))[0]
         jobs = products._matching_ci_jobs(observed["jobs"], job, expected_build_key=receipt["buildKey"])
         if retained is not None:
             if jobs[0]["id"] != retained["job_id"]:
@@ -825,7 +850,7 @@ def _checkpoint_originals(controls, prior, base, source, observation, token, *, 
 
 
 def issue_checkpoint(policy, source, control_selector, work, *, root, revision, frozen, token, previous=None,
-                     history=None, current_policy=None, _previous_archive_bytes=None):
+                     history=None, current_policy=None, _previous_archive_bytes=None, issuer_attempt=None):
     """Prepare one flat completion envelope for the existing protected signer.
 
     This core operation does not sign, upload or provision its caller-owned policy.
@@ -859,11 +884,18 @@ def issue_checkpoint(policy, source, control_selector, work, *, root, revision, 
         checkpoint_selection(policy, previous)
     identity = checkpoint_archive_identity(policy, source, signer_commit=revision,
         source_commit=source["producer"]["commit"], run_id=source["producer"]["runId"],
-        run_attempt=source["producer"]["runAttempt"])
+        run_attempt=source["producer"]["runAttempt"] if issuer_attempt is None else issuer_attempt)
     work = Path(work).resolve()
     work.mkdir(exist_ok=False)
     with ExitStack() as lifetime, products._fresh_ci_observation(source["producer"], token) as observation, products._ci_observation_batch(
             tuple(str(source["producer"][key]) for key in ("runId", "runAttempt")), share_nested=True):
+        if identity["producer"] != source["producer"]:
+            path = identity["collectorWorkflow"].split("@")[0].removeprefix(native.REPOSITORY + "/")
+            original = _carried_job(identity["producer"], source["producer"], source["jobName"],
+                                    path, source["workflowSha"], token)
+            collector, = products._matching_ci_jobs(original["jobs"], source["jobName"])
+            if collector["id"] != source["jobId"]:
+                raise ValueError("Retried checkpoint does not name the true collector")
         collected = fetch_collector_controls(source, control_selector, work / "controls",
             producer=source["producer"], job_name=source["jobName"], workflow_sha=policy["collectorWorkflowSha"],
             token=token, _fresh_observation=observation)
@@ -881,12 +913,12 @@ def issue_checkpoint(policy, source, control_selector, work, *, root, revision, 
         if historical is not None:
             predecessor = lifetime.enter_context(_historical_checkpoint_issuer(history, historical, work / "previous",
                 root=root, current_policy=current_policy, source=source, token=token,
-                _archive_bytes=_previous_archive_bytes))
+                _archive_bytes=_previous_archive_bytes, issuer=identity["producer"]))
             prior = predecessor.validate(root=root, revision=None, frozen=parent_frozen,
                 consumer_revision=source["inventoryCommit"], token=token)
         elif previous["kind"] == "sdk-checkpoint":
             predecessor = lifetime.enter_context(checkpoint_consumer(policy, previous, work / "previous",
-                root=root, consumer={"kind": "ci", "producer": source["producer"]},
+                root=root, consumer={"kind": "ci", "producer": identity["producer"]},
                 job="sdk-checkpoint-" + str(_COLLECTED_WAVES[source["jobName"]]), token=token,
                 _next_source=source, _observation=observation))
             prior = predecessor.validate(root=root, revision=None, frozen=parent_frozen,
@@ -942,6 +974,8 @@ def issue_checkpoint(policy, source, control_selector, work, *, root, revision, 
             "precedingCheckpoint": {"native": previous["native"], "subjectSha256": previous["subjectSha256"],
                 **({"ownerPolicySha256": historical["ownerPolicySha256"], "source": previous["source"]}
                    if historical is not None else {})}}
+        if identity["producer"] != source["producer"]:
+            envelope["sourceCheckpoint"]["issuerAttempt"] = identity["producer"]["runAttempt"]
         if len(canonical_json_bytes(envelope)) > LIMIT:
             raise ValueError("Checkpoint completion exceeds its bounded native subject")
         write_canonical_json(work / "completion.json", envelope)
@@ -1330,6 +1364,8 @@ def validate_checkpoint_owner(policy):
             require_integer(pins[name], "Checkpoint " + field + " " + name, 1)
         require_sha256(pins["artifact_sha256"], "Checkpoint " + field + " upload")
         require_sha256(policy[field + "ProofSha256"], "Checkpoint " + field + " subject")
+    if policy["parent"] == policy["bootstrap"] and policy["parentProofSha256"] != policy["bootstrapProofSha256"]:
+        raise ValueError("One checkpoint root cannot name different parent and bootstrap subjects")
     collectors = policy["collectors"]
     if (type(collectors) is not list or not collectors or len(collectors) > len(_COLLECTED_WAVES)
             or any(type(job) is not str or job not in _COLLECTED_WAVES for job in collectors)
@@ -1347,13 +1383,13 @@ def checkpoint_archive_identity(policy, source, *, signer_commit, source_commit,
     if (source["jobName"] not in policy["collectors"]
             or source["workflowSha"] != policy["collectorWorkflowSha"]
             or signer_commit != policy["issuerCommit"]
-            or (source_commit, run_id, run_attempt) !=
-               (producer["commit"], producer["runId"], producer["runAttempt"])):
+            or (source_commit, run_id) != (producer["commit"], producer["runId"])
+            or type(run_attempt) is not int or not producer["runAttempt"] <= run_attempt <= 51):
         raise ValueError("Checkpoint selectors differ from the approved issuer/collector source")
     wave = _COLLECTED_WAVES[source["jobName"]]
     route = CHECKPOINT_ROUTES.get(source["jobName"])
     workflow = route.workflow_path if route is not None else ".github/workflows/product-validation.yml"
-    return {"producer": producer,
+    return {"producer": dict(producer, runAttempt=run_attempt),
         "jobName": source["jobName"].rsplit(" / ", 1)[0] + f" / sdk-checkpoint-{wave} / completed-sdk-checkpoint",
         "artifactName": f"sdk-completed-checkpoint-{wave}-{run_id}-{run_attempt}-state-{source['artifactId']}",
         "collectorWorkflow": f"{native.REPOSITORY}/{workflow}@{source['workflowSha']}",
@@ -1385,7 +1421,9 @@ def _fetch_checkpoint_envelope(policy, source, arguments, identity, work, token,
     from datetime import datetime
     from products.inventory import require_integer
     report, captured = native._fetch_qualification_archive(work, **arguments, token=token,
-        _completed_sdk=True, _checkpoint=(policy, source), _fresh_observation=observation,
+        _completed_sdk=True, _checkpoint=(policy, source),
+        _fresh_observation=observation if identity["producer"] == source["producer"] else None,
+        owner_pull_request=source["producer"]["pullRequest"],
         **({"_archive_bytes": _archive_bytes} if _archive_bytes is not None else {}))
     # No recipe, policy or predecessor identity is accepted from JSON until the
     # entire artifact and this exact subject pass the existing native verifier.
@@ -1429,11 +1467,15 @@ def _fetch_checkpoint_envelope(policy, source, arguments, identity, work, token,
                     or old_source["jobId"] == source["jobId"]):
                 raise ValueError("Historical predecessor changes its registered edge or chronology")
         elif (any(pins[name] != arguments[name] for name in
-                  ("signer_commit", "source_commit", "run_id", "run_attempt"))
+                  ("signer_commit", "source_commit", "run_id"))
+                or pins["run_attempt"] > source["producer"]["runAttempt"]
                 or pins["artifact_id"] in (arguments["artifact_id"], source["artifactId"])):
             raise ValueError("Native checkpoint changes its approved preceding campaign")
-    source_checkpoint = require_exact_keys(envelope["sourceCheckpoint"], {"source", "controlArtifact"},
-                                           "Native collector checkpoint")
+    split = identity["producer"] != source["producer"]
+    source_checkpoint = require_exact_keys(envelope["sourceCheckpoint"],
+        {"source", "controlArtifact"} | ({"issuerAttempt"} if split else set()), "Native collector checkpoint")
+    if split and require_integer(source_checkpoint["issuerAttempt"], "Signed checkpoint attempt", 1) != arguments["run_attempt"]:
+        raise ValueError("Native checkpoint changes its signed issuer attempt")
     control = require_exact_keys(source_checkpoint["controlArtifact"], {"artifactId", "artifactSha256"},
                                  "Native collector control upload")
     require_integer(control["artifactId"], "Native collector control ID", 1)
@@ -1608,6 +1650,34 @@ def _checkpoint_workflow_edges(raw, collector, issuer, consumer, *, next_collect
     return sha256_bytes(raw)
 
 
+# A request GitHub never gave a machine is repeated at most twice, by name and in this order.
+_CORE_BINARY_REPEATS = {"sdk-core-binary-retry-1": "sdk-core-binary-lost-1",
+                        "sdk-core-binary-retry-2": "sdk-core-binary-lost-2"}
+
+# Each repeat is its first request's job again: same display name, selector and consumer role.
+_CHECKPOINT_REPEATS = {"sdk-ios-metadata-retry-1": "sdk-ios-metadata", "sdk-ios-metadata-retry-2": "sdk-ios-metadata",
+                       **{repeat: "sdk-core-binary" for repeat in _CORE_BINARY_REPEATS}}
+
+# GitHub reports a recovered child as "cancelled"; only its own uploaded result makes it a success.
+_CORE_BINARY_WAVE = (
+    "${{ needs.sdk-core-binary-wave.result == 'cancelled' && needs.sdk-core-binary-wave.outputs.artifact_id != '' && "
+    "format('{{\"result\":\"success\",\"outputs\":{0}}}', toJSON(needs.sdk-core-binary-wave.outputs)) || "
+    "toJSON(needs.sdk-core-binary-wave) }}")
+
+
+def _checkpoint_core_binary_workers(child):
+    """Require the worker and both repeats to share one job name, plan and checkpoint selector."""
+    for worker, needs in (("sdk-core-binary", ["sdk-core-binary-plan"]),
+            *((name, ["sdk-core-binary-plan", selector]) for name, selector in _CORE_BINARY_REPEATS.items())):
+        display = "sdk-core-binary-${{ matrix.target }}" if worker in _CORE_BINARY_REPEATS else "sdk-core-binary-common"
+        if (child.get(worker, {}).get("name") != display
+                or _checkpoint_needs(child, worker) != needs
+                or any(name not in child for name in needs)
+                or type(child[worker].get("env")) is not dict
+                or child[worker]["env"].get("CODEX_AGENT_SDK_CHECKPOINT") != "${{ inputs.sdkCheckpoint }}"):
+            raise ValueError("Core checkpoint changes its exact child selector path")
+
+
 def _checkpoint_core_workflow_edges(raw, child_raw, collector, issuer, *, consumer="sdk-core-binary"):
     jobs, child = _checkpoint_workflow_jobs(raw), _checkpoint_workflow_jobs(child_raw)
     caller = "sdk-core-binary-wave"
@@ -1620,16 +1690,13 @@ def _checkpoint_core_workflow_edges(raw, child_raw, collector, issuer, *, consum
             or type(jobs[caller].get("with")) is not dict
             or jobs[caller]["with"].get("sdkCheckpoint") != "${{ needs.sdk-checkpoint-10.outputs.checkpoint }}"):
         raise ValueError("Core checkpoint changes its exact caller selector path")
+    _checkpoint_core_binary_workers(child)
     if consumer == "sdk-core-binary":
-        if (child.get("sdk-core-binary", {}).get("name") != "sdk-core-binary-common"
-            or child["sdk-core-binary"].get("needs") != "[sdk-core-binary-plan]"
-            or "sdk-core-binary-plan" not in child
-            or type(child["sdk-core-binary"].get("env")) is not dict
-            or child["sdk-core-binary"]["env"].get("CODEX_AGENT_SDK_CHECKPOINT") != "${{ inputs.sdkCheckpoint }}"):
-            raise ValueError("Core checkpoint changes its exact child selector path")
+        pass  # Its complete wiring is the worker check above.
     elif consumer == "sdk-collect-11":
         if (consumer not in child or child[consumer].get("name", consumer) != consumer
-                or _checkpoint_needs(child, consumer) != ["sdk-core-binary-plan", "sdk-core-binary"]
+                or _checkpoint_needs(child, consumer) != [
+                    "sdk-core-binary-plan", "sdk-core-binary", *_CORE_BINARY_REPEATS]
                 or type(child[consumer].get("env")) is not dict
                 or child[consumer]["env"].get("CODEX_AGENT_SDK_CHECKPOINT") != "${{ inputs.sdkCheckpoint }}"):
             raise ValueError("Core collector changes its exact child selector or worker needs")
@@ -1639,7 +1706,7 @@ def _checkpoint_core_workflow_edges(raw, child_raw, collector, issuer, *, consum
                 or child[consumer]["with"].get("sdk-preceding-checkpoint") != "${{ inputs.sdkCheckpoint }}"
                 or child[consumer]["with"].get("sdk-checkpoint") != "${{ needs.sdk-collect-11.outputs.checkpoint_inputs || '{}' }}"
                 or _checkpoint_needs(child, "sdk-core-binary-result") !=
-                   ["sdk-core-binary-plan", "sdk-core-binary", "sdk-collect-11", "sdk-checkpoint-11"]):
+                   ["sdk-core-binary-plan", "sdk-core-binary", "sdk-collect-11", "sdk-checkpoint-11", *_CORE_BINARY_REPEATS]):
             raise ValueError("Nested checkpoint changes its exact collector or preceding selector")
     else:
         raise ValueError("Unregistered Core checkpoint consumer")
@@ -1661,7 +1728,7 @@ def _checkpoint_core_package_edges(raw, binary_raw, package_raw, source_job, *, 
     if (caller not in jobs or "sdk-core-binary-wave" not in _checkpoint_needs(jobs, caller)
             or jobs[caller].get("uses") != "./.github/workflows/sdk-core-package-validation.yml"
             or type(jobs[caller].get("with")) is not dict
-            or jobs[caller]["with"].get("binaryWave") != "${{ toJSON(needs.sdk-core-binary-wave) }}"
+            or jobs[caller]["with"].get("binaryWave") != _CORE_BINARY_WAVE
             or outputs.get("checkpoint", {}).get("value") != "${{ jobs.sdk-core-binary-result.outputs.checkpoint }}"
             or type(binary[result].get("outputs")) is not dict
             or binary[result]["outputs"].get("checkpoint") != "${{ steps.result.outputs.checkpoint }}"
@@ -1761,17 +1828,25 @@ def _checkpoint_final_workflow_edges(raw, validation_raw, metadata_raw, *, job, 
                                                   *((parity_raw,) if parity_raw is not None else ())))
 
 
-def _android_checkpoint_metadata_key(custody):
+def _checkpoint_ready_key(custody, instance, *, required=True):
+    """The signed state's key of the one worker it elected; GitHub appends it to a literal matrix job name."""
     phases = _records(custody["envelope"]["completion"]["controls"]
-                      ["runtime-state/reuse-wave-result.json"]["phases"], "Signed Android checkpoint result")
-    row = phases.get(PhaseInstanceId("sdk", "sdk-android", "metadata", "android"))
+                      ["runtime-state/reuse-wave-result.json"]["phases"], "Signed checkpoint result")
+    row = phases.get(instance)
     if (row is None or row.get("state") != "build"
             or row.get("receiptSha256") is not None or row.get("objectSha256") is not None):
-        raise ValueError("Checkpoint17 lacks its unique ready Android metadata key")
-    return require_sha256(row.get("buildKey"), "Signed Android metadata build key")
+        if not required:
+            return None  # Only the plain name can then match; an absent job still fails below.
+        raise ValueError("Checkpoint lacks its unique ready worker key: " + "-".join(
+            (instance.component, instance.phase, instance.target)))
+    return require_sha256(row.get("buildKey"), "Signed checkpoint worker build key")
 
 
-def _android_checkpoint_forwarders(custody, observation, current, policy, token, *, metadata_worker):
+def _android_checkpoint_metadata_key(custody):
+    return _checkpoint_ready_key(custody, PhaseInstanceId("sdk", "sdk-android", "metadata", "android"))
+
+
+def _android_checkpoint_forwarders(custody, observation, current, policy, token, *, metadata_worker, live_producer):
     """Observe exact successful child jobs between the signer and current role."""
     import product_reuse as products
     from datetime import datetime
@@ -1787,7 +1862,7 @@ def _android_checkpoint_forwarders(custody, observation, current, policy, token,
     def when(value):
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     for name, path, key in roles:
-        observed = products._observe_ci_producer_jobs({"forwarder": source["producer"]},
+        observed = products._observe_ci_producer_jobs({"forwarder": live_producer},
             jobs_by_phase={"forwarder": name}, token=token, _fresh_observation=observation,
             **({"build_keys_by_phase": {"forwarder": key}} if key is not None else {}),
             trusted_workflows_by_phase={"forwarder": {"path": path, "sha": policy["collectorWorkflowSha"]}})[0]
@@ -1877,7 +1952,11 @@ class _CheckpointConsumer:
         key = canonical_json_bytes([original, receipt, locator])
         if key not in self._originals:
             consumer = load_canonical_json_bytes(self._consumer)
-            fresh = receipt["producer"] == consumer["producer"]
+            source = load_canonical_json_bytes(self._subject)["recipe"]["source"]["producer"]
+            # Only same-run CI consumers may share a collector observation.
+            # Portable issuers and other runs use their authenticated locator.
+            fresh = (consumer["kind"] == "ci" and receipt["producer"] == source
+                     and dict(source, runAttempt=consumer["producer"]["runAttempt"]) == consumer["producer"])
             result = observe_original(original, receipt, token,
                 **({"_fresh_observation": self.observation} if fresh else {"native_locator": locator}))
             if result[2] != locator:
@@ -1907,12 +1986,23 @@ def checkpoint_selection(policy, output):
     return arguments, identity
 
 
+def _require_retained_job(observation, original):
+    """The current projection must preserve the successful execution, not its numeric ID."""
+    import product_reuse as products
+    copies = products._matching_ci_jobs(observation["jobs"], original["name"])
+    if (len(copies) != 1 or copies[0].get("run_attempt") != observation["run"]["run_attempt"]
+            or any(copies[0].get(field) != original[field] for field in (
+                "run_id", "head_sha", "status", "conclusion", "started_at", "completed_at"))):
+        raise ValueError("A retained checkpoint job changed or failed")
+
+
 @contextmanager
 def checkpoint_consumer(policy, output, work, *, root, consumer, job, token, _next_source=None, _observation=None):
     """Native custody plus actual approved workflow edges; semantic gates follow."""
     import product_reuse as products
     import reuse_qualification as native
-    from contextlib import nullcontext
+    from contextlib import ExitStack
+    import producer_scope
     from datetime import datetime
     from products.inventory import git_regular_blob_bytes, require_integer
     policy, output, consumer = (load_canonical_json_bytes(canonical_json_bytes(value))
@@ -1923,6 +2013,18 @@ def checkpoint_consumer(policy, output, work, *, root, consumer, job, token, _ne
         return
     arguments, identity = selection
     source = output["source"]
+    require_exact_keys(consumer, {"kind", "producer"}, "Checkpoint consumer")
+    live = validate_producer(consumer["producer"])
+    products._same_run_state_consumer(consumer, identity["producer"])
+    if live != source["producer"]:
+        if (live["runAttempt"] > 51 or producer_scope.current_pull_request(os.environ) != live["pullRequest"]
+                or any(os.environ.get(key) != str(live[field]) for key, field in (
+                    ("GITHUB_RUN_ID", "runId"), ("GITHUB_RUN_ATTEMPT", "runAttempt"),
+                    ("GITHUB_REPOSITORY", "repository"), ("GITHUB_SHA", "commit")))):
+            raise ValueError("Checkpoint current consumer edge differs from the live CI attempt")
+    wired_job = job  # The workflow edge is checked for the job that really runs.
+    if _next_source is None:
+        job = _CHECKPOINT_REPEATS.get(job, job)
     # ponytail: register actual wired edges only; cross-workflow forwarding follows
     # its own literal caller/child evidence, never numeric wave ordering.
     next_collector = None
@@ -1967,16 +2069,17 @@ def checkpoint_consumer(policy, output, work, *, root, consumer, job, token, _ne
         _next_source = load_canonical_json_bytes(canonical_json_bytes(_next_source))
         next_identity = checkpoint_archive_identity(policy, _next_source,
             signer_commit=policy["issuerCommit"], source_commit=source["producer"]["commit"],
-            run_id=source["producer"]["runId"], run_attempt=source["producer"]["runAttempt"])
+            run_id=source["producer"]["runId"], run_attempt=live["runAttempt"])
+        products._same_run_state_consumer(consumer, _next_source["producer"])
         expected_source = (_ANDROID_METADATA_COLLECTOR if android else
                            binary_collector if nested else "product-validation / sdk-collect-10")
         if (job not in {"sdk-checkpoint-10", "sdk-checkpoint-11", "sdk-checkpoint-18"} or _next_source["jobName"] != expected_source
-                or _next_source["producer"] != source["producer"]):
+                or _next_source["producer"]["runAttempt"] < identity["producer"]["runAttempt"]):
             raise ValueError("Checkpoint predecessor is outside its registered next issuer edge")
         next_collector, current_name = expected_source.rsplit(" / ", 1)[1], next_identity["jobName"]
     if (not core and not android and not final and (source["jobName"] != "product-validation / sdk-collect-9"
             or next_collector is None and job not in {"sdk-ios-metadata", "sdk-collect-10"})
-            or consumer != {"kind": "ci", "producer": source["producer"]}):
+            or consumer["kind"] != "ci"):
         raise ValueError("Checkpoint is outside its registered current consumer edge")
     native._ensure_native_issuer_commit(root, policy["collectorWorkflowSha"], token)
     workflow = git_regular_blob_bytes(root, policy["collectorWorkflowSha"],
@@ -2011,17 +2114,28 @@ def checkpoint_consumer(policy, output, work, *, root, consumer, job, token, _ne
             workflow_sha = _checkpoint_core_workflow_edges(workflow, child, collector_job,
                 "sdk-checkpoint-" + str(_COLLECTED_WAVES[source["jobName"]]), consumer=job)
     else:
-        workflow_sha = _checkpoint_workflow_edges(workflow, "sdk-collect-9", "sdk-checkpoint-9", job,
+        workflow_sha = _checkpoint_workflow_edges(workflow, "sdk-collect-9", "sdk-checkpoint-9", wired_job,
                                                    next_collector=next_collector)
         if collecting:
             fields = _checkpoint_workflow_jobs(workflow)[job]
             if (fields.get("name", job) != job or type(fields.get("env")) is not dict
                     or fields["env"].get("CODEX_AGENT_SDK_CHECKPOINT") != "${{ needs.sdk-checkpoint-9.outputs.checkpoint }}"):
                 raise ValueError("Collector checkpoint changes its exact preceding selector")
-    if _observation is not None:
-        products._fresh_ci_observation_values(_observation, source["producer"], token)
-    with (products._fresh_ci_observation(source["producer"], token) if _observation is None
-          else nullcontext(_observation)) as observation:
+    # Keep the collector, protected issuer and active job in their own attempts.
+    with ExitStack() as stack:
+        snapshots = {}
+        if _observation is not None:
+            supplied = (_next_source or source)["producer"]
+            products._fresh_ci_observation_values(_observation, supplied, token)
+            snapshots[supplied["runAttempt"]] = _observation
+
+        def observe(producer):
+            key = producer["runAttempt"]
+            if key not in snapshots:
+                snapshots[key] = stack.enter_context(products._fresh_ci_observation(producer, token))
+            return snapshots[key]
+
+        observation = observe(source["producer"])
         custody = _fetch_checkpoint_envelope(policy, source, arguments, identity, work, token, observation)
         if custody["subjectSha256"] != output["subjectSha256"]:
             raise ValueError("Checkpoint selector changes its exact native subject")
@@ -2033,16 +2147,51 @@ def checkpoint_consumer(policy, output, work, *, root, consumer, job, token, _ne
                                  "Final checkpoint objects")
             if set(available) != set(PHASE_INSTANCE_IDS):
                 raise ValueError("Final checkpoint lacks its complete current phase closure")
-        fresh = products._fresh_ci_observation_values(observation, source["producer"], token)
+        active = observe(live)
+        fresh = products._fresh_ci_observation_values(active, live, token)
+        if live != source["producer"]:
+            run = fresh["run"]
+            if (run.get("id") != live["runId"] or run.get("run_attempt") != live["runAttempt"]
+                    or run.get("path") != live["workflowPath"] or run.get("event") != live["event"]
+                    or run.get("status") != "in_progress" or not run.get("run_started_at")
+                    or not products.run_matches_pr(run, live["pullRequest"])
+                    or any(run.get(key, {}).get("full_name") != live["repository"]
+                           or run[key].get("fork") is not False for key in ("repository", "head_repository"))):
+                raise ValueError("Checkpoint retry differs from the live run")
+            for name, sha in ((native.ISSUER_WORKFLOW, policy["issuerCommit"]),
+                              (".github/workflows/product-validation.yml", policy["collectorWorkflowSha"])):
+                products._require_ci_workflow_reference(run, f"{native.REPOSITORY}/{name}@{sha}", sha)
+            original = products._fresh_ci_observation_values(observation, source["producer"], token)
+            collector, = products._matching_ci_jobs(original["jobs"], source["jobName"])
+            issuer = custody["transport"]["checkpointIssuerJob"]
+            collector_path = identity["collectorWorkflow"].split("@")[0].removeprefix(native.REPOSITORY + "/")
+            for role, origin, path, sha in (
+                    (collector, source["producer"], collector_path, policy["collectorWorkflowSha"]),
+                    (issuer, identity["producer"], native.ISSUER_WORKFLOW, policy["issuerCommit"])):
+                _require_retained_job(fresh, role)
+                verified = _carried_job(live, origin, role["name"], path, sha, token, observation=active)
+                actual, = products._matching_ci_jobs(verified["jobs"], role["name"])
+                if actual["id"] != role["id"]:
+                    raise ValueError("Retained checkpoint job is not the authenticated execution")
         for child_path in child_paths:
             products._require_ci_workflow_reference(fresh["run"],
                 f"{native.REPOSITORY}/{child_path}@{policy['collectorWorkflowSha']}", policy["collectorWorkflowSha"])
-        expected_key = _android_checkpoint_metadata_key(custody) if android and job == "sdk-android-metadata" else None
+        # These three matrix jobs have a literal name, so GitHub lists each as "<name> (<build key>...".
+        worker = {"sdk-core-binary": ("sdk-core", "binary", "common"),
+                  "sdk-core-package": ("sdk-core", "package", "common"),
+                  "sdk-android-metadata": ("sdk-android", "metadata", "android")}.get(job)
+        expected_key = (None if worker is None or _next_source is not None
+                        else _checkpoint_ready_key(custody, PhaseInstanceId("sdk", *worker),
+                                                   required=android))
         matches = products._matching_ci_jobs(fresh["jobs"], current_name, expected_build_key=expected_key)
         if len(matches) != 1:
             raise ValueError("Checkpoint consumer job is missing or ambiguous")
         current, issuer = matches[0], custody["transport"]["checkpointIssuerJob"]
         require_integer(current.get("id"), "Checkpoint consumer job ID", 1)
+        if live != source["producer"] and (current.get("run_attempt") != live["runAttempt"]
+                or datetime.fromisoformat(current["started_at"].replace("Z", "+00:00"))
+                   < datetime.fromisoformat(run["run_started_at"].replace("Z", "+00:00"))):
+            raise ValueError("Projected job cannot consume a checkpoint as a live execution")
         if (current["id"] in (issuer["id"], source["jobId"])
                 or current.get("run_id") != source["producer"]["runId"]
                 or current.get("head_sha") != fresh["run"]["head_sha"]
@@ -2057,8 +2206,8 @@ def checkpoint_consumer(policy, output, work, *, root, consumer, job, token, _ne
         previous = issuer
 
         def successful(name, workflow_path, workflow_commit):
-            observed = products._observe_ci_producer_jobs({"forwarder": source["producer"]},
-                jobs_by_phase={"forwarder": name}, token=token, _fresh_observation=observation,
+            observed = products._observe_ci_producer_jobs({"forwarder": live},
+                jobs_by_phase={"forwarder": name}, token=token, _fresh_observation=active,
                 trusted_workflows_by_phase={"forwarder": {"path": workflow_path, "sha": workflow_commit}})
             matches = products._matching_ci_jobs(observed[0]["jobs"], name)
             if len(matches) != 1:
@@ -2078,7 +2227,7 @@ def checkpoint_consumer(policy, output, work, *, root, consumer, job, token, _ne
                 previous = successful("product-validation / sdk-completion",
                     ".github/workflows/product-validation.yml", policy["collectorWorkflowSha"])
         if android:
-            previous, android_ids = _android_checkpoint_forwarders(custody, observation, current, policy, token,
+            previous, android_ids = _android_checkpoint_forwarders(custody, active, current, policy, token, live_producer=live,
                 metadata_worker=job != "sdk-android-metadata")
             used_ids.update(android_ids)
         if core and source["jobName"] == "product-validation / sdk-collect-9":
@@ -2114,7 +2263,7 @@ def checkpoint_consumer(policy, output, work, *, root, consumer, job, token, _ne
             successful("product-validation / sdk-core-binary-wave / sdk-core-binary-result",
                        ".github/workflows/sdk-core-binary-validation.yml", policy["collectorWorkflowSha"])
         if _next_source is not None:
-            _, _, next_locator = observe_source(_next_source, token, _fresh_observation=observation)
+            _, _, next_locator = observe_source(_next_source, token, _fresh_observation=observe(_next_source["producer"]))
             if (next_locator["job"]["id"] in used_ids
                     or android and datetime.fromisoformat(next_locator["job"]["started_at"].replace("Z", "+00:00"))
                        < datetime.fromisoformat(previous["completed_at"].replace("Z", "+00:00"))
@@ -2186,6 +2335,17 @@ def _current_checkpoint_baseline(spec, root, revision, token):
             if instance not in invalid}
 
 
+def checkpoint_bootstrap_phases(pins, root, revision, token):
+    """Tuples the independently pinned bootstrap still qualifies at this revision."""
+    import reuse_qualification as native
+    from products.inventory import git_regular_blob_bytes
+    signer = pins["signerCommit"]
+    native._ensure_native_issuer_commit(root, signer, token)
+    spec = load_canonical_json_bytes(git_regular_blob_bytes(root, signer,
+        native._sdk_completed_spec_path(root, signer), max_bytes=LIMIT))
+    return _current_checkpoint_baseline(spec, root, revision, token)
+
+
 def discover_historical_checkpoint(history, current_policy, *, root, consumer, token, _issuer_source=None,
                                    _artifact_listing=None):
     """Return untrusted locators plus one held ZIP; this never grants admission.
@@ -2201,13 +2361,13 @@ def discover_historical_checkpoint(history, current_policy, *, root, consumer, t
     import zipfile
     import product_reuse as products
     import reuse_qualification as native
-    from products.inventory import git_regular_blob_bytes, read_regular_file_bytes, require_integer
+    from products.inventory import read_regular_file_bytes, require_integer
     history = validate_checkpoint_history(history)
     native.validate_completed_reuse_policy(current_policy)
     require_exact_keys(consumer, {"kind", "producer"}, "Historical discovery consumer")
     producer = validate_producer(consumer["producer"])
     if (consumer["kind"] != "ci" or producer["repository"] != native.REPOSITORY
-            or producer["event"] != "pull_request" or producer["pullRequest"] != 31
+            or producer["event"] != "pull_request" or producer["pullRequest"] not in OWNER_PULL_REQUESTS
             or producer["workflowPath"] != ".github/workflows/ci.yml"
             or history["consumerCommit"] != current_policy["consumerCommit"]
             or history["currentOwner"]["bootstrap"] != current_policy.get("sdkCompletion")):
@@ -2221,11 +2381,7 @@ def discover_historical_checkpoint(history, current_policy, *, root, consumer, t
         checkpoint_archive_identity(history["currentOwner"], _issuer_source,
             signer_commit=history["currentOwner"]["issuerCommit"], source_commit=producer["commit"],
             run_id=producer["runId"], run_attempt=producer["runAttempt"])
-    signer = current_policy["sdkCompletion"]["signerCommit"]
-    native._ensure_native_issuer_commit(root, signer, token)
-    baseline = load_canonical_json_bytes(git_regular_blob_bytes(root, signer,
-        native._sdk_completed_spec_path(root, signer), max_bytes=LIMIT))
-    retained = _current_checkpoint_baseline(baseline, root, producer["commit"], token)
+    retained = checkpoint_bootstrap_phases(current_policy["sdkCompletion"], root, producer["commit"], token)
     # The schema1 iOS parent is composed separately by the existing native reader.
     if len(retained) == sum(instance.product == "sdk" for instance in PHASE_INSTANCE_IDS) - 1:
         return None, None
@@ -2289,15 +2445,15 @@ def discover_historical_checkpoint(history, current_policy, *, root, consumer, t
         source = _collector_control_source(envelope["sourceCheckpoint"]["source"])
         output = {"kind": "sdk-checkpoint", "source": source, "subjectSha256": sha256_bytes(subject),
             "native": {"artifactId": artifact["id"], "artifactSha256": digest,
-                "runId": source["producer"]["runId"], "runAttempt": source["producer"]["runAttempt"],
+                "runId": key[0], "runAttempt": key[1],
                 "signerCommit": owner["issuerCommit"], "sourceCommit": source["producer"]["commit"]}}
         _, identity = checkpoint_selection(owner, output)
         if identity["artifactName"] != artifact["name"]:
             raise ValueError("Discovered checkpoint name differs from its exact source")
         if envelope["recipe"]["source"] != source:
             raise ValueError("Discovered checkpoint recipe changes its original source")
-        if (source["producer"]["runId"], source["producer"]["runAttempt"]) == (producer["runId"], producer["runAttempt"]):
-            if (source["producer"] != producer or owner != history["currentOwner"]
+        if key[:2] == (producer["runId"], producer["runAttempt"]):
+            if (identity["producer"] != producer or owner != history["currentOwner"]
                     or (_COLLECTED_WAVES[source["jobName"]], issuer_wave) not in _NATIVE_CHECKPOINT_EDGES):
                 raise ValueError("Current checkpoint discovery changes its registered native issuer edge")
         # Git/source metadata is only an untrusted selection hint here. A stale
@@ -2366,9 +2522,9 @@ def historical_checkpoint_consumer(history, selection, work, *, root, current_po
 
 @contextmanager
 def _historical_checkpoint_issuer(history, selection, work, *, root, current_policy, source, token,
-                                  _archive_bytes=None):
+                                  _archive_bytes=None, issuer=None):
     with _historical_checkpoint_scope(history, selection, work, root=root, current_policy=current_policy,
-            consumer={"kind": "ci", "producer": source["producer"]},
+            consumer={"kind": "ci", "producer": source["producer"] if issuer is None else issuer},
             job="sdk-checkpoint-" + str(_COLLECTED_WAVES[source["jobName"]]), token=token,
             _archive_bytes=_archive_bytes, _next_source=source) as witness:
         yield witness
@@ -2414,7 +2570,8 @@ def _historical_checkpoint_scope(history, selection, work, *, root, current_poli
     current_name = "product-validation / " + job
     if _next_source is not None:
         _next_source = load_canonical_json_bytes(canonical_json_bytes(_next_source))
-        if (_next_source["producer"] != producer or _COLLECTED_WAVES.get(_next_source["jobName"]) not in {4, 6, 7, 8, 17, 18}
+        products._same_run_state_consumer(consumer, _next_source["producer"])
+        if (_COLLECTED_WAVES.get(_next_source["jobName"]) not in {4, 6, 7, 8, 17, 18}
                 or job != "sdk-checkpoint-" + str(_COLLECTED_WAVES[_next_source["jobName"]])):
             raise ValueError("Historical predecessor requires its registered current native/JavaScript issuer")
         current_name = checkpoint_archive_identity(current_owner, _next_source,
@@ -2473,9 +2630,16 @@ def _historical_checkpoint_scope(history, selection, work, *, root, current_poli
                 _checkpoint_android_workflow_edges(*(git_regular_blob_bytes(root,
                     current_owner["collectorWorkflowSha"], path, max_bytes=1024 * 1024) for path in paths))
                 android_previous, android_ids = _android_checkpoint_forwarders(custody, current_observation, current_job,
-                    current_owner, token, metadata_worker=True)
+                    current_owner, token, metadata_worker=True, live_producer=producer)
             if _next_source is not None:
-                _, _, locator = observe_source(_next_source, token, _fresh_observation=current_observation)
+                if _next_source["producer"] == producer:
+                    _, _, locator = observe_source(_next_source, token, _fresh_observation=current_observation)
+                else:
+                    _, _, locator = observe_source(_next_source, token)
+                    _require_retained_job(current, locator["job"])
+                    if (current_job.get("run_attempt") != producer["runAttempt"]
+                            or current_job["started_at"] < run["run_started_at"]):
+                        raise ValueError("Historical issuer is not running in its claimed attempt")
                 collected = locator["job"]
                 if (collected["id"] in (current_job["id"], issuer["id"], source["jobId"])
                         or collected["id"] in android_ids
@@ -2507,7 +2671,7 @@ def _collector_control_source(source):
         "artifactSha256", "artifactBytes", "inventoryCommit", "referenceControlSha256"}, "Collector control source")
     producer = validate_producer(source["producer"])
     if (producer["repository"] != native.REPOSITORY or producer["event"] != "pull_request"
-            or producer["pullRequest"] != 31 or producer["workflowPath"] != ".github/workflows/ci.yml"
+            or producer["pullRequest"] not in OWNER_PULL_REQUESTS or producer["workflowPath"] != ".github/workflows/ci.yml"
             or type(source["jobName"]) is not str or source["jobName"] not in _COLLECTED_WAVES
             or source["inventoryCommit"] != producer["commit"]):
         raise ValueError("Collector controls require their exact registered source")
@@ -2534,7 +2698,7 @@ SUBSET_FAILURES = "runtime-state/wave-failures.json"
 def _successful_subset_controls(source, controls):
     """Failure diagnostics restrict claims; they never establish worker success."""
     wave = _COLLECTED_WAVES.get(source.get("jobName"))
-    families = {4: "native-package", 7: "native-validation", 8: "native-metadata"}
+    families = {4: "native-package", 7: "native-validation", 8: "native-metadata", 13: "core-validation"}
     if wave not in families or SUBSET_FAILURES not in controls:
         raise ValueError("Successful subset requires its exact native wave and failure partition")
     failure = require_exact_keys(controls[SUBSET_FAILURES], {"schemaVersion", "producer", "failedPhases"},

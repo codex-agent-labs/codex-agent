@@ -26,6 +26,7 @@ from products.sdk_facade_metadata_admission import FacadeMetadataAdmission
 from products.signing_isolation import require_no_signing_secret
 from products.toolchain import _properties
 from reuse import github_output
+from reuse_qualification import add_completed_frozen_argument, completed_frozen_options
 from sdk_core_metadata_same_campaign import held_same_campaign_core_metadata_policy
 from ci.sdk_core_metadata_history import verify_signed_original_core_context
 from sdk_facade_original_inputs import held_original_facade_metadata_policy
@@ -41,7 +42,7 @@ def with_core14(plan, discovery, before_state, after_state, metadata_receipt,
         expected_metadata_artifact_id=None, expected_metadata_artifact_sha256=None,
         replay_policy, original_context, trusted_workflow_sha, repository_root,
         android_runtime_archive, token, environ=None, destination=None,
-        sdk_apple_validation_policy=None, phase="binary", selected_state=None,
+        sdk_apple_validation_policy=None, completed_frozen=None, phase="binary", selected_state=None,
         sdk_inputs_artifact_id=None, sdk_inputs_artifact_sha256=None,
         binary_artifact_id=None, binary_artifact_sha256=None,
         binary_contract_evidence=None, binary_original_context=None,
@@ -145,7 +146,7 @@ def with_core14(plan, discovery, before_state, after_state, metadata_receipt,
             replay_policy=replay_policy, original_context=original_context,
             trusted_workflow_sha=trusted_workflow_sha, repository_root=root,
             environ=environment, token=token,
-            sdk_apple_validation_policy=sdk_apple_validation_policy)
+            sdk_apple_validation_policy=sdk_apple_validation_policy, completed_frozen=completed_frozen)
     with held as descriptor:
         selected = load_canonical_json_bytes(read_regular_file_bytes(
             descriptor, reject_symlink_parents=True))
@@ -169,7 +170,7 @@ def with_core14(plan, discovery, before_state, after_state, metadata_receipt,
         verified = product_reuse._verified_product_state(plan, discovery, phase_state,
             root, environment, tooling, sdk_original_workflow_sha=trusted_workflow_sha,
             sdk_apple_validation_policy=sdk_apple_validation_policy,
-            sdk_facade_metadata_admission=admission)
+            sdk_facade_metadata_admission=admission, completed_frozen=completed_frozen)
         if reused:
             metadata = verified.prior_by_instance.get(PhaseInstanceId("sdk", "sdk-core", "metadata", "common"))
             if (metadata is None or metadata["state"] != "reused" or
@@ -213,7 +214,7 @@ def with_core14(plan, discovery, before_state, after_state, metadata_receipt,
                 binary_original_job_name=binary_original_job_name,
                 android_runtime_archive=archive, sdk_validation_tooling=tooling,
                 sdk_apple_validation_policy=sdk_apple_validation_policy,
-                sdk_facade_metadata_admission=admission,
+                sdk_facade_metadata_admission=admission, completed_frozen=completed_frozen,
                 **({"retained_sdk_inputs_source": retained_sdk_inputs_source}
                    if retained_sdk_inputs_source is not None else {}))
         return sdk_maven_binary_workflow.execute(plan, discovery, after_state, destination,
@@ -222,7 +223,7 @@ def with_core14(plan, discovery, before_state, after_state, metadata_receipt,
             trusted_workflow_sha=trusted_workflow_sha,
             android_runtime_archive=archive, sdk_validation_tooling=tooling,
             sdk_apple_validation_policy=sdk_apple_validation_policy,
-            sdk_facade_metadata_admission=admission)
+            sdk_facade_metadata_admission=admission, completed_frozen=completed_frozen)
 
 
 def main(argv=None):
@@ -258,6 +259,7 @@ def main(argv=None):
                  "reused-context-keys-directory"):
         parser.add_argument("--" + name, type=Path)
     parser.add_argument("--reused-catalog-source", choices=("same-pr", "stable", "promoted-main"))
+    add_completed_frozen_argument(parser)
     arguments = vars(parser.parse_args(argv))
     mode = arguments.pop("mode")
     output = arguments.pop("github_output")
@@ -343,7 +345,8 @@ def main(argv=None):
             for name in ("reused_public_key", "reused_keyring",
                          "reused_keys_directory"):
                 arguments.pop(name)
-        ready = with_core14(**arguments, token=os.environ["GITHUB_TOKEN"], environ=os.environ)
+        with completed_frozen_options(arguments) as semantic:
+            ready = with_core14(**arguments, **semantic, token=os.environ["GITHUB_TOKEN"], environ=os.environ)
         if mode != "execute":
             rows = []
             if ready is not None:
@@ -353,6 +356,9 @@ def main(argv=None):
             github_output(output, {"sdk_matrix": canonical_json_bytes({"include": rows}).decode().strip(),
                 "sdk_workers_required": bool(rows)})
     except (OSError, ValueError, KeyError) as error:
+        from products.gradle_bootstrap import FetchExhausted
+        if isinstance(error, FetchExhausted) and os.environ.get("GITHUB_OUTPUT") and os.environ.get("BUILD_KEY"):
+            return error.report()
         parser.error(str(error))
     return 0
 

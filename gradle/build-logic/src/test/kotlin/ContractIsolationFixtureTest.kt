@@ -380,7 +380,7 @@ class ContractIsolationFixtureTest {
             // Populate only declared dependency files; the acceptance build below remains offline.
             val result = GradleRunner.create().withProjectDir(fixture).withArguments(
                 "provisionContractFixtureDependencies", "--init-script", init.absolutePath,
-                "--gradle-user-home", gradleUserHome, "-Pkotlin.daemon.jvmargs=-Xmx2g",
+                "--gradle-user-home", gradleUserHome, "--offline", "-Pkotlin.daemon.jvmargs=-Xmx2g",
                 "--no-configuration-cache", "--stacktrace",
             ).build()
             assertEquals(TaskOutcome.SUCCESS, result.task(":provisionContractFixtureDependencies")?.outcome)

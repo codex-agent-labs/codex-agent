@@ -1,5 +1,6 @@
 """Check the Android Maven composite's pre-setup boundary and shell routing."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -73,6 +74,22 @@ class AndroidMavenWorkerActionTest(unittest.TestCase):
             for name in ("BINARY_ORIGINAL_WORKFLOW_PATH", "BINARY_ORIGINAL_JOB_NAME"):
                 self.assertIn(f"'{name}': os.environ['{name}']", script)
 
+    def test_identity_reads_plan_with_its_own_imports_before_setup(self):
+        source = self.script("id: identity").split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(sys, "path", [str(ROOT / "ci"), *sys.path]), \
+                patch("native_wrappers.host_classifier", return_value="linux-x64"):
+            plan = Path(temporary).resolve() / "impact-plan.json"
+            plan.write_text(json.dumps({"validationTree": "b" * 40}, indent=2))
+            for phase in ("binary", "package"):
+                row = dict(product="sdk", component="sdk-android", phase=phase, target="android",
+                           buildKey=KEY, runner="ubuntu-24.04", runnerOs="Linux", runnerArch="X64")
+                env = dict(PLAN=str(plan), TREE="c" * 40, PHASE=phase, BUILD_KEY=KEY,
+                           REQUIRED="true", MATRIX=json.dumps({"include": [row]}))
+                with self.subTest(phase=phase), patch.dict(os.environ, env, clear=True), \
+                        self.assertRaisesRegex(ValueError, "source tree differs from the authenticated plan"):
+                    exec(compile(source, "android-maven-identity", "exec"), {})
+
     def test_binary_original_context_and_upload_outputs_require_success(self):
         self.assertLess(self.action.index("- id: identity"), self.action.index("- id: context"))
         self.assertLess(self.action.index("- id: context"), self.action.index("uses: ./.github/actions/setup-kmp"))
@@ -118,7 +135,7 @@ class AndroidMavenWorkerActionTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "canonical original path"):
                     exec(compile(source, "android-context", "exec"), {})
 
-    def run_execution(self, phase, *, bad_digest=False, reused=False):
+    def run_execution(self, phase, *, bad_digest=False, reused=False, retained_source=""):
         with tempfile.TemporaryDirectory(prefix="android-maven-action-", dir=ROOT / "build") as temporary:
             root = Path(temporary)
             binary = root / "bin"
@@ -196,6 +213,7 @@ class AndroidMavenWorkerActionTest(unittest.TestCase):
                 **reused_inputs,
                 "ARCHIVE_SHA256": actual_digest if not bad_digest else KEY,
                 "POLICY_SHA256": sha256_bytes(canonical_json_bytes(pins)),
+                "CODEX_AGENT_RETAINED_SDK_INPUTS_SOURCE": retained_source,
                 "SDK_INPUTS_ID": "71", "SDK_INPUTS_SHA256": KEY,
                 "BINARY_ARTIFACT_ID": "72", "BINARY_ARTIFACT_SHA256": KEY,
                 "BINARY_CONTRACT_EVIDENCE": str(contract) if phase == "package" else "",
@@ -306,8 +324,13 @@ class AndroidMavenWorkerActionTest(unittest.TestCase):
             recorder.write_text("#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$RECORDED_ARGS\"\n")
             recorder.chmod(0o700)
             record = root / "args"
+            original = root / "build/sdk-android-core14-plan/impact-plan.json"
+            original.parent.mkdir(parents=True)
+            original.write_bytes(b"plan")
+            plan = root / "caller-plan"
+            plan.write_bytes(original.read_bytes())
             common = {**os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"],
-                "RECORDED_ARGS": str(record), "ARTIFACT_ID": "71",
+                "PLAN": str(plan), "RECORDED_ARGS": str(record), "ARTIFACT_ID": "71",
                 "ARTIFACT_SHA256": KEY, "TRUSTED_WORKFLOW_SHA": "c" * 40,
                 "GITHUB_WORKSPACE": str(root), "GITHUB_OUTPUT": str(root / "output")}
             for marker in ("id: before", "id: core14", "id: selected"):
@@ -320,6 +343,14 @@ class AndroidMavenWorkerActionTest(unittest.TestCase):
                             capture_output=True, text=True, check=False)
                         self.assertEqual(0, result.returncode, result.stderr)
                         args = record.read_bytes().decode().split("\0")[:-1]
+                        from sdk_facade_original_inputs import held_fresh_facade_metadata_policy
+                        with patch("sdk_facade_original_inputs._fresh_policy_sources",
+                                side_effect=ValueError("checking policy sources")), \
+                                self.assertRaisesRegex(ValueError, "checking policy sources"):
+                            with held_fresh_facade_metadata_policy(root / args[args.index("--plan") + 1],
+                                    binary, binary, expected_build_key=KEY, replay_policy={"plan": str(plan)},
+                                    trusted_workflow_sha="c" * 40, repository_root=root, environ={}, token="offline"):
+                                self.fail("unexpected admission")
                         self.assertEqual(state, args[args.index("--state-wave") + 1])
                         if sdk:
                             self.assertEqual(sdk, args[args.index("--sdk-state-wave") + 1])
@@ -332,6 +363,11 @@ class AndroidMavenWorkerActionTest(unittest.TestCase):
                 capture_output=True, text=True, check=False)
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertNotIn("--sdk-state-wave", record.read_bytes().decode().split("\0"))
+
+            original.write_bytes(b"different plan")
+            changed = subprocess.run([self.shell, "-c", self.script("id: before")], cwd=root,
+                env=environment, capture_output=True, check=False)
+            self.assertNotEqual(0, changed.returncode)
 
     def test_binary_and_package_pass_only_their_fixed_original_inputs(self):
         for phase in ("binary", "package"):
@@ -359,6 +395,19 @@ class AndroidMavenWorkerActionTest(unittest.TestCase):
                                  "--binary-original-workflow-path", "--binary-original-job-name",
                                  "--trusted-workflow-sha", "--keyring", "--keys-directory"):
                         self.assertIn(flag, args)
+
+    def test_only_package_execution_forwards_a_nonempty_retained_source(self):
+        pin = "/runner temp/original sdk.json"
+        flag = "--retained-sdk-inputs-source"
+        for phase, source in (("package", pin), ("package", ""), ("binary", pin)):
+            with self.subTest(phase=phase, source=source):
+                result, args = self.run_execution(phase, retained_source=source)
+                self.assertEqual(0, result.returncode, result.stderr)
+                if phase == "package" and source:
+                    self.assertIn(flag, args)
+                    self.assertEqual(source, args[args.index(flag) + 1])
+                else:
+                    self.assertNotIn(flag, args)
 
     def test_archive_mutation_before_execution_fails_without_controller(self):
         result, args = self.run_execution("package", bad_digest=True)

@@ -12,6 +12,12 @@ on:
       artifactName:
         required: true
         type: string
+      artifactId:
+        default: ''
+        type: string
+      planArtifactId:
+        default: ''
+        type: string
       planArtifact:
         required: true
         type: string
@@ -24,10 +30,10 @@ on:
         required: false
     outputs:
       trusted_source_commit:
-        description: Exact protected main commit used for Firebase execution.
+        description: Exact approved publication source commit used for Firebase execution.
         value: ${{ jobs.firebase-arm64-runtime.outputs.trusted_source_commit }}
       trusted_source_tree:
-        description: Exact protected main tree used for Firebase execution.
+        description: Exact approved publication source tree used for Firebase execution.
         value: ${{ jobs.firebase-arm64-runtime.outputs.trusted_source_tree }}
       protected_android_authority:
         description: Independently resolved executable source and protected workflow identity.
@@ -46,6 +52,7 @@ jobs:
     outputs:
       trusted_source_commit: ${{ steps.trusted-source.outputs.commit }}
       trusted_source_tree: ${{ steps.trusted-source.outputs.tree }}
+      raw_artifact_id: ${{ steps.upload-artifact-1.outcome == 'success' && steps.upload-artifact-1.outputs.artifact-id || steps.upload-artifact-1-retry.outputs.artifact-id }}
       candidate_tree: ${{ steps.candidate.outputs.tree }}
       protected_android_authority: ${{ steps.authority.outputs.policy }}
     env:
@@ -54,6 +61,8 @@ jobs:
       - name: Validate trusted pre-merge identity
         id: candidate
         env:
+          ARTIFACT_ID: ${{ inputs.artifactId }}
+          PLAN_ARTIFACT_ID: ${{ inputs.planArtifactId }}
           ARTIFACT_NAME: ${{ inputs.artifactName }}
           PLAN_ARTIFACT: ${{ inputs.planArtifact }}
           CANDIDATE_COMMIT: ${{ inputs.candidateCommit }}
@@ -70,6 +79,8 @@ jobs:
           [[ "$PLAN_ARTIFACT" =~ ^codex-agent-ci-plan-[0-9a-f]{40}$ ]]
           tree=${PLAN_ARTIFACT#codex-agent-ci-plan-}
           if [ "$APK_CONSUMER" = true ]; then
+            [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+            [[ "$PLAN_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
             test "$ARTIFACT_NAME" = "codex-agent-sdk-android-apk-$tree"
           else
             test "$APK_CONSUMER" = false
@@ -81,11 +92,13 @@ jobs:
           [[ "$GITHUB_EVENT_NAME" = pull_request || "$GITHUB_EVENT_NAME" = merge_group || "$GITHUB_EVENT_NAME" = workflow_dispatch ]]
           [[ "$GITHUB_EVENT_NAME" = merge_group || "$GITHUB_EVENT_NAME" = workflow_dispatch || "$PR_REMOTE_FINAL" = true ]]
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            environment=$(curl --fail --silent --show-error \
+            response=$(mktemp)
+            trap 'rm -f "$response"' EXIT
+            curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-max-time 600 --max-time 60 --output "$response" \
               --header 'Accept: application/vnd.github+json' \
               --header "Authorization: Bearer $GH_TOKEN" \
               --header 'X-GitHub-Api-Version: 2022-11-28' \
-              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/product-attestation")
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/product-attestation"
             jq -e '
               .name == "product-attestation" and
               .can_admins_bypass == false and
@@ -95,21 +108,20 @@ jobs:
               } and
               any(.protection_rules[]?; .type == "required_reviewers" and (.reviewers | length) > 0) and
               any(.protection_rules[]?; .type == "branch_policy")
-            ' <<<"$environment" >/dev/null
-            policies=$(curl --fail --silent --show-error \
+            ' "$response" >/dev/null
+            curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-max-time 600 --max-time 60 --output "$response" \
               --header 'Accept: application/vnd.github+json' \
               --header "Authorization: Bearer $GH_TOKEN" \
               --header 'X-GitHub-Api-Version: 2022-11-28' \
-              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/product-attestation/deployment-branch-policies")
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/product-attestation/deployment-branch-policies"
             jq -e '.total_count > 0 and (.branch_policies | length) == .total_count' \
-              <<<"$policies" >/dev/null
+              "$response" >/dev/null
           fi
           test -n "$GOOGLE_CLOUD_PROJECT"
           test -n "$WORKLOAD_IDENTITY_PROVIDER"
           test -n "$GOOGLE_SERVICE_ACCOUNT"
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
       - id: publication
-        if: inputs.apkConsumer
         uses: codex-agent-labs/codex-agent/.github/actions/resolve-product-publication@reuse-authority
         with:
           native-workflow-sha: ${{ fromJSON(toJSON(job)).workflow_sha }}
@@ -120,29 +132,27 @@ jobs:
         id: trusted-source
         env:
           GH_TOKEN: ${{ github.token }}
-          APK_CONSUMER: ${{ inputs.apkConsumer }}
           PUBLISHED_SOURCE: ${{ steps.publication.outputs.source-sha }}
+          PUBLISHER_SHA: ${{ steps.publication.outputs.publisher-sha }}
+          NATIVE_SHA: ${{ fromJSON(toJSON(job)).workflow_sha }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ "$APK_CONSUMER" = true ]; then
-            commit="$PUBLISHED_SOURCE"
-          else
-            test "$APK_CONSUMER" = false
-            reference=$(curl --fail --silent --show-error \
-              --header 'Accept: application/vnd.github+json' \
-              --header "Authorization: Bearer $GH_TOKEN" \
-              --header 'X-GitHub-Api-Version: 2022-11-28' \
-              "$GITHUB_API_URL/repos/codex-agent-labs/codex-agent/git/ref/heads/main")
-            commit=$(jq -er 'select(.ref == "refs/heads/main" and .object.type == "commit") | .object.sha' <<<"$reference")
-          fi
+          # Both modes run the reviewed publication source: the protected publisher that supplies this
+          # workflow also names the source it approved. Main HEAD would judge a candidate that changes the
+          # product-to-legacy projection with the projection it replaces (S34/S63, D42).
+          [[ "$PUBLISHER_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$PUBLISHER_SHA" = "$NATIVE_SHA"
+          commit="$PUBLISHED_SOURCE"
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-          object=$(curl --fail --silent --show-error \
+          response=$(mktemp)
+          trap 'rm -f "$response"' EXIT
+          curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-max-time 600 --max-time 60 --output "$response" \
             --header 'Accept: application/vnd.github+json' \
             --header "Authorization: Bearer $GH_TOKEN" \
             --header 'X-GitHub-Api-Version: 2022-11-28' \
-            "$GITHUB_API_URL/repos/codex-agent-labs/codex-agent/git/commits/$commit")
-          tree=$(jq -er --arg commit "$commit" 'select(.sha == $commit) | .tree.sha' <<<"$object")
+            "$GITHUB_API_URL/repos/codex-agent-labs/codex-agent/git/commits/$commit"
+          tree=$(jq -er --arg commit "$commit" 'select(.sha == $commit) | .tree.sha' "$response")
           [[ "$tree" =~ ^[0-9a-f]{40}$ ]]
           printf 'commit=%s\ntree=%s\n' "$commit" "$tree" >> "$GITHUB_OUTPUT"
       - id: authority
@@ -166,7 +176,21 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write('policy<<ANDROID_AUTHORITY\n' + json.dumps(value, sort_keys=True, separators=(',', ':')) + '\n\nANDROID_AUTHORITY\n')
           PY
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-1
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ steps.trusted-source.outputs.commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-1 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-1-retry
+        if: ${{ !cancelled() && steps.checkout-1.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ steps.trusted-source.outputs.commit }}
@@ -181,13 +205,17 @@ jobs:
         with:
           run-id: ${{ inputs.ciRunId }}
           github-token: ${{ github.token }}
-          name: ${{ inputs.planArtifact }}
+          name: ${{ !inputs.planArtifactId && inputs.planArtifact || '' }}
+          artifact-ids: ${{ inputs.planArtifactId }}
+          merge-multiple: true
           path: build/ci/plan
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           run-id: ${{ inputs.ciRunId }}
           github-token: ${{ github.token }}
-          name: ${{ inputs.artifactName }}
+          name: ${{ !inputs.artifactId && inputs.artifactName || '' }}
+          artifact-ids: ${{ inputs.artifactId }}
+          merge-multiple: true
           path: build/ci/android
       - id: evidence
         if: '!inputs.apkConsumer'
@@ -267,20 +295,31 @@ jobs:
           import json
           import os
           import sys
-          from http.client import HTTPSConnection
+          import time
+          from http.client import HTTPSConnection, IncompleteRead
           from pathlib import Path
+          from socket import gaierror
           from urllib.parse import quote, urlsplit
 
           path = f"/v1/projects/{quote(sys.argv[3], safe='')}/testMatrices/{quote(sys.argv[2], safe='')}"
-          connection = HTTPSConnection("testing.googleapis.com", timeout=30)
-          try:
-              connection.request("GET", path, headers={"Authorization": f"Bearer {os.environ['FIREBASE_ACCESS_TOKEN']}"})
-              response = connection.getresponse()
-              raw = response.read()
-              if response.status != 200:
-                  raise SystemExit(f"Testing API returned HTTP {response.status}")
-          finally:
-              connection.close()
+          # Repeat only the read of the submitted matrix, never the device test.
+          for delay in (5, 30, None):
+              connection = HTTPSConnection("testing.googleapis.com", timeout=30)
+              try:
+                  connection.request("GET", path, headers={"Authorization": f"Bearer {os.environ['FIREBASE_ACCESS_TOKEN']}"})
+                  response = connection.getresponse()
+                  if response.status != 200:
+                      if delay is None or response.status not in (429, 500, 502, 503, 504):
+                          raise SystemExit(f"Testing API returned HTTP {response.status}")
+                  else:
+                      raw = response.read()
+                      break
+              except (gaierror, ConnectionError, TimeoutError, IncompleteRead):
+                  if delay is None:
+                      raise
+              finally:
+                  connection.close()
+              time.sleep(delay)
           Path(sys.argv[1]).write_bytes(raw)
           matrix = json.loads(raw)
           if matrix.get("testMatrixId") != sys.argv[2] or matrix.get("projectId") != sys.argv[3]:
@@ -303,7 +342,25 @@ jobs:
           mkdir -p build/ci/firebase/results
           cp "${{ steps.firebase.outputs.matrix }}" build/ci/firebase/matrix.json
           cp -R "${{ steps.firebase.outputs.results }}/." build/ci/firebase/results/
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-1
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: false
+          name: codex-agent-ci-android-firebase-${{ inputs.candidateCommit }}
+          path: build/ci/firebase
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-1 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-1-retry
+        if: ${{ !cancelled() && steps.upload-artifact-1.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
           overwrite: false
@@ -320,15 +377,31 @@ jobs:
       actions: read
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout-2
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.firebase-arm64-runtime.outputs.trusted_source_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-2 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-2-retry
+        if: ${{ !cancelled() && steps.checkout-2.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.firebase-arm64-runtime.outputs.trusted_source_commit }}
       - name: Verify the same trusted checkout before executing its helpers
         env:
+          RAW_ID: ${{ needs.firebase-arm64-runtime.outputs.raw_artifact_id }}
           SOURCE_COMMIT: ${{ needs.firebase-arm64-runtime.outputs.trusted_source_commit }}
           SOURCE_TREE: ${{ needs.firebase-arm64-runtime.outputs.trusted_source_tree }}
         run: |
+          [[ "$RAW_ID" =~ ^[1-9][0-9]*$ ]]
           [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
           [[ "$SOURCE_TREE" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
@@ -337,19 +410,24 @@ jobs:
         with:
           run-id: ${{ inputs.ciRunId }}
           github-token: ${{ github.token }}
-          name: ${{ inputs.planArtifact }}
+          name: ${{ !inputs.planArtifactId && inputs.planArtifact || '' }}
+          artifact-ids: ${{ inputs.planArtifactId }}
+          merge-multiple: true
           path: build/ci/plan
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           run-id: ${{ inputs.ciRunId }}
           github-token: ${{ github.token }}
-          name: ${{ inputs.artifactName }}
+          name: ${{ !inputs.artifactId && inputs.artifactName || '' }}
+          artifact-ids: ${{ inputs.artifactId }}
+          merge-multiple: true
           path: build/ci/android
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           run-id: ${{ inputs.ciRunId }}
           github-token: ${{ github.token }}
-          name: codex-agent-ci-android-firebase-${{ inputs.candidateCommit }}
+          artifact-ids: ${{ needs.firebase-arm64-runtime.outputs.raw_artifact_id }}
+          merge-multiple: true
           path: build/ci/firebase
       - name: Require the exact protected submission before attaching results
         env:
@@ -376,7 +454,7 @@ jobs:
           packages: platform-tools
       - name: Record evidence against the exact Android lane bytes
         run: >-
-          ./gradlew :tooling:android-runtime-evidence:recordFirebaseAndroidRuntimeEvidence
+          python3 -B .github/actions/run-ci-lane/gradle_retry.py --prefetch-on-refusal ./gradlew :tooling:android-runtime-evidence:recordFirebaseAndroidRuntimeEvidence
           -PcodexAgent.candidateCommit=${{ inputs.candidateCommit }}
           -PcodexAgent.firebaseMatrixFile="$PWD/build/ci/firebase/matrix.json"
           -PcodexAgent.firebaseResultsDirectory="$PWD/build/ci/firebase/results"
@@ -402,7 +480,25 @@ jobs:
           --plan build/ci/plan/impact-plan.json
           --source tooling/android-runtime-evidence/build/reports/firebase-android-runtime-evidence
           --destination build/ci/android-final
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - id: upload-artifact-2
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          overwrite: ${{ !inputs.apkConsumer }}
+          name: ${{ format('codex-agent-ci-android-{0}', needs.firebase-arm64-runtime.outputs.candidate_tree) }}
+          path: ${{ inputs.apkConsumer && 'build/ci/android-final' || 'build/ci/android' }}
+          compression-level: 0
+          retention-days: 90
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-artifact-2 failed; retrying in 30s'
+          sleep 30
+      - id: upload-artifact-2-retry
+        if: ${{ !cancelled() && steps.upload-artifact-2.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
           overwrite: ${{ !inputs.apkConsumer }}

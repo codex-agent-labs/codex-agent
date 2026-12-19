@@ -573,6 +573,48 @@ class ContractProductResumeTest(unittest.TestCase):
                     trusted_workflow_sha='a' * 40, token='fixture')
             self.assertFalse((self.scratch / 'corrupt-result.zip').exists())
 
+    def test_checkpoint_replay_of_retained_product_resume_uses_live_witness(self):
+        import completed_sdk_reuse as checkpoints
+        from types import SimpleNamespace
+        cap, discovery = self.completed_contract_fixture()
+        controls, release = self.scratch / 'controls', self.scratch / 'release'
+        result = self.scratch / 'native-resume'
+        with self.control_seams(), mock.patch('sdk_ios_binary_recovery.capture_completed_ios_binary', return_value=[]):
+            adapter.prepare_contract_resume_controls(self.plan_path, discovery, self.state, controls,
+                completed_frozen=cap, repository_root=self.repository, environ=self.environment)
+            adapter.prepare_contract_release_controls(self.handoff, release)
+            plan = controls / 'plan/impact-plan.json'
+            adapter.resume_products(plan, controls / 'plan/product-reuse', controls / 'state',
+                release / 'contract-input', result, self.scratch / 'native-output',
+                completed_frozen=cap, repository_root=self.repository, environ=self.environment,
+                routing_output=True, sdk_original_workflow_sha='c' * 40)
+            current = dict(self.environment, GITHUB_RUN_ATTEMPT='3', GITHUB_TOKEN='fixture')
+            live = adapter._consumer(self.plan, current)
+            cap._checkpoint = checkpoints._CheckpointConsumer(live, {'envelope': {}, 'sourceArtifact': {}},
+                SimpleNamespace(_raw=b'active'), 'fixture', (), checkpoints._CHECKPOINT_CONSUMER)
+
+            def replay():
+                return adapter._verified_product_state(plan, result, result, self.repository, current, None,
+                    completed_frozen=cap, sdk_original_workflow_sha='c' * 40)
+
+            with mock.patch.object(adapter, '_observe_ci_producer_jobs') as observe:
+                with self.assertRaisesRegex(ValueError, 'another consumer'):
+                    cap.check_consumer(adapter._consumer(self.plan, self.environment))
+                with self.subTest(path='contract and state carriers'):
+                    self.assertEqual(live, replay().consumer)
+                    self.assertEqual({'state': self.producer}, observe.call_args.args[0])
+                # The earlier Runtime guard was the first refusal in 108.
+                (result / 'prior-failed-runtime/jvm/binary/jvm').mkdir(parents=True)
+                receipt = {'trustDomain': 'development', 'producer': dict(self.producer, runId=6)}
+                with mock.patch.object(adapter, 'verify_phase_shard', return_value={'receipt': receipt}), \
+                        mock.patch.object(type(cap), 'pins_receipt', return_value=True), \
+                        mock.patch.object(adapter, '_original_ci_run', side_effect=RuntimeError('original API')):
+                    with self.subTest(path='pinned Runtime'), self.assertRaisesRegex(RuntimeError, 'original API'):
+                        replay()
+                    receipt['producer'] = self.producer
+                    with self.assertRaisesRegex(ValueError, 'not earlier'):
+                        replay()
+
     def test_native_contract_controls_replay_identical_keys_without_product_bodies(self):
         cap, discovery = self.completed_contract_fixture()
         controls, release = self.scratch / 'controls', self.scratch / 'release'

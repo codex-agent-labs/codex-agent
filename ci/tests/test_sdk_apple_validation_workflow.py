@@ -9,6 +9,7 @@ import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,7 +19,7 @@ JOBS = ("sdk-native-result", "sdk-ios-validation-native", *MATRICES, "sdk-collec
 
 class SdkAppleValidationWorkflowTest(unittest.TestCase):
     def setUp(self):
-        self.source = (ROOT / ".github/workflows/product-validation.yml").read_text()
+        self.source = collapse((ROOT / ".github/workflows/product-validation.yml").read_text())
 
     def job(self, name):
         matches = re.findall(rf"(?ms)^  {re.escape(name)}:\n.*?(?=^  [a-z][a-z0-9-]*:|\Z)", self.source)
@@ -225,7 +226,9 @@ class SdkAppleValidationWorkflowTest(unittest.TestCase):
 
     def test_terminal_executes_selector_after_all_matrices_and_never_fabricates_output(self):
         job = self.job("sdk-ios-validation-result")
-        expected_jobs = {"plan", "sdk-native-result", "sdk-ios-validation-native", "sdk-ios-validation-outcome", *MATRICES, "sdk-collect-9"}
+        expected_jobs = {"plan", "sdk-native-result", "sdk-ios-validation-native", "sdk-ios-validation-outcome", *MATRICES, "sdk-collect-9",
+                         # The selector waits for both repeats of a worker GitHub never gave a machine.
+                         "sdk-ios-validation-retry-1", "sdk-ios-validation-retry-2"}
         self.assertEqual(expected_jobs, self.needs(job))
         self.assertNotIn("sdk_workers_required", self.condition(job))
         for name in ("artifact_id", "artifact_digest", "state_wave", "sdk_state_wave"):

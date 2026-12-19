@@ -204,6 +204,50 @@ class OriginalFacadeInputsTest(unittest.TestCase):
             patch.object(inputs, "fresh_metadata_arguments", side_effect=arguments),
             patch.object(inputs, "verified_facade_metadata_inputs", side_effect=verified))
 
+    def test_relay_binds_original_execution_to_current_matrix_job_and_child(self):
+        import sdk_apple_upload_locator as relay
+        consumer = dict(self.producer, runAttempt=3)
+        sha = "d" * 40
+
+        def observe(producers, *, jobs_by_phase, trusted_workflows_by_phase, build_keys_by_phase, token):
+            phase, = producers
+            n = producers[phase]["runAttempt"]
+            seen.append((n, jobs_by_phase[phase], trusted_workflows_by_phase[phase], build_keys_by_phase[phase]))
+            run = dict(id=consumer["runId"], head_sha=consumer["commit"], run_attempt=n,
+                       run_started_at=f"2026-12-17T0{n}:00:00Z")
+            job = dict(id=100+n, run_id=run["id"], head_sha=run["head_sha"], run_attempt=n,
+                       name=f"{jobs_by_phase[phase]} ({build_keys_by_phase[phase]}, ...",
+                       status="completed", conclusion="success", started_at="2026-12-17T01:01:00Z",
+                       completed_at="2026-12-17T01:10:00Z")
+            if n == 3:
+                job.update(change)
+            return [dict(run=run, jobs=[job])]
+
+        cases = [("core", "validation", target) for target in SDK_FACADE_TARGETS]
+        cases.extend([("core", "metadata", "common"), ("android", "validation", "android"),
+                      ("android", "metadata", "android")])
+        with patch.object(relay.products, "_observe_ci_producer_jobs", side_effect=observe):
+            for kind, phase, target in cases:
+                seen, change = [], {}
+                receipt = dict(load_canonical_json_bytes(self.paths["common"].read_bytes()),
+                               component="sdk-"+kind, phase=phase, target=target)
+                stem = f"sdk-{kind}-{phase}"
+                child = f"sdk-{kind}-validation" if phase == "validation" else stem + "-validation"
+                job = f"product-validation / {stem}-{'wave' if kind == 'core' else 'result'} / {stem}-{target}"
+                with self.subTest(job=job):
+                    self.assertTrue(inputs._same_campaign_original(receipt, consumer, sha, "token"))
+                    self.assertEqual([(n, job, {"path": f".github/workflows/{child}.yml", "sha": sha},
+                                       receipt["buildKey"]) for n in (3, 2, 1)], seen)
+            for change in (dict(conclusion="failure"), dict(started_at="2026-12-17T03:01:00Z",
+                                                           completed_at="2026-12-17T03:10:00Z"),
+                           dict(started_at="2026-12-17T01:00:01Z"), dict(name="different")):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    inputs._same_campaign_original(receipt, consumer, sha, "token")
+            for changed in (dict(tree="a"*40), dict(commit="b"*40), dict(runAttempt=4)):
+                with self.subTest(changed=changed), self.assertRaises(ValueError):
+                    inputs._same_campaign_original(dict(receipt, producer=dict(self.producer, **changed)),
+                                                   consumer, sha, "token")
+
     def test_fresh_descriptor_uses_elected_eleven_without_metadata_receipt(self):
         with ExitStack() as stack:
             for mock in self.fresh_mocks():
@@ -216,6 +260,58 @@ class OriginalFacadeInputsTest(unittest.TestCase):
                     Path(value["evidenceRoot"]).iterdir()})
                 self.assertEqual(11, len([event for event in self.events if event[0] == "capture"]))
         self.assertFalse(descriptor.exists())
+
+    def test_fresh_metadata_after_qualified_13_holds_captures_for_android_and_checks_pins(self):
+        with ExitStack() as stack:
+            for mocked in self.fresh_mocks():
+                stack.enter_context(mocked)
+            elected = inputs.product_reuse._verified_product_state.return_value
+            elected.consumer = {"producer": self.producer}
+            native = {inputs.PhaseInstanceId("sdk", "sdk-core", "validation", target):
+                      {"receiptBytes": self.paths[target].read_bytes()} for target in SDK_FACADE_TARGETS}
+            elected.prior_by_instance = {identity: identity for identity in native}
+            stack.enter_context(patch.object(inputs, "_qualified_predecessors", return_value=native))
+            def observe(identity, **kwargs):
+                return None, {"id": 701 + len(self.events), "digest": sha256_bytes(identity.target.encode())}, None
+            completed = SimpleNamespace(observe_extended_sdk=observe)
+            with self.fresh_call(completed_frozen=completed) as descriptor:
+                doc = load_canonical_json_bytes(descriptor.read_bytes())
+                for target, row in doc["policy"]["validations"].items():
+                    self.assertEqual(Path(doc["evidenceRoot"]) / target, Path(row["captureRoot"]))
+                    self.assertNotIn("artifactId", row)
+                verified = inputs.verified_facade_metadata_inputs.call_args.kwargs["validations"]
+                self.assertTrue(all("artifactId" in row and "captureRoot" not in row for row in verified.values()))
+            completed.observe_extended_sdk = lambda *a, **kw: (None, {"id": 1, "digest": sha256_bytes(b"x")}, None)
+            with self.assertRaisesRegex(ValueError, "qualified original"):
+                with self.fresh_call(completed_frozen=completed):
+                    self.fail("mismatched upload accepted")
+
+    def test_fresh_private_snapshots_close_before_downstream_replay_but_captures_remain_held(self):
+        with ExitStack() as stack:
+            for mocked in self.fresh_mocks():
+                stack.enter_context(mocked)
+            reader = inputs.verified_facade_metadata_inputs
+            verify = reader.side_effect
+            closed = []
+
+            @contextmanager
+            def tracked(**kwargs):
+                with verify(**kwargs) as originals:
+                    yield originals
+                closed.append(True)
+                if len(closed) == 2:
+                    raise ValueError("snapshot exit failed")
+
+            reader.side_effect = tracked
+            with self.assertRaisesRegex(ValueError, "carriers or descriptor changed"):
+                with self.fresh_call() as descriptor:
+                    self.assertEqual([True], closed)
+                    captures = Path(load_canonical_json_bytes(descriptor.read_bytes())["evidenceRoot"])
+                    self.assertEqual(set(SDK_FACADE_TARGETS), {p.name for p in captures.iterdir()})
+                    (captures / "jvm" / "changed").write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "snapshot exit failed"):
+                with self.fresh_call():
+                    self.fail("published before clean exit")
 
     def test_controller_acquisition_holds_full_captures_without_duplicate_semantic_replay(self):
         with ExitStack() as stack:
@@ -314,6 +410,13 @@ class OriginalFacadeInputsTest(unittest.TestCase):
                     stack.enter_context(patch.object(inputs, "capture_sdk_facade_validation_upload", side_effect=capture))
                     with (self.fresh_call() if fresh else self.call()):
                         pass
+            # A collected extension (schema 4) names its originals the same way.
+            for schema, selected in ((2, True), (3, True), (4, True), (1, False), (5, False)):
+                with self.subTest(schema=schema):
+                    spec["schemaVersion"] = schema
+                    origin = inputs._retained_validation_origin(raw, self.producer)
+                    self.assertEqual(123 if selected else None, origin and origin["artifact_id"])
+            spec["schemaVersion"] = 4
             spec["completedPhases"][0]["receiptSha256"] = "sha256:" + "0" * 64
             with self.assertRaisesRegex(ValueError, "exact selected receipt"):
                 inputs._retained_validation_origin(raw, self.producer)

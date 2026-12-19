@@ -75,7 +75,8 @@ def _held_core_metadata_policy(plan, discovery, before_state, after_state,
     current = product_reuse._validate_plan(Path(plan), root)
     consumer = product_reuse._consumer(current, environ)["producer"]
     metadata_workflow = trusted_workflow_sha
-    if receipt["producer"] != consumer:
+    from ci.sdk_facade_original_inputs import _same_campaign_original
+    if not _same_campaign_original(receipt, consumer, trusted_workflow_sha, token):
         origin = retained_core_origin("metadata", expected_build_key, consumer)
         if (origin is None or origin.get("producer") != receipt["producer"]
                 or origin.get("artifact_id") != expected_artifact_id
@@ -202,6 +203,46 @@ def held_core_metadata_collection_policy(plan, discovery, before_state, metadata
     with _held_core_metadata_policy(plan, discovery, before_state, None,
             metadata_receipt_path, **arguments) as descriptor:
         yield descriptor
+
+
+@contextmanager
+def held_downstream_admission(replay, plan, tooling_path, *, trusted_workflow_sha, repository_root,
+        environ, token, sdk_validation_tooling, sdk_apple_validation_policy=None, completed_frozen=None):
+    """Re-elect Core from its original parent and hold the wave 14 gate through full replay."""
+    root = Path(repository_root or Path(__file__).resolve().parents[1]).resolve(strict=True)
+    plan = Path(plan).absolute()
+    selection = require_exact_keys(load_canonical_json_bytes((replay + "\n").encode()),
+        {"parent", "caller"}, "Core metadata replay")
+    parent = require_exact_keys(selection["parent"], {"artifactId", "artifactSha256", "stateWave",
+        "sdkStateWave"}, "Core metadata parent")
+    caller = selection["caller"]
+    if "toolingPolicy" in caller or tooling_path is None:
+        raise ValueError("Core replay requires independent current tooling")
+    arguments = dict(repository_root=root, environ=environ, token=token,
+        trusted_workflow_sha=trusted_workflow_sha, completed_frozen=completed_frozen)
+    with tempfile.TemporaryDirectory(prefix="core-replay-", dir=root) as local, \
+            tempfile.TemporaryDirectory(prefix="core-caller-") as outside:
+        capture, collection = Path(local) / "capture", Path(local) / "collection"
+        product_reuse.capture_runtime_resume_upload(plan, capture, artifact_id=parent["artifactId"],
+            artifact_sha256=parent["artifactSha256"], state_wave=parent["stateWave"],
+            sdk_state_wave=parent["sdkStateWave"], allow_earlier_attempt=True, **arguments)
+        discovery = capture / "original/product-resume-state"
+        state = capture / "original/runtime-state" if parent["stateWave"] or parent["sdkStateWave"] else discovery
+        arguments.update(sdk_validation_tooling=sdk_validation_tooling,
+            sdk_apple_validation_policy=sdk_apple_validation_policy)
+        rows = product_reuse.collect_runtime_workers(plan, discovery, state, collection,
+            sdk_family="core-metadata", sdk_worker_workflow_path=".github/workflows/sdk-core-metadata-validation.yml",
+            sdk_worker_job_name="product-validation / sdk-core-metadata-wave / sdk-core-metadata-common",
+            **arguments)["rows"]
+        if (len(rows) != 1 or rows[0]["result"] != "success"
+                or rows[0]["artifact"]["id"] != caller["artifactId"]
+                or rows[0]["artifact"]["digest"] != caller["artifactSha256"]):
+            raise ValueError("Core replay requires the selected successful metadata upload")
+        path = Path(outside).resolve() / "caller.json"
+        write_canonical_json(path, {**caller, "toolingPolicy": str(tooling_path)})
+        with held_collection_admission(path, plan, discovery, state,
+                collection / rows[0]["shardDirectory"], **arguments) as admission:
+            yield admission
 
 
 @contextmanager

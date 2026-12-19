@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 from ci.tests.test_contract_attestation_workflow import workflow_job
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -337,7 +338,7 @@ class ProductResumeWorkflowTest(unittest.TestCase):
         self.assertIn("needs.plan.outputs.event_authorized == 'true'", legacy)
         self.assertIn("needs.plan.outputs.remote_build_authorized == 'true'", legacy)
         self.assertNotIn("!inputs.sdkRecoveryOnly", workflow_job(self.workflow, "sdk-native-metadata"))
-        legacy_workflow = (ROOT / ".github/workflows/sdk-validation.yml").read_text()
+        legacy_workflow = collapse((ROOT / ".github/workflows/sdk-validation.yml").read_text())
         self.assertIn("native-wrapper-source-checks:", legacy_workflow)
         self.assertIn("CODEX_AGENT_THROUGHPUT_TRACE: '1'", legacy_workflow)
         parity = workflow_job(self.workflow, "sdk-parity")
@@ -347,7 +348,7 @@ class ProductResumeWorkflowTest(unittest.TestCase):
         self.assertIn("needs.sdk-completion.outputs.complete == 'true'", parity)
         self.assertIn("needs.sdk-completion.outputs.phase_count == '62'", parity)
         self.assertIn("importedOnly: true", parity)
-        imported = (ROOT / ".github/workflows/sdk-binding-parity.yml").read_text()
+        imported = collapse((ROOT / ".github/workflows/sdk-binding-parity.yml").read_text())
         self.assertIn("CODEX_AGENT_SDK_RUNTIME_VALIDATION_AUTHORIZATION: ${{ vars.CODEX_AGENT_SDK_RUNTIME_VALIDATION_AUTHORIZATION }}", imported)
         self.assertIn("CODEX_AGENT_THROUGHPUT_TRACE: '1'", imported)
         self.assertIn("python3 -B -m ci.sdk_workflow parity", imported)
@@ -362,7 +363,7 @@ class ProductResumeWorkflowTest(unittest.TestCase):
         guard = self.workflow.split("- name: Require unchanged Contract ownership before SDK continuation", 1)[1].split("\n      - ", 1)[0]
         self.assertIn('test "$CONTRACT_NEXT_PHASE" = none', guard)
         self.assertNotIn("TOOLING_MISS", guard)
-        contract = (ROOT / ".github/workflows/contract-validation.yml").read_text()
+        contract = collapse((ROOT / ".github/workflows/contract-validation.yml").read_text())
         self.assertIn("contract-tooling-only: ${{ fromJSON(inputs.planOutputs).tooling_miss == 'true' && fromJSON(inputs.planOutputs).contract_next_phase != 'binary' }}", contract)
 
     def test_sdk_contract_ownership_guard_requires_successful_product_reuse(self):
@@ -414,7 +415,10 @@ class ProductResumeWorkflowTest(unittest.TestCase):
         job = workflow_job(self.workflow, "sdk-completion")
         step = job.split("      - id: parent\n", 1)[1].split("      - name:", 1)[0]
         self.assertNotIn("toJSON(needs)", step)
-        bindings = re.findall(r"([A-Z_0-9]+): \$\{\{ toJSON\(needs\.([a-z0-9-]+)\) }}", job)
+        # A child whose worker was lost and then recovered reports "cancelled" with its result intact.
+        plain = re.sub(r"needs\.([a-z0-9-]+)\.result == 'cancelled' && needs\.\1\.outputs\.artifact_id != '' && "
+                       r"format\('\{\{\"result\":\"success\",\"outputs\":\{0\}\}\}', toJSON\(needs\.\1\.outputs\)\) \|\| ", "", job)
+        bindings = re.findall(r"([A-Z_0-9]+): \$\{\{ toJSON\(needs\.([a-z0-9-]+)\) }}", plain)
         self.assertEqual(set(_JOBS), {name for _, name in bindings})
         self.assertEqual(len(_JOBS), len(bindings))
         values = direct_handoff()
@@ -433,7 +437,7 @@ class ProductResumeWorkflowTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.workflow = (ROOT / ".github/workflows/product-validation.yml").read_text(encoding="utf-8")
+        cls.workflow = collapse((ROOT / ".github/workflows/product-validation.yml").read_text(encoding="utf-8"))
         cls.job = workflow_job(cls.workflow, "product-resume")
         cls.gate = workflow_job(cls.workflow, "merge-gate")
 
@@ -448,15 +452,20 @@ class ProductResumeWorkflowTest(unittest.TestCase):
         self.assertIn("uses: ./.github/actions/capture-sdk-tooling", build)
         self.assertNotIn("release_tooling.init.gradle", build)
         self.assertEqual(1, self.workflow.count("-Pkotlin.daemon.jvmargs=-Xmx2g"))
-        self.assertIn("./gradlew help -Pkotlin.daemon.jvmargs=-Xmx2g", build)
+        # S90: the fixtures' provisioning is the strict root prefetch, which carries the scoped heap; no bare
+        # Gradle provisioning remains in the job.
+        self.assertIn("run: bash .github/actions/run-ci-lane/root-dependency-prefetch.sh --no-daemon "
+                      "-Pkotlin.daemon.jvmargs=-Xmx2g", build)
+        self.assertNotIn("./gradlew", build)
         self.assertIn("python3 ci/tests/source_checks.py run-shard --shard",
                       workflow_job(self.workflow, "workflow-source-shards"))
         self.assertNotIn("gradlew", workflow_job(self.workflow, "workflow-source-shards"))
         self.assertNotRegex(standalone, r"ciProductPhase|verifyRepository|verifyRuntime|verifySdk")
         diagnostics = build.split("      - name: Preserve build-logic test diagnostics\n", 1)[1].split("\n      - ", 1)[0]
-        self.assertIn("always() && steps.build-logic.outcome == 'failure'", diagnostics)
-        self.assertIn("hashFiles('gradle/build-logic/build/test-results/test/TEST-*.xml') != ''", diagnostics)
-        self.assertIn("path: gradle/build-logic/build/test-results/test/TEST-*.xml", diagnostics)
+        self.assertIn("always() && steps.build-logic.outcome != 'success' && steps.build-logic.outcome != 'skipped'", diagnostics)
+        self.assertIn("hashFiles('gradle/build-logic/build/test-results/test/TEST-*.xml', "
+                      "'runtime/build-logic/build/test-results/test/TEST-*.xml') != ''", diagnostics)
+        self.assertIn("path: |\n            gradle/build-logic/build/test-results/test/TEST-*.xml\n            runtime/build-logic/build/test-results/test/TEST-*.xml", diagnostics)
         self.assertIn("if-no-files-found: error", diagnostics)
         self.assertIn("overwrite: false", diagnostics)
 
@@ -494,7 +503,7 @@ class ProductResumeWorkflowTest(unittest.TestCase):
         self.assertIn('test "$SDK_COMPLETE" = true || exit 1', self.gate)
 
     def test_tooling_refresh_receives_source_inventories_not_plan_only_control(self):
-        child = (ROOT / '.github/workflows/contract-validation.yml').read_text()
+        child = collapse((ROOT / '.github/workflows/contract-validation.yml').read_text())
         signer = workflow_job(child, 'tooling-attestation')
         download = signer.split('      - name: Download original plan and source inventories', 1)[1].split('      - name:', 1)[0]
         self.assertIn('artifact-ids: ${{ fromJSON(inputs.planOutputs).plan_id }}', download)
@@ -602,7 +611,7 @@ class ProductResumeWorkflowTest(unittest.TestCase):
         self.assertIn("sha256:", header)
         self.assertIn(".outputs.full_reuse", header)
         self.assertIn(".outputs.target_jobs_required", header)
-        child = (ROOT / ".github/workflows/contract-validation.yml").read_text(encoding="utf-8")
+        child = collapse((ROOT / ".github/workflows/contract-validation.yml").read_text(encoding="utf-8"))
         for source, job_name, output_name, step_name in (
             (self.workflow, "plan", "plan", "upload_plan"),
             (child, "contract-continuation", "state", "upload_final_state"),

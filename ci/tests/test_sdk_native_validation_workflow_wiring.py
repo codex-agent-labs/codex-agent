@@ -167,7 +167,8 @@ class SdkNativeValidationWorkflowWiringTest(unittest.TestCase):
 
     def test_collection_runs_after_failed_workers_and_merge_waits_for_final_gate(self):
         collector = self.job("sdk-collect-7")
-        self.assertIn("sdk-native-validation]", collector.split("    if:", 1)[0])
+        self.assertIn("sdk-native-validation, sdk-native-validation-retry-1, sdk-native-validation-retry-2]",
+                      collector.split("    if:", 1)[0])
         condition = collector.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0]
         self.assertIn("always()", condition)
         self.assertIn("needs.sdk-ios-packages.outputs.sdk_workers_required == 'true'", condition)

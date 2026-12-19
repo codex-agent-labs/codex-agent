@@ -13,7 +13,8 @@ if __package__:
 
 import product_reuse as products
 from products.inventory import (
-    canonical_json_bytes, read_regular_file_bytes, require_array,
+    canonical_json_bytes, load_canonical_json_bytes, read_regular_file_bytes, require_array,
+    require_exact_keys, verified_zip_contents,
     require_integer, require_sha256, require_string,
 )
 from products.signing_isolation import require_no_signing_secret
@@ -25,6 +26,109 @@ ANDROID_WORKFLOW_REFERENCE = f"{REPOSITORY}/{ANDROID_WORKFLOW}@reuse-authority"
 FIREBASE_JOB = "product-validation / android-runtime-evidence / firebase-arm64-runtime"
 ATTACH_JOB = "product-validation / android-runtime-evidence / attach-evidence"
 _OID = re.compile(r"[0-9a-f]{40}")
+
+
+def completed_validation_origin(completed_frozen, record, consumer, token):
+    """Bind an eligible validation receipt to the exact original in the native extension."""
+    from reuse_qualification import CompletedFrozenReuse
+    if type(completed_frozen) is not CompletedFrozenReuse:
+        raise ValueError("Android recovery requires a concrete completed verifier")
+    envelope = completed_frozen.envelope(record)
+    if envelope is None:
+        return None
+    receipt = envelope["receipt"]
+    if tuple(receipt[key] for key in ("product", "component", "phase", "target")) != (
+            "sdk", "sdk-android", "validation", "android"):
+        raise ValueError("Android recovery requires the exact validation receipt")
+    _, artifact, _ = completed_frozen.observe_extended_sdk(record, producer=consumer, token=token)
+    original, = (row for row in completed_frozen.sdk_extension()["spec"]["originals"]
+                 if products._identity(row) == products._identity(receipt))
+    return dict(producer=receipt["producer"], workflowSha=original["workflowSha"],
+        receiptSha256=envelope["receiptSha256"], artifactId=artifact["id"], artifactSha256=artifact["digest"])
+
+
+def historical_validation_origin(completed_frozen, receipt, consumer, token, *, artifact=None):
+    """Use only the exact signed validation for an earlier run's workflow authority."""
+    from reuse_qualification import CompletedFrozenReuse
+    from products.inventory import sha256_bytes
+    if completed_frozen is None or receipt["producer"]["runId"] == consumer["runId"]:
+        return None
+    if type(completed_frozen) is not CompletedFrozenReuse:
+        raise ValueError("Historical Android validation requires concrete native authority")
+    identity = products._identity(receipt)
+    if identity not in completed_frozen.completed_phases():
+        return None
+    extension = completed_frozen.sdk_extension()
+    if extension is None:
+        raise ValueError("Historical Android validation lacks native extension")
+    record, = (row for row in extension["spec"]["completedPhases"] if products._identity(row) == identity)
+    origin = completed_validation_origin(completed_frozen, record, consumer, token)
+    if (origin is None or origin["receiptSha256"] != sha256_bytes(canonical_json_bytes(receipt))
+            or origin["producer"] != receipt["producer"]
+            or artifact is not None and artifact != (origin["artifactId"], origin["artifactSha256"])):
+        raise ValueError("Historical Android validation differs from its native original")
+    return origin
+
+
+def _require_android_reference(observed, sha):
+    # The reusable workflow is declared at @reuse-authority. Pin its resolved SHA separately.
+    references = require_array(observed["run"].get("referenced_workflows"), "Android workflow references")
+    rows = [row for row in references if type(row) is dict and type(row.get("path")) is str
+            and row["path"].split("@", 1)[0] == ANDROID_WORKFLOW_REFERENCE.split("@", 1)[0]]
+    if (len(rows) != 1 or rows[0]["path"] != ANDROID_WORKFLOW_REFERENCE or rows[0].get("sha") != sha):
+        raise ValueError("Original Android upload lacks its protected publisher")
+
+
+def _successful_upload(uploads, name, job, producer, observed, workflow_sha, android_sha, token):
+    """A failed execution may have uploaded the same name before losing its runner."""
+    from sdk_apple_upload_locator import resolve_job_origin
+    _require_android_reference(observed, android_sha)
+    original, observed = resolve_job_origin(producer, observed, job=job,
+        trusted_workflow_sha=workflow_sha, token=token)
+    if original != producer:
+        _require_android_reference(observed, android_sha)
+    execution, = products._matching_ci_jobs(observed["jobs"], job)
+    start = _utc(execution["started_at"], "Android upload start")
+    end = _utc(execution["completed_at"], "Android upload finish")
+    named = [row for row in uploads if type(row) is dict and row.get("name") == name
+             and row.get("expired") is False]
+    if len(named) > 1 and "run_started_at" not in observed["run"]:
+        raise ValueError("Same-name Android uploads require an observed execution attempt")
+    matches = [row for row in named if start <= _utc(row.get("created_at"), "Upload") <= end]
+    if len(matches) != 1:
+        raise ValueError("Android upload is missing or ambiguous in successful job window")
+    return matches[0], original, observed
+
+
+def completed_android_authority(origin, token):
+    """Read the protected job's own binding at the validation receipt's original attempt."""
+    producer, workflow = origin["producer"], origin["workflowSha"]
+    observed = products._observe_ci_producer_jobs({"firebase": producer}, jobs_by_phase={"firebase": FIREBASE_JOB},
+        trusted_workflow_sha=workflow, token=token)[0]
+    name = f"codex-agent-ci-android-firebase-{producer['commit']}"
+    uploads = products.paginated_items(
+        f"https://api.github.com/repos/{REPOSITORY}/actions/runs/{producer['runId']}/artifacts", "artifacts", token)
+    listed, producer, observed = _successful_upload(
+        uploads, name, FIREBASE_JOB, producer, observed, workflow, workflow, token)
+    with tempfile.TemporaryDirectory(prefix="android-authority-") as temporary:
+        artifact, archive = products._download_contract_ci_upload(listed["id"], listed["digest"],
+            name, producer, observed["run"], token, destination=Path(temporary).resolve() / "protected.zip")
+        products._require_artifact_job_window(observed, FIREBASE_JOB, artifact)
+        _, files, identity = verified_zip_contents(archive, retained_paths=("input-binding.json",),
+            max_retained_bytes=64 * 1024, allow_empty_members=True, **products._CATALOG_ZIP_LIMITS)
+        if identity["sha256"] != artifact["digest"]:
+            raise ValueError("Protected Android upload digest changed")
+        binding = require_exact_keys(load_canonical_json_bytes(files["input-binding.json"]),
+            {"schemaVersion", "kind", "candidateCommit", "candidateTree", "trustedSourceCommit",
+             "trustedSourceTree", "files"}, "Protected Firebase binding")
+        if (require_integer(binding["schemaVersion"], "Firebase binding schema") != 1
+                or binding["kind"] != "firebase-android-input-binding"
+                or binding["candidateCommit"] != producer["commit"] or binding["candidateTree"] != producer["tree"]
+                or any(not _OID.fullmatch(require_string(binding[key], key))
+                       for key in ("trustedSourceCommit", "trustedSourceTree"))):
+            raise ValueError("Protected Firebase binding differs from completed validation")
+        return {"schemaVersion": 1, "trustedAndroidWorkflowSha": workflow,
+            "trustedSourceCommit": binding["trustedSourceCommit"], "trustedSourceTree": binding["trustedSourceTree"]}
 
 
 def retained_android_evidence_origin(build_key, consumer, *, phase="validation"):
@@ -101,30 +205,23 @@ def require_retained_android_capture(origin, final, protected):
         raise ValueError("Retained Android capture differs from its reviewed original identity")
 
 
+# Fresh workers can no longer be elected on merged PR 31. Original
+# validation replay still checks the final/protected captures above and
+# authenticates their own embedded plans, without a separate plan download.
+_RETAINED_ANDROID_PLANS = {}
+
+
 def capture_retained_android_plan(origin, root, destination, *, token):
     """One scoped reader, four pinned controls; no product body or trust shortcut."""
     from runtime_reference_archive import open_reference_archive, copy_reference_member
     from runtime_reference_transport import count
     producer = {**origin["producer"], "runAttempt": 1}  # Original successful planner, never retry alias.
+    if producer["runId"] not in _RETAINED_ANDROID_PLANS:
+        raise ValueError("Retained Android validation has no reviewed plan")
+    artifact_id, artifact_sha256, members = _RETAINED_ANDROID_PLANS[producer["runId"]]
     job = "product-validation / plan"
     observed = products._observe_ci_producer_jobs({"plan": producer}, jobs_by_phase={"plan": job},
         trusted_workflow_sha=origin["workflowSha"], token=token)[0]
-    artifact_id = 12093438301
-    artifact_sha256 = "sha256:f08b52c4fe7e730d23129e235061d381b3cb3437c12ceecf87893e3218beda52"
-    members = {
-        "impact-plan.json": (166986, "7beceac7d13ba4fc92018494d28f52887d5ba55b4f05ff661c9edebfb39a5261"),
-        "inventories/android/production-inputs.git-tree": (115438, "2fbe0ee28e686d8874c7e5444e0235b3cfafbd5717eb360d1b69fa50ed1f1e4a"),
-        "inventories/android/test-inputs.git-tree": (1911, "65be67ce424143079d3ee33943cb5161f0a7a136447af8a42a2a3d3f29bf2cf3"),
-        "inventories/android/metadata-inputs.git-tree": (314, "04f68e123cb2c77b5863adc88dfe4930d401ef99d4e7e7881f198de93fbc9f4c"),
-    }
-    if producer["runId"] == 40140521274:
-        artifact_id = 12578322474
-        artifact_sha256 = "sha256:0273d9f7eeb167276732148a7e9080d1585bee747435baf5fdd68bec30e95569"
-        members = {**members,
-            "impact-plan.json": (170201, "8d9d69af893b1416f746e07b0c983f841a0bf64b4383dc550189fa1e3cf325f4"),
-            "inventories/android/production-inputs.git-tree":
-                (120991, "fada8575a9ef1e5c47b2e567fd57e3e662296542c17c5f0d6decf510b502ac8b"),
-        }
     artifact = products._contract_ci_upload_metadata(artifact_id, artifact_sha256,
         "codex-agent-ci-plan-" + producer["tree"], producer, observed["run"], token)
     products._require_artifact_job_window(observed, job, artifact)
@@ -198,20 +295,6 @@ def locate_android_validation_upload(
                 trusted_workflow_sha=trusted_workflow_sha,
                 token=token,
             )[0]
-        references = require_array(
-            observation["run"].get("referenced_workflows"),
-            "Android original workflow references",
-        )
-        # The checked-in caller deliberately declares this reusable workflow at
-        # @reuse-authority. Its resolved `sha` is a separate official observation and is
-        # pinned by the caller of this locator; do not conflate the two fields.
-        expected = ANDROID_WORKFLOW_REFERENCE
-        selected = [value for value in references if type(value) is dict
-                    and isinstance(value.get("path"), str)
-                    and value["path"].split("@", 1)[0] == expected.split("@", 1)[0]]
-        if (len(selected) != 1 or selected[0].get("path") != expected
-                or selected[0].get("sha") != trusted_android_workflow_sha):
-            raise ValueError("Android upload lacks the declared and caller-pinned reusable workflow")
         jobs = observation["jobs"]
         firebase = next(job for job in jobs if job.get("name") == FIREBASE_JOB)
         attach = next(job for job in jobs if job.get("name") == ATTACH_JOB)
@@ -224,11 +307,8 @@ def locate_android_validation_upload(
         artifacts = products.paginated_items(
             f"{api}/runs/{producer['runId']}/artifacts", "artifacts", token,
         )
-        selected = [value for value in artifacts if type(value) is dict
-                    and value.get("name") == name and value.get("expired") is False]
-        if len(selected) != 1:
-            raise ValueError("Final Android upload is missing or ambiguous")
-        listed = selected[0]
+        listed, _, observation = _successful_upload(artifacts, name, ATTACH_JOB, producer,
+            observation, trusted_workflow_sha, trusted_android_workflow_sha, token)
         artifact_id = require_integer(listed.get("id"), "Android upload ID", 1)
         digest = require_sha256(listed.get("digest"), "Android upload digest")
         url = f"{api}/artifacts/{artifact_id}"

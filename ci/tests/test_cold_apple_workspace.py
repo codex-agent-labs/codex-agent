@@ -80,6 +80,30 @@ class ColdAppleWorkspaceTest(unittest.TestCase):
                     self.assertTrue(cleanup.call_args.kwargs["check"])
 
 class QualifiedCoreMetadataWorkspaceTest(unittest.TestCase):
+    def test_current_campaign_core_inputs_use_their_verified_carrier_for_capacity(self):
+        from ci.tests.test_sdk_worker_collection import SdkWorkerCollectionTest
+        from products.restore import verification_session
+        f = SdkWorkerCollectionTest()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        authority, cap, predecessors = self.qualification()
+        state = f.state({})
+        state.prior_by_instance, state.sources = predecessors, {}
+        for identity, row in predecessors.items():
+            _, _, shard, descriptor, _ = f.shard(identity.phase, component='sdk-core', target=identity.target)
+            row.update({key: descriptor[key] for key in ('buildKey', 'receiptSha256', 'objectSha256')})
+            state.sources[identity] = shard / descriptor['objectPath']
+        env = {**HOSTED, 'GITHUB_JOB': 'sdk-collect-14', 'CODEX_AGENT_CORE_METADATA_WORKSPACE': 'true',
+            **{name: str(f.repository) for name in ('GITHUB_WORKSPACE', 'RUNNER_TEMP', 'CODEX_SDK_ARCHIVE_CACHE')}}
+        with verification_session() as session, patch.object(authority, 'envelope', return_value=None), \
+                patch.object(authority, 'completed_phases', return_value=()):
+            capture._prepare_qualified_core_metadata_workspace(f.repository, env, state, cap, 'core-metadata')
+            self.assertIn('qualifiedCoreMetadataWorkspace', session)
+            with patch.dict(f.producer, runAttempt=3), self.assertRaisesRegex(ValueError, 'eleven validation'):
+                capture._prepare_qualified_core_metadata_workspace(f.repository, env, state, cap, 'core-metadata')
+            with patch.dict(row, objectSha256='sha256:' + '0' * 64), self.assertRaises(ValueError):
+                capture._prepare_qualified_core_metadata_workspace(f.repository, env, state, cap, 'core-metadata')
+
     def qualification(self):
         from reuse_qualification import CompletedFrozenReuse
         from products.registry import PhaseInstanceId, SDK_FACADE_TARGETS

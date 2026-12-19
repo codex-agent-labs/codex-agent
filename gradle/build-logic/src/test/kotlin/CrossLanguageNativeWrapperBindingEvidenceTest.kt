@@ -497,7 +497,7 @@ class CrossLanguageNativeWrapperBindingEvidenceTest {
             val result = GradleRunner.create()
                 .withProjectDir(root)
                 .withPluginClasspath()
-                .withArguments("verifyNativeWrapperBindingParity", "--continue", "--stacktrace")
+                .withArguments("verifyNativeWrapperBindingParity", "--offline", "--continue", "--stacktrace")
                 .buildAndFail()
 
             assertEquals(

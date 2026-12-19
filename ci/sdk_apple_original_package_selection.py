@@ -16,6 +16,7 @@ if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import product_reuse
+from in_run_package_completion import in_run_package_admitted
 from products.inventory import (
     canonical_json_bytes, load_canonical_json_bytes,
     read_regular_file_bytes, regular_file_inventory,
@@ -152,6 +153,9 @@ class OriginalApplePackageSelector:
         instance, selected = _validate_envelope(envelope)
         if instance != _INSTANCE:
             raise ValueError("Original Apple selector requires an authenticated iOS package envelope")
+        if in_run_package_admitted(selected):
+            # The first job of this run attempt that resolved P ran this same complete gate for these exact bytes.
+            return ApplePackageAdmission.from_in_run(envelope, **self._policy)
         raw = selected["receiptBytes"]
         receipt = selected["receipt"]
         producer = receipt["producer"]

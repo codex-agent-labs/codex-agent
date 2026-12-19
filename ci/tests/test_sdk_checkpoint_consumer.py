@@ -95,7 +95,7 @@ class SdkCheckpointConsumerTest(unittest.TestCase):
     def validate(self,witness,*,proof=None):
         f,issued=self.f,self.issued
         with ExitStack() as stack:
-            stack.enter_context(patch.object(native,'_validate_completed_sdk',return_value=deepcopy(issued.fixture.parent_sdk)))
+            self.parent_inputs=stack.enter_context(patch.object(native,'_validate_completed_sdk',return_value=deepcopy(issued.fixture.parent_sdk)))
             stack.enter_context(patch.object(completed,'_base',return_value=issued.fixture.base))
             stack.enter_context(patch.object(completed,'_contract_files'))
             self.current_inputs=stack.enter_context(patch.object(completed,'validate_current'))
@@ -153,6 +153,20 @@ class SdkCheckpointConsumerTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     with self.open(consumer=consumer,job=job):self.fail('must not yield an invalid witness')
 
+    def test_lost_machine_repeats_consume_the_checkpoint_of_their_first_request(self):
+        for job in ('sdk-ios-metadata-retry-1','sdk-ios-metadata-retry-2'):
+            with self.subTest(job=job):
+                with self.open(job=job) as witness:self.assertIsNotNone(witness)
+                saved=self.workflow
+                before,body=saved.split(b'\n  '+job.encode()+b':\n',1)
+                self.workflow=before+b'\n  '+job.encode()+b':\n'+body.replace(b', sdk-checkpoint-9,',b',',1)
+                self.assertNotEqual(saved,self.workflow)
+                with self.assertRaisesRegex(ValueError,'needs edges'):
+                    with self.open(job=job):self.fail('an unwired repeat must not consume the checkpoint')
+                self.workflow=saved
+        with self.assertRaisesRegex(ValueError,'registered current consumer edge'):
+            with self.open(job='sdk-ios-metadata-retry-3'):self.fail('an unregistered repeat has no edge')
+
     def test_inner_subject_mutation_or_unsealed_witness_rejects(self):
         with self.open() as witness:
             for field in ('controls','members','originals'):
@@ -174,7 +188,25 @@ class SdkCheckpointConsumerTest(unittest.TestCase):
                 return original(spec, proof, arguments, **kwargs)
             stack.enter_context(patch.object(completed, 'validate_extension', side_effect=validate))
             self.validate(witness)
-            self.assertEqual(baseline, self.current_inputs.call_args.kwargs['revision'])
+            self.assertEqual(baseline, self.parent_inputs.call_args.kwargs['revision'])
+            current = self.f.producer['commit']
+            self.assertEqual(current, self.current_inputs.call_args.kwargs['original_revision'])
+            # The frozen parent is historical, but a newly elected iOS package
+            # in this checkpoint was built with the new public declaration.
+            phase = dict(product='sdk', component='sdk-ios', phase='package', target='ios')
+            authority = dict(phase, toolchainProfileDigest='toolchain', flagsDigest='flags', outputSchemaVersion=1)
+            kwargs = self.current_inputs.call_args.kwargs
+            entries = lambda root, rev: [('Package.swift', 'old' if rev == baseline else 'new')]
+            with patch('products.inventory.tree_entries', side_effect=entries), \
+                    patch.object(products, '_authorities', return_value=([authority], None)):
+                def compare(**options):
+                    completed.validate_current(dict(phaseAuthorities=[authority]), [phase],
+                        [dict(phase, inputs=authority)], **options)
+                compare(**kwargs)
+                self.assertEqual(current, kwargs['revision'])
+                with self.assertRaisesRegex(native.QualificationIncompatible, 'owning inputs changed'):
+                    compare(**dict(kwargs, original_revision=baseline))
+
             envelope = self.f.envelope
             with self.assertRaisesRegex(ValueError, 'exact authenticated subject/consumer'):
                 original(envelope['recipe'], envelope['completion'],

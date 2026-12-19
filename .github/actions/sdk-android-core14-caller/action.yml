@@ -122,6 +122,9 @@ inputs:
     default: ''
     description: Optional independently captured Apple validation policy.
 outputs:
+  plan-path:
+    description: Exact plan bound to the Core replay policy.
+    value: ${{ steps.before.outputs.plan-path }}
   metadata-receipt:
     description: Absolute selected receipt path; reusable bytes remain candidates until original-upload replay.
     value: ${{ steps.prepare.outputs.metadata_receipt || steps.reused.outputs.metadata_receipt }}
@@ -205,6 +208,7 @@ runs:
       with:
         product: sdk
         sdk-family: core-metadata
+        destination: build/sdk-android-core13-input
         plan-id: ${{ inputs.plan-id }}
         artifact-id: ${{ inputs.core13-artifact-id }}
         artifact-sha256: ${{ inputs.core13-artifact-sha256 }}
@@ -285,6 +289,7 @@ runs:
             sdk_inputs_artifact_sha256=os.environ['SDK_INPUTS_SHA256'],
             trusted_workflow_sha=os.environ['TRUSTED_WORKFLOW_SHA'],
             sdk_validation_tooling=Path(os.environ['SDK_VALIDATION_TOOLING']),
+            completed_frozen_policy=os.environ.get('CODEX_AGENT_COMPLETED_REUSE_POLICY') or None,
             native_compiler_archives=archives,
             keyring=Path(os.environ['KEYRING']),
             keys_directory=Path(os.environ['KEYS_DIRECTORY']),
@@ -334,6 +339,7 @@ runs:
         else
           trust=(--reused-keyring "$REUSED_KEYRING" --reused-keys-directory "$REUSED_KEYS_DIRECTORY")
         fi
+        if [ -n "${CODEX_AGENT_COMPLETED_REUSE_POLICY:-}" ]; then trust+=(--completed-frozen-policy "$CODEX_AGENT_COMPLETED_REUSE_POLICY"); fi
         python3 -B -m ci.sdk_android_core14_caller elect \
           --plan "$PLAN" --discovery-root "$DISCOVERY" \
           --before-state-root "$BEFORE_STATE" --after-state-root "$AFTER_STATE" \

@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 from impact import (
-    NATIVE_WRAPPER_LANES,
+    native_wrappers_required,
     validate_legacy_lane_projection,
     validate_remote_build_authorization,
 )
@@ -113,12 +113,8 @@ def validate(root: Path, current_plan: Path) -> dict[str, object]:
     current_authorized, current_reason = validate_remote_build_authorization(plan)
     if source_plan["lanes"].get("ios-swift-tests", {}).get("test") is True and files == BASE_FILES:
         raise ValueError("Reusable PR validation lacks required M8 binding evidence")
-    native_wrappers_required = all(
-        source_plan["lanes"].get(lane, {}).get("build") is True
-        and source_plan["lanes"].get(lane, {}).get("test") is True
-        for lane in NATIVE_WRAPPER_LANES
-    )
-    if native_wrappers_required and files != BASE_FILES | M11_FILES:
+    # 9.5.1: follows the SDK native-binding phases (the desktop lanes that used to signal it are retired).
+    if native_wrappers_required(source_plan) and files != BASE_FILES | M11_FILES:
         raise ValueError("Reusable PR validation lacks required M11 native-wrapper evidence")
     if receipt["event"] != "pull_request" or source_plan.get("event") != "pull_request":
         raise ValueError("Only authoritative PR validation may satisfy an identical merge group")

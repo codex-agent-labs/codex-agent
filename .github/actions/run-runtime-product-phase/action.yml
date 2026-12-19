@@ -37,6 +37,10 @@ inputs:
   sdk-apple-validation-policy:
     default: ''
     description: Optional caller-owned local Apple policy for replaying retained validation state.
+  package-tooling-run-id:
+    default: ''
+    description: >-
+      Caller-supplied vars.CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID; composite actions cannot read the vars context.
   supervisor-id:
     default: ''
     description: Original supervisor upload ID, only for Linux Arm64 binary.
@@ -75,10 +79,13 @@ runs:
         REVISION: ${{ inputs.revision }}
         TRUSTED_WORKFLOW_SHA: ${{ inputs.trusted-workflow-sha }}
         GITHUB_TOKEN: ${{ github.token }}
-        TOOLING_RUN_ID: ${{ vars.CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID }}
+        TOOLING_RUN_ID: ${{ inputs.package-tooling-run-id }}
       run: |
         set -euo pipefail
-        test -n "$TOOLING_RUN_ID"
+        if [ -z "$TOOLING_RUN_ID" ]; then
+          echo '::error::vars.CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID is empty; capture runtime-package tooling (ci:tooling-only + ci:runtime-package-tooling) and pin its run' >&2
+          exit 1
+        fi
         java_binary=java
         if [ "$RUNNER_OS" = Windows ]; then java_binary=java.exe; fi
         java_executable="$(python3 -B -c 'from pathlib import Path; import sys; p=Path(sys.argv[1]); p.is_absolute() or sys.exit("Caller Java home must be absolute"); print((p/"bin"/sys.argv[2]).resolve(strict=True))' "$JAVA_HOME" "$java_binary")"
@@ -87,7 +94,13 @@ runs:
           --repository-root "$GITHUB_WORKSPACE" --java-executable "$java_executable" \
           --policy-revision "$REVISION" --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" \
           --purpose runtime-package --candidate-run-id "$TOOLING_RUN_ID"
-        test -f "$tooling_destination/capture/tooling-policy.json"
+        if ! test -f "$tooling_destination/capture/tooling-policy.json"; then
+          # Name the miss: the pinned run's tooling no longer matches the current compiler inputs.
+          # The attempts print as one JSON line, which can never start a workflow command.
+          echo "::error::Pinned runtime-package tooling run $TOOLING_RUN_ID has no compatible artifact; re-capture it (ci:tooling-only + ci:runtime-package-tooling) and re-pin vars.CODEX_AGENT_RUNTIME_PACKAGE_TOOLING_RUN_ID" >&2
+          python3 -B -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1], encoding="utf-8")).get("attempts"), sort_keys=True))' "$tooling_destination/discovery.json" >&2 || true
+          exit 1
+        fi
         printf 'policy=%s/capture/tooling-policy.json\n' "$tooling_destination" >> "$GITHUB_OUTPUT"
     - id: archive
       if: inputs.phase == 'binary' && contains(fromJSON('["macos-arm64","macos-x64","linux-arm64","linux-x64","windows-x64"]'), inputs.component)
@@ -133,14 +146,21 @@ runs:
           --sdk-original-workflow-sha "$TRUSTED_WORKFLOW_SHA" \
           --expected-build-key "$BUILD_KEY" --destination build/runtime-worker ${extra[@]+"${extra[@]}"}
     - name: Retain failed imported native test reports
-      if: failure() && inputs.component == 'macos-arm64' && inputs.phase == 'validation'
+      if: >-
+        failure() && inputs.phase == 'validation' &&
+        contains(fromJSON('["macos-arm64","macos-x64","linux-x64","linux-arm64","windows-x64"]'), inputs.component)
       shell: bash
       run: |
-        reports=(codex-agent-runtime-desktop/build/test-results/testImportedMacosArm64CAbi/*.xml)
-        if [ -f "${reports[0]}" ]; then
-          mkdir -p build/runtime-worker/test-results
-          cp "${reports[@]}" build/runtime-worker/test-results/
-        fi
+        # Every imported native suite (C-ABI and the packaged Runtime source suite) on every native host,
+        # so a failed assertion is named in the worker artifact rather than only in the Gradle summary.
+        shopt -s nullglob
+        for suite in codex-agent-runtime-desktop/build/test-results/testImported*/; do
+          reports=("$suite"*.xml)
+          if [ "${#reports[@]}" -gt 0 ]; then
+            mkdir -p "build/runtime-worker/test-results/$(basename "$suite")"
+            cp "${reports[@]}" "build/runtime-worker/test-results/$(basename "$suite")/"
+          fi
+        done
     - name: Retain failed Windows producer observation
       if: failure() && inputs.component == 'windows-x64' && inputs.phase == 'binary'
       shell: bash

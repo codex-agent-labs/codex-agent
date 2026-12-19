@@ -11,11 +11,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 QUOTA_HEADROOM_MINUTES = 65
 JOBS = {
-    'desktop-runtime-evidence.yml': {'retained-native-source': 95, 'linux-arm64-cross-builder-identity': 75,
-                                     'linux-arm64-reuse': 75, 'linux-arm64-supervisor': 75, 'linux-arm64-runtime': 95},
+    'product-validation.yml': {'sdk-apple-validation-attestation': 95, 'android-sdk-apk': 125},
+    'desktop-runtime-evidence.yml': {'retained-native-source': 95},  # 9.5.1 retired the linux-arm64 lane jobs
     'contract-validation.yml': {'contract-continuation': 125},
     'approved-reuse.yml': {'frozen': 125},
     'android-runtime-evidence.yml': {'firebase-arm64-runtime': 125, 'attach-evidence': 85},
+    # Original Core joins / Android admissions may share a worker with a quota reset.
+    'sdk-core-metadata-validation.yml': {'sdk-core-metadata': 300},
+    'sdk-android-binary-validation.yml': {'sdk-android-binary': 300},
+    'sdk-android-package-validation.yml': {'sdk-android-package': 300},
+    'sdk-android-validation.yml': {'sdk-android-validation': 300},
+    'sdk-android-metadata-validation.yml': {'sdk-android-metadata': 300},
 }
 
 

@@ -69,6 +69,31 @@ class AndroidValidationHandoffTest(unittest.TestCase):
         self.assertEqual(self.f.plan_path, args[0])
         self.assertEqual(self.record["receiptSha256"], kwargs["expected_receipt_sha256"])
 
+    def test_cross_run_validation_uses_only_its_own_observed_native_workflow(self):
+        import reuse_qualification as native
+        consumer = dict(self.f.producer, runId=self.f.producer["runId"] + 1)
+        self.verified.producer = consumer
+        identity = {k: self.f.receipt[k] for k in ("product", "component", "phase", "target")}
+        row = dict(identity, **self.record, original=True)
+        sdk = {"extension": {"spec": {"originals": [dict(identity, workflowSha="d" * 40)],
+                                      "completedPhases": [row]}}}
+        cap = native.CompletedFrozenReuse({"expectedResult": {"phases": [row]}}, [self.f.receipt],
+            native._COMPLETED_FROZEN, revision=consumer["commit"], sdk=sdk)
+        artifact = {"id": 701, "digest": "sha256:" + "d" * 64}
+        with patch.object(native.CompletedFrozenReuse, "observe_extended_sdk",
+                          return_value=({}, artifact, {})) as observe:
+            result = self.call(completed_frozen=cap)
+            self.assertEqual("retained", result["validation_original_mode"])
+            self.assertEqual("d" * 40, self.locator.call_args.kwargs["trusted_workflow_sha"])
+            self.assertEqual("c" * 40, self.replay.call_args.kwargs["sdk_original_workflow_sha"])
+            observe.assert_called_once_with(row, producer=consumer, token="synthetic-token")
+            artifact["id"] += 1
+            with self.assertRaisesRegex(ValueError, "native original"):
+                self.call(completed_frozen=cap)
+            observe.side_effect = ValueError("unapproved workflow")
+            with self.assertRaisesRegex(ValueError, "unapproved workflow"):
+                self.call(completed_frozen=cap)
+
     def test_wrong_election_missing_original_and_object_tamper_fail_before_lookup(self):
         with self.assertRaisesRegex(ValueError, "elected retained"):
             self.call(expected_metadata_build_key="sha256:" + "0" * 64)
@@ -119,6 +144,18 @@ class AndroidValidationHandoffTest(unittest.TestCase):
                 self.call(fresh_validation=changed)
         with self.assertRaisesRegex(ValueError, "fields are invalid"):
             self.call(fresh_validation={"validation_artifact_id": 701})
+
+    def test_repeated_metadata_requires_live_success_and_preserves_original_coordinates(self):
+        original = self.call()
+        coords = {k: v for k, v in original.items() if k != "validation_original_mode"}
+        self.verified.producer = dict(self.f.producer, runAttempt=self.f.producer["runAttempt"] + 1)
+        with patch("ci.sdk_facade_original_inputs._same_campaign_original", create=True,
+                   return_value=True) as live:
+            self.assertEqual(original, self.call(fresh_validation=coords))
+            live.assert_called_once()
+            live.side_effect = ValueError("newer failed worker")
+            with self.assertRaisesRegex(ValueError, "newer failed worker"):
+                self.call(fresh_validation=coords)
 
     def test_cli_writes_github_output_and_rejects_partial_fresh_coordinates(self):
         output = self.enterContext(tempfile.TemporaryDirectory(prefix="android-handoff-output-"))

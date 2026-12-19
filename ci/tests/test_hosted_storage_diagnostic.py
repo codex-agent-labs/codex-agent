@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 import ci.tests.test_product_restore as fixtures
+from ci.tests.upload_retry_shape import collapse
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location(
@@ -28,7 +29,7 @@ class HostedStorageDiagnosticTest(unittest.TestCase):
         return value, stored, envelope
 
     def test_consumer_temp_alignment_is_step_scoped_to_measured_runner_volume(self):
-        workflow = (ROOT / ".github/workflows/portable-reuse-proof.yml").read_text()
+        workflow = collapse((ROOT / ".github/workflows/portable-reuse-proof.yml").read_text())
         before, consumer = workflow.split("      - id: consumer\n", 1)
         consumer, after = consumer.split("      - name: Preserve filesystem observations", 1)
         environment = consumer.split("        env:\n", 1)[1].split("        run: |\n", 1)[0]
@@ -40,7 +41,7 @@ class HostedStorageDiagnosticTest(unittest.TestCase):
         self.assertIn('--output "$RUNNER_TEMP/storage-diagnostics"', consumer)
 
     def test_consumer_checkout_and_matrix_keep_legacy_and_select_only_requested_profile(self):
-        workflow = (ROOT / ".github/workflows/portable-reuse-proof.yml").read_text()
+        workflow = collapse((ROOT / ".github/workflows/portable-reuse-proof.yml").read_text())
         storage = workflow.split("  storage-diagnostics:\n", 1)[1].split(
             "  phase9-native-artifact-validation:\n", 1)[0]
         self.assertEqual({"ci:storage-diagnostics", "ci:storage-consumer-diagnostics",

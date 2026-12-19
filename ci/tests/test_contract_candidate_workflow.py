@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from ci.tests.upload_retry_shape import collapse
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/contract-candidate.yml"
@@ -14,7 +15,7 @@ WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/contract-can
 
 class ContractCandidateWorkflowTest(unittest.TestCase):
     def test_authority_requires_protected_tag_and_independent_selection_digest(self):
-        source = WORKFLOW.read_text()
+        source = collapse(WORKFLOW.read_text())
         step = source.split("      - name: Require protected tag and independently approved S1048 selection\n", 1)[1]
         script = textwrap.dedent(step.split("        run: |\n", 1)[1].split(
             "      - name: Check out the exact landed tag\n", 1)[0])
@@ -36,7 +37,7 @@ class ContractCandidateWorkflowTest(unittest.TestCase):
                     self.assertEqual(0 if not change else 1, result.returncode, result.stderr)
 
     def test_workflow_only_authenticates_and_forwards(self):
-        source = WORKFLOW.read_text()
+        source = collapse(WORKFLOW.read_text())
         self.assertIn("environment: release-candidate", source)
         self.assertIn("candidate/contract/v*-rc.*", source)
         self.assertIn("--expected-selection-sha256", source)

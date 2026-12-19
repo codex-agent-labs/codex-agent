@@ -23,6 +23,78 @@ SPEC.loader.exec_module(recovery)
 SELECTOR = "ci/products/selection.py"
 
 
+# D39 (9.5.1): reviewed inputs changed since the 2026-10 POSIX correction. The SDK recovery route is re-pinned
+# to the signed aggregate that already contains them, so it admits no difference at all; only the historical
+# RUNTIME_POSIX_CORRECTION comparison still uses this list.
+REVIEWED_RUNTIME_CHANGES = frozenset({
+    "codex-agent-runtime-desktop/build.gradle.kts",
+    "runtime/build-logic/build.gradle.kts",
+    "runtime/build-logic/src/main/kotlin/RuntimeSourceTestVerification.kt",
+    "runtime/build-logic/src/main/kotlin/codexagent.desktop-runtime.gradle.kts",
+    # 9.5.4 batch (D35): metadata-owned controls changed by D1 and the 9.5.1 retirement (PROMOTED_LANES,
+    # native_wrappers_required). They ride the same full-rebuild campaign as the Runtime inputs above.
+    "ci/promote.py",
+    "ci/validation_reuse.py",
+    # S52: GitHub refusals become self-describing; documented rate limits retry, bounded.
+    "ci/reuse.py",
+    # D30 (S35): hang guards of the slow-consumer test raised from 5 s to 60 s; same assertion, test-only bytes.
+    "codex-agent-core/src/jvmTest/kotlin/io/github/codex_agent_labs/codexagent/agent/CodexRuntimeEventTest.kt",
+    # S49: wasmJsNodeTest tooling installed from our own sha512 lock instead of Kotlin's bundled install.
+    "runtime/build.gradle.kts",
+    "runtime/gradle/kotlin-js-store/wasm-tooling/package-lock.json",
+    "runtime/gradle/kotlin-js-store/wasm-tooling/package.json",
+    # S52: C-ABI native test races made deterministic (held callback; contract-shaped close step); test-only bytes.
+    "codex-agent-runtime-desktop/src/nativeTest/kotlin/io/github/codex_agent_labs/codexagent/capi/"
+    "CodexAgentCConversationDerivedFlowsTest.kt",
+    "codex-agent-runtime-desktop/src/nativeTest/kotlin/io/github/codex_agent_labs/codexagent/capi/"
+    "CodexAgentCLifecycleTest.kt",
+    "codex-agent-runtime-desktop/src/nativeTest/kotlin/io/github/codex_agent_labs/codexagent/capi/"
+    "CodexAgentCSuspendConversationOperationsTest.kt",
+    # S67: kotlin-dsl resolves only from the Gradle Plugin Portal (exclusiveContent), so a Maven Central 429 on its
+    # marker no longer fails plugin resolution; same plugin bytes from the same host.
+    "runtime/build-logic/settings.gradle.kts",
+    "gradle/build-logic/settings.gradle.kts",
+    "settings.gradle.kts",
+    # S84: the Kotlin/Native bootstrap reads Google's Maven Central mirror on a refused fetch and retries both,
+    # bounded; the Git-pinned SHA-256 still decides which compiler and plugin bytes are accepted.
+    "ci/products/toolchain_capture_bootstrap.py",
+    # S88: a restarted app-server runtime is used only after the client has discarded the failed runtime's state
+    # (authentication, conversations, turns, pending requests); the race failed S87's Contract fixture. Contract
+    # binary inputs only, with two deterministic race tests.
+    "codex-agent-core/src/commonMain/kotlin/io/github/codex_agent_labs/codexagent/agent/CodexAgentClient.kt",
+    "codex-agent-core/src/commonMain/kotlin/io/github/codex_agent_labs/codexagent/agent/authentication/"
+    "AgentAuthentication.kt",
+    "codex-agent-core/src/commonMain/kotlin/io/github/codex_agent_labs/codexagent/agent/extensions/"
+    "AgentPluginCatalog.kt",
+    "codex-agent-core/src/commonMain/kotlin/io/github/codex_agent_labs/codexagent/agent/models/"
+    "AgentResponseResolution.kt",
+    "codex-agent-core/src/commonMain/kotlin/io/github/codex_agent_labs/codexagent/agent/models/"
+    "BuiltInToolAvailability.kt",
+    "codex-agent-core/src/commonMain/kotlin/io/github/codex_agent_labs/codexagent/appserver/client/"
+    "AppServerConnection.kt",
+    "codex-agent-core/src/commonMain/kotlin/io/github/codex_agent_labs/codexagent/appserver/protocol/serialization/"
+    "AppServerProtocolHandling.kt",
+    "codex-agent-core/src/jvmTest/kotlin/io/github/codex_agent_labs/codexagent/agent/CodexRuntimeFailureTest.kt",
+    # S89: the macOS supervisor-compiler identity is the Xcode toolchain clang and the Darwin major, not the
+    # /usr/bin/cc OS shim and the host Darwin point version (S88 lost macos-x64 to a macOS 26.6.1 -> 26.7.3 image
+    # with the same Xcode); a refused verification names each differing tool. Linux and Windows are unchanged and
+    # their profiles re-captured byte-identical.
+    "ci/products/toolchain.py",
+})
+def _changed_paths(before, after):
+    changed = set()
+    for instance in before.keys() | after.keys():
+        old = {record["relativePath"]: record for record in before.get(instance, [])}
+        new = {record["relativePath"]: record for record in after.get(instance, [])}
+        changed |= {path for path in old.keys() | new.keys() if old.get(path) != new.get(path)}
+    return changed
+
+
+def _without_reviewed(inventories):
+    return {instance: [record for record in records if record["relativePath"] not in REVIEWED_RUNTIME_CHANGES]
+            for instance, records in inventories.items()}
+
+
 class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -56,7 +128,8 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
 
     def test_sdk_selector_pin_matches_reviewed_candidate_control_bytes(self):
         root = HELPER.parents[3]
-        self.assertEqual("65c8300ee0b85f8fcc48860c522ef44d057a091c", recovery.SDK_SELECTION_REVISION)
+        self.assertEqual("cd63929460f6ea5fdcaef76a54d5e11955cd4386", recovery.SDK_SELECTION_REVISION)
+        self.git(root, "merge-base", "--is-ancestor", recovery.SDK_SELECTION_REVISION, "HEAD")
         self.assertEqual(recovery._blob(root, recovery.SDK_SELECTION_REVISION, recovery.SDK_SELECTOR),
                          (root / recovery.SDK_SELECTOR).read_bytes())
 
@@ -65,14 +138,16 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         instances = tuple(recovery.PhaseInstanceId("runtime", target, "binary", target)
                           for target in ("linux-arm64", "linux-x64", "macos-arm64", "macos-x64"))
         self.assertEqual("43860b0b3acdb51d23c69b1a01df8716bd2257d1", recovery.RUNTIME_POSIX_CORRECTION)
-        self.assertEqual(recovery._phase_git_inventories(root, recovery.RUNTIME_POSIX_CORRECTION, instances),
-                         recovery._phase_git_inventories(root, self.git(root, "rev-parse", "HEAD").strip(), instances))
+        corrected = recovery._phase_git_inventories(root, recovery.RUNTIME_POSIX_CORRECTION, instances)
+        current = recovery._phase_git_inventories(root, self.git(root, "rev-parse", "HEAD").strip(), instances)
+        self.assertLessEqual(_changed_paths(corrected, current), REVIEWED_RUNTIME_CHANGES)
+        self.assertEqual(_without_reviewed(corrected), _without_reviewed(current))
 
     def test_runtime_recovery_stops_before_phase10_sdk_and_legacy_builds(self):
         source = (HELPER.parents[3] / '.github/workflows/product-validation.yml').read_text()
         for name in ('contract-phase10-pgp-authority', 'contract-phase10-maven',
                      'contract-phase10-output-record', 'runtime-phase10-maven',
-                     'product', 'android', 'apple', 'sdk-native-wrappers', 'sdk-inputs',
+                     'android', 'apple', 'sdk-native-wrappers', 'sdk-inputs',  # 9.5.1 retired 'product'
                      'sdk-ios-binary-plan', 'sdk-plan', 'sdk-parity'):
             with self.subTest(job=name):
                 job = workflow_job(source, name)
@@ -117,25 +192,32 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         self.assertNotIn('runtimeNativeHandoffRecovery:', caller)
         locator, = re.findall(r"^      runtimeAggregateHandoffRecovery: '(.*)'$", caller, re.MULTILINE)
         locator = json.loads(locator)
-        self.assertEqual(12433452038, locator['artifactId'])
-        self.assertEqual('sha256:a51cad9fe390a6579b6ce40f1245f5020730db5b44c44ff2a2453472982ab225',
+        self.assertEqual(16853500809, locator['artifactId'])
+        self.assertEqual('sha256:ce7e6ff30dadd2f984f1721c4e31a6ce177825217a224a4b7baf259dfa683011',
                          locator['artifactSha256'])
-        self.assertEqual('d2243aac89368df2776b6617fd5a623bd6754cb2', locator['trustedWorkflowSha'])
-        self.assertEqual('ca7dd6d02193df66c1bcba9867255321e74a1fe6', recovery.SDK_FROZEN_REVISION)
-        self.assertEqual('c8400811dca2e4f8c23f7c459b1abe6ad78d5348', locator['originalProducer']['commit'])
+        self.assertEqual('7d380a87d16f84c738110b61d720e1ee929ee14e', locator['trustedWorkflowSha'])
+        self.assertEqual('748466a65d5aa538a634f7c57242a8f1210d0c6a', recovery.SDK_FROZEN_REVISION)
+        self.assertEqual('80e6ddd8c4167e11cdd5314e56c6473c5a6618cb', locator['originalProducer']['commit'])
         self.git(root, 'merge-base', '--is-ancestor', recovery.SDK_FROZEN_REVISION, 'HEAD')
+        # The signed Runtime was built by the tested merge of this ancestor, with the same tree.
+        signed_head = '748466a65d5aa538a634f7c57242a8f1210d0c6a'
+        self.git(root, 'merge-base', '--is-ancestor', signed_head, 'HEAD')
         self.assertEqual(locator['originalProducer']['tree'],
-                         self.git(root, 'rev-parse', recovery.SDK_FROZEN_REVISION + '^{tree}').strip())
+                         self.git(root, 'rev-parse', signed_head + '^{tree}').strip())
         instances = tuple(p for p in recovery.PHASE_INSTANCE_IDS if p.product != 'sdk')
-        self.assertEqual(recovery._phase_git_inventories(root, recovery.SDK_FROZEN_REVISION, instances),
-                         recovery._phase_git_inventories(root, self.git(root, 'rev-parse', 'HEAD').strip(), instances))
+        frozen = recovery._phase_git_inventories(root, recovery.SDK_FROZEN_REVISION, instances)
+        current = recovery._phase_git_inventories(root, self.git(root, 'rev-parse', 'HEAD').strip(), instances)
+        self.assertEqual(recovery._phase_git_inventories(root, signed_head, instances), current)
+        self.assertEqual(signed_head, recovery.SDK_FROZEN_REVISION)
+        self.assertEqual(frozen, current)
 
     def test_runtime_recovery_skips_all_sdk_jobs_even_with_successful_runtime(self):
         source = (HELPER.parents[3] / '.github/workflows/product-validation.yml').read_text()
         jobs = re.findall(r'^  (sdk-[a-z0-9-]+):\n(.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)',
                           source, re.MULTILINE | re.DOTALL)
         # Native validation election now runs in sdk-ios-packages.
-        self.assertEqual(69, len(jobs))
+        # D70 added 3 workers x 2 repeats x (selector, worker).
+        self.assertEqual(81, len(jobs))
         self.assertTrue({"sdk-checkpoint-4", "sdk-checkpoint-6", "sdk-checkpoint-7",
                          "sdk-checkpoint-8", "sdk-checkpoint-9", "sdk-checkpoint-10"}
                         <= {name for name, _ in jobs})
@@ -501,6 +583,18 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         self.assertTrue(result["recovery_control_admitted"])
         self.assertFalse(result["full_acceptance_current"])
         self.assertEqual(self.producer, result["historical_acceptance_producer"])
+
+    def test_only_reviewed_owner_pull_requests_may_continue(self):
+        self.sdk_mode()
+        for number, accepted in ((40, True), (41, False), (True, False), (None, False)):
+            event = copy.deepcopy(self.event)
+            event["number"] = event["pull_request"]["number"] = number
+            environment = dict(self.environment, GITHUB_REF=f"refs/pull/{number}/merge")
+            if accepted:
+                self.assertTrue(self.verify(event=event, environment=environment)["recovery_control_admitted"])
+            else:
+                with self.subTest(number=number), self.assertRaisesRegex(ValueError, "not a reviewed owner"):
+                    self.verify(event=event, environment=environment)
 
     def test_sdk_control_tree_mismatch_and_unauthorized_event_are_rejected(self):
         self.sdk_mode()

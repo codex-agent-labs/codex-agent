@@ -280,6 +280,36 @@ def implicit_success_violations(text: str) -> list[tuple[str, str, str, tuple[st
 
 
 class WorkflowJobStatusGateTest(unittest.TestCase):
+    def test_core_checkpoint_issues_after_success_with_unused_or_recovered_requests(self):
+        jobs = _jobs((WORKFLOWS / "sdk-core-binary-validation.yml").read_text())
+        name = "sdk-checkpoint-11"
+        self.assertEqual(("sdk-collect-11",), jobs[name]["needs"])
+        condition = jobs[name]["if"]
+        parents = _ancestors(jobs, name)
+        self.assertIn("sdk-core-binary-retry-2", parents)
+        for winner in range(3):
+            statuses = dict.fromkeys(parents, "success")
+            for n in (1, 2):
+                if n > winner:
+                    statuses[f"sdk-core-binary-lost-{n}"] = statuses[f"sdk-core-binary-retry-{n}"] = "skipped"
+            if winner:
+                statuses["sdk-core-binary"] = "cancelled"
+            if winner == 2:
+                statuses["sdk-core-binary-retry-1"] = "cancelled"
+            def runs(collect="success", enabled=True, cancelled=False, failed="false"):
+                if not _STATUS_FUNCTIONS.search(condition) and set(statuses.values()) != {"success"}:
+                    return False
+                return _Evaluator(condition.replace("cancelled()", str(cancelled).lower()), {
+                    "inputs.sdkCheckpoints": enabled, "needs.sdk-collect-11.result": collect,
+                    "needs.sdk-collect-11.outputs.wave_failed": failed}).evaluate()
+            with self.subTest(winner=winner):
+                self.assertIs(runs(), True)
+                for result in ("failure", "cancelled", "skipped"):
+                    self.assertIs(runs(result), False)
+                self.assertIs(runs(enabled=False), False)
+                self.assertIs(runs(cancelled=True), False)
+                self.assertIs(runs(failed="true"), False)
+
     def test_no_job_is_skipped_by_a_hidden_mode_skipped_ancestor(self) -> None:
         workflows = sorted(WORKFLOWS.glob("*.yml"))
         self.assertIn(WORKFLOWS / "product-validation.yml", workflows)
@@ -331,7 +361,6 @@ jobs:
                   "needs.plan.outputs.remote_build_authorized == 'true'",
                   "needs.plan.outputs.validation_reused != 'true'")
         specific = {
-            "product": ("needs.plan.outputs.product_matrix != '[]'",),
             "android": ("needs.plan.outputs.reviewed_android != 'true'", "needs.plan.outputs.lane_android == 'true'"),
         }
         for name, extra in specific.items():

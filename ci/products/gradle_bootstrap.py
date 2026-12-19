@@ -273,30 +273,419 @@ _SDK_SEED_SCRIPT = """gradle.projectsEvaluated {
 """
 
 
-# The seed is the one online resolution; registries refuse hosted runners
-# transiently (HTTP 429/5xx, resets). Strict verification metadata still pins
-# every checksum, so a later attempt can only fetch the same pinned bytes.
+# Every online seed is a strictly verified dependency resolution feeding an --offline product build.
+# GitHub-hosted runners share Maven Central's per-IP throttle (S45, S58, S60-S67, S71: HTTP 429 for 5-30
+# min; S73: the JavaScript validation seed failed all three of its 40 s attempts), so a refused or
+# timed-out fetch gets gradle_retry's schedule, continued to 70 min; any other Gradle exit keeps the two short repeats,
+# and a launch failure is never repeated.
+# The build must keep naming Central itself (S74): Gradle keys cached module metadata by repository URL, the
+# offline product command declares Central, and workers refuse every init script that could add a mirror
+# view. Waiting alone is not enough either: S104 (job 154061571403) was refused for 70 min. So after a
+# refusal the next attempt keeps Central's URLs while _CentralMirrorProxy serves them from the mirror.
 _SDK_SEED_RETRY_DELAYS = (10, 30)
+# Attempts alternate between the mirror and Central itself, so the long schedule only matters when both refuse.
+_SEED_REFUSAL_DELAYS = (60, 120, 240) + (300,) * 12
+_SEED_REFUSAL_DEADLINE_SECONDS = 70 * 60
+_SEED_MIRROR_DELAY = 5
+_SEED_LOG_SCAN_BYTES = 1024 * 1024
+_SEED_LOG_TAIL_LINES = 200
+_SEED_REFUSED_FETCH = re.compile(r"Could not (?:GET|HEAD) 'https://[^'\s]+'\. Received status code (?:429|5[0-9][0-9])")
+_CENTRAL_HTTP_CAUSE = re.compile(
+    r"(?m)^Caused by: org\.gradle\.internal\.resource\.transport\.http\.HttpErrorStatusCodeException: "
+    r"Could not (?:GET|HEAD) 'https://repo\.maven\.apache\.org/maven2/[^'\s]+'\. "
+    r"Received status code (?:429|5[0-9][0-9]) from server:")
+_SEED_NETWORK_FAILURES = ("Read timed out", "Connect timed out", "Connection reset", "UnknownHostException",
+                          "nodename nor servname provided", "Temporary failure in name resolution",
+                          "Name or service not known", "No such host is known")
+_SEED_UNRESOLVED_PLUGIN = re.compile(
+    r"Plugin \[id: '[^']+', version: '[^']+'(?:, apply: false)?\] was not found in any of the following sources:"
+    r"[\s\S]{0,2000}?\(could not resolve plugin artifact '[^']+'\)")
 
 
-def _run_online_seed(command, root: Path, environment, destination: Path) -> None:
-    """Retry only a nonzero Gradle exit; gradle.log is always the latest attempt."""
+_CENTRAL_HOST = "repo.maven.apache.org"
+_CENTRAL_MIRROR = "https://maven-central.storage-download.googleapis.com"
+_PROXY_HEAD_BYTES = 64 * 1024
+# The JDK's published default cacerts password; it guards a throwaway copy of public trust anchors, not a secret.
+_TRUST_STORE_PASSWORD = "changeit"
+
+
+def _proxy_head(connection) -> bytes:
+    head = b""
+    while b"\r\n\r\n" not in head:
+        chunk = connection.recv(4096)
+        if not chunk:
+            break
+        head += chunk
+        if len(head) > _PROXY_HEAD_BYTES:
+            raise ValueError("Dependency seed proxy request head is excessive")
+    return head
+
+
+def _proxy_relay(left, right) -> None:
+    import select
+    peers = {left: right, right: left}
+    while True:
+        readable, _, _ = select.select(list(peers), [], [], 300)
+        if not readable:
+            return
+        for source in readable:
+            data = source.recv(65536)
+            if not data:
+                return
+            peers[source].sendall(data)
+
+
+class _CentralMirrorProxy:
+    """Answer one seed's Maven Central URLs from Central's public mirror, for that Gradle process only.
+
+    A loopback CONNECT proxy ends TLS for Central's host alone, with a fresh certificate that only this
+    attempt's trust store holds; the mirror itself is read with ordinary TLS verification and every other
+    host is relayed untouched. It decides where bytes come from, never which bytes are accepted: the seed
+    stays --dependency-verification=strict, so each artifact and metadata file must match its sha256 pin.
+    """
+
+    def __init__(self, java_home: Path, *, mirror=_CENTRAL_MIRROR, opener=None):
+        self._java_home, self._mirror, self._opener = Path(java_home), mirror, opener
+        self.served = 0
+
+    def __enter__(self):
+        import shutil
+        import socketserver
+        import ssl
+        import tempfile
+        import threading
+        import urllib.request
+        if self._opener is None:
+            self._opener = urllib.request.build_opener().open
+        self._temporary = tempfile.TemporaryDirectory(prefix="central-mirror-")
+        try:
+            work = Path(self._temporary.name)
+            key, certificate, self._store = work / "key.pem", work / "certificate.pem", work / "trust"
+            config = work / "openssl.cnf"
+            config.write_text("[req]\ndistinguished_name=name\nx509_extensions=host\nprompt=no\n"
+                              f"[name]\nCN={_CENTRAL_HOST}\n[host]\nsubjectAltName=DNS:{_CENTRAL_HOST}\n"
+                              "basicConstraints=critical,CA:TRUE\nextendedKeyUsage=serverAuth\n", encoding="ascii")
+            quiet = dict(check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-sha256",
+                            "-config", str(config), "-keyout", str(key), "-out", str(certificate)], **quiet)
+            shutil.copyfile(self._java_home / "lib/security/cacerts", self._store)
+            self._store.chmod(0o600)
+            keytool = self._java_home / "bin" / ("keytool.exe" if _is_windows() else "keytool")
+            subprocess.run([str(keytool), "-importcert", "-noprompt", "-alias", "codex-agent-central-mirror",
+                            "-file", str(certificate), "-keystore", str(self._store),
+                            "-storepass", _TRUST_STORE_PASSWORD], **quiet)
+            self._tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            self._tls.load_cert_chain(certificate, key)
+            proxy = self
+
+            class Handler(socketserver.BaseRequestHandler):
+                def handle(self):
+                    proxy._handle(self.request)
+
+            class Server(socketserver.ThreadingTCPServer):
+                daemon_threads = True
+
+            self._server = Server(("127.0.0.1", 0), Handler)
+        except BaseException:
+            self._temporary.cleanup()
+            raise
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *_):
+        self._server.shutdown()
+        self._server.server_close()
+        self._temporary.cleanup()
+
+    def arguments(self) -> list[str]:
+        return ["-Dhttps.proxyHost=127.0.0.1", f"-Dhttps.proxyPort={self._server.server_address[1]}",
+                f"-Djavax.net.ssl.trustStore={self._store}",
+                f"-Djavax.net.ssl.trustStorePassword={_TRUST_STORE_PASSWORD}"]
+
+    def _handle(self, client) -> None:
+        import socket
+        try:
+            request = _proxy_head(client).split(b"\r\n", 1)[0].decode("latin-1").split()
+            if len(request) != 3 or request[0] != "CONNECT" or not request[1].endswith(":443"):
+                client.sendall(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                return
+            host = request[1].rsplit(":", 1)[0]
+            if host == _CENTRAL_HOST:
+                client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                with self._tls.wrap_socket(client, server_side=True) as tls:
+                    self._answer(tls)
+                return
+            with socket.create_connection((host, 443), timeout=60) as upstream:
+                client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                _proxy_relay(client, upstream)
+        except (OSError, ValueError):
+            return  # Gradle reports the broken fetch; the seed's own schedule decides what happens next.
+
+    def _answer(self, tls) -> None:
+        import urllib.error
+        import urllib.request
+        line = _proxy_head(tls).split(b"\r\n", 1)[0].decode("latin-1").split()
+        if len(line) != 3 or line[0] not in ("GET", "HEAD") or not line[1].startswith("/maven2/"):
+            tls.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return
+        response, status = None, 502
+        # A file the mirror lacks is asked of Central itself, so "missing" is only ever Central's own answer.
+        for origin in (self._mirror, f"https://{_CENTRAL_HOST}"):
+            try:
+                response = self._opener(urllib.request.Request(origin + line[1], method=line[0]), timeout=120)
+                break
+            except urllib.error.HTTPError as error:
+                status = error.code
+        if response is None:
+            tls.sendall(b"HTTP/1.1 %d Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" % status)
+            return
+        with response:
+            head = [f"HTTP/1.1 {response.status} OK", "Connection: close"]
+            head += [f"{name}: {response.headers[name]}" for name in
+                     ("Content-Length", "Content-Type", "Last-Modified", "ETag") if response.headers.get(name)]
+            tls.sendall(("\r\n".join(head) + "\r\n\r\n").encode("latin-1"))
+            if line[0] == "GET":
+                while chunk := response.read(1024 * 1024):
+                    tls.sendall(chunk)
+        self.served += 1
+
+
+def _seed_refused_fetch(text: str, *, require_transport=False) -> bool:
+    """A missing plugin can justify local retry, never a relay without a transport cause."""
+    if "Dependency verification failed" in text or "verification-metadata" in text:
+        return False
+    # S108: Gradle can fail downloading a resolved plugin jar without the
+    # resolution preamble. Require its typed HTTP cause and failed build.
+    if "\nBUILD FAILED in " in text and _CENTRAL_HTTP_CAUSE.search(text):
+        return True
+    if "FAILURE: Build failed" not in text:
+        return False
+    if not require_transport and _SEED_UNRESOLVED_PLUGIN.search(text):
+        return True
+    if "Could not resolve" not in text:
+        return False
+    return _SEED_REFUSED_FETCH.search(text) is not None or any(marker in text for marker in _SEED_NETWORK_FAILURES)
+
+
+def print_log_tail(log_path: Path, *, label="dependency-seed") -> None:
+    """Copy the end of a failed private log into the job log, never as workflow commands."""
+    import sys
+    from collections import deque
+    try:
+        with open(log_path, "rb") as handle:
+            tail = deque(handle, maxlen=_SEED_LOG_TAIL_LINES)
+    except OSError as error:
+        print(f"{label}: {Path(log_path).name} unavailable: {error}", file=sys.stderr, flush=True)
+        return
+    print(f"{label}: last {len(tail)} lines of {log_path}:", file=sys.stderr)
+    for raw in tail:
+        # A leading "::" would be parsed as a workflow command; indent every line.
+        print("  | " + raw.decode("utf-8", "replace").rstrip("\r\n"), file=sys.stderr)
+    sys.stderr.flush()
+
+
+_REFERENCED_LOG = re.compile(r"(?<![\w/.-])(/[^\s;'\"]+\.log)(?![\w/])")
+
+
+def report_referenced_logs(message: str) -> None:
+    """Before a worker exits on "... failed; see <absolute .log>", print each named log's tail (S73, S74:
+    the failing Gradle log was never shown). Only existing regular files are read; nothing else changes."""
+    seen = set()
+    for match in _REFERENCED_LOG.findall(str(message)):
+        path = Path(match)
+        if match in seen or path.is_symlink() or not path.is_file():
+            continue
+        seen.add(match)
+        print_log_tail(path, label="worker-failure")
+
+
+@contextmanager
+def _seed_route(mirrored: bool, environment):
+    """Extra Gradle arguments for one attempt: none for Central itself."""
+    import sys
+    if not mirrored:
+        yield []
+        return
+    try:
+        proxy = _CentralMirrorProxy(Path(environment.get("JAVA_HOME", ""))).__enter__()
+    except (OSError, subprocess.SubprocessError) as error:
+        # Losing the detour must never lose the attempt: ask Central again.
+        print(f"dependency-seed: mirror route unavailable: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+        yield []
+        return
+    try:
+        yield proxy.arguments()
+    finally:
+        proxy.__exit__(None, None, None)
+        print(f"dependency-seed: {proxy.served} Maven Central files read from its mirror", file=sys.stderr, flush=True)
+
+
+def _seed_missing_at_central(text: str) -> bool:
+    if ("FAILURE: Build failed" not in text or "Could not find " not in text
+            or "Dependency verification failed" in text or "verification-metadata" in text):
+        return False
+    if __package__ == "ci.products":
+        from ci.product_reuse import _searched_locations
+    else:
+        from product_reuse import _searched_locations
+    return any(url.startswith(f"https://{_CENTRAL_HOST}/maven2/") for url in _searched_locations(text))
+
+
+def _lane_retry():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("codex_gradle_retry",
+        Path(__file__).resolve().parents[2] / ".github/actions/run-ci-lane/gradle_retry.py")
+    retry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(retry)
+    return retry
+
+
+def _seed_failure_tail(path: Path) -> tuple[str | None, bool]:
+    """Return (tail, truncated), vetoing retry with None on a failed check anywhere."""
+    failed_check = _lane_retry()._failed_check
+    tail = bytearray()
+    overlap = ""
+    truncated = False
+    with path.open("rb") as log:
+        while chunk := log.read(64 * 1024):
+            # Only the test count in "tests completed, N failed" has variable
+            # width. Fold digits for the check scan so even a split count fits
+            # in the overlap. Keep the original bytes for fetch classification.
+            scan = re.sub(r"[0-9]+", "0", overlap + chunk.decode("utf-8", "replace"))
+            if failed_check(scan):
+                return None, False
+            overlap = scan[-64:]
+            tail.extend(chunk)
+            if len(tail) > _SEED_LOG_SCAN_BYTES:
+                truncated = True
+                del tail[:-_SEED_LOG_SCAN_BYTES]
+    return tail.decode("utf-8", "replace"), truncated
+
+
+class FetchExhausted(ValueError):
+    """The strict seed failed exclusively on positively identified transport errors."""
+
+    def report(self):
+        import sys
+        key = require_sha256(os.environ.get("BUILD_KEY"), "elected worker")
+        print(self, file=sys.stderr)
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            output.write("fetch=transport\n")
+        print("fetch-exhausted", key, file=sys.stderr, flush=True)
+        return 75
+
+
+@contextmanager
+def worker_fetch_exit():
+    try:
+        yield
+    except FetchExhausted as error:
+        raise SystemExit(error.report()) from None
+
+
+def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path, failure: str,
+                           stdin=None) -> None:
+    """Run one strictly verified online dependency seed against the repositories the offline product uses.
+
+    gradle.log is always the latest attempt; each earlier attempt is kept as gradle-attempt-N.log.
+    """
+    import sys
+    if list(command).count("--dependency-verification=strict") != 1:
+        raise ValueError("An online dependency seed must be strictly verified")
     log_path = destination / "gradle.log"
-    attempts = len(_SDK_SEED_RETRY_DELAYS) + 1
-    for attempt in range(1, attempts + 1):
+    started = time.monotonic()
+    transport_only = True
+    # Only the build-logic seed is warmed by cache-warm.yml. A cache hit is
+    # a routing hint. The same pinned fixture still resolves under strict verification.
+    if (environment.get("CODEX_SDK_MODULE_CACHE_RESTORED") == "true"
+            and "resolveSdkBuildDependencies" in command):
+        with log_path.open("xb") as log:
+            result = subprocess.run([*command, "--offline"], cwd=cwd, env=dict(environment), stdin=stdin,
+                                    stdout=log, stderr=subprocess.STDOUT, check=False)
+        if not result.returncode:
+            return
+        text, truncated = _seed_failure_tail(log_path)
+        if (result.returncode != 1 or text is None or "FAILURE: Build failed" not in text
+                or _lane_retry().served_from_cache(result.returncode, text)):
+            print_log_tail(log_path)
+            raise ValueError(f"{failure} during strict offline resolution; see {log_path}")
+        transport_only = not truncated
+        os.link(log_path, destination / "gradle-offline.log")
+        log_path.unlink()
+    attempt, retries, mirrored, refresh = 0, 0, False, False
+    while True:
+        attempt += 1
         if attempt > 1:
             # Keep each earlier attempt's exact log; never reuse or truncate one.
-            previous = destination / f"gradle-attempt-{attempt - 1}.log"
-            os.link(log_path, previous)
+            os.link(log_path, destination / f"gradle-attempt-{attempt - 1}.log")
             log_path.unlink()
-        with log_path.open("xb") as log:
-            result = subprocess.run(command, cwd=root, env=dict(environment), stdout=log,
+        with log_path.open("xb") as log, _seed_route(mirrored, environment) as route:
+            args = [*command, *route]
+            if refresh:
+                args.append("--refresh-dependencies")
+            result = subprocess.run(args, cwd=cwd, env=dict(environment), stdin=stdin, stdout=log,
                                     stderr=subprocess.STDOUT, check=False)
         if not result.returncode:
             return
-        if attempt < attempts:
-            time.sleep(_SDK_SEED_RETRY_DELAYS[attempt - 1])
-    raise ValueError(f"Pinned SDK dependency seeding failed after {attempts} attempts; see {log_path}")
+        text, truncated = _seed_failure_tail(log_path)
+        if text is None:
+            transport_only = False
+            break
+        # The tail selects the local retry schedule. Relay requires complete evidence for every attempt.
+        transport_only &= (not truncated and result.returncode == 1
+                           and _seed_refused_fetch(text, require_transport=True))
+        # A missing module on the mirror still gets a direct Central read.
+        refused = (mirrored and not refresh) or _seed_refused_fetch(text)
+        schedule = _SEED_REFUSAL_DELAYS if refused else _SDK_SEED_RETRY_DELAYS
+        if retries >= len(schedule) or (refused and time.monotonic() - started + schedule[retries]
+                                        > _SEED_REFUSAL_DEADLINE_SECONDS):
+            break
+        delay = schedule[retries]
+        retries += 1
+        # S92/S94: refresh a cached Central miss through the proxy once. A genuine
+        # absence keeps the two short repeats and ends with a direct Central read.
+        refresh = retries == 1 and not refused and _seed_missing_at_central(text)
+        mirrored = refresh or (refused and not mirrored)
+        if mirrored:
+            delay = _SEED_MIRROR_DELAY
+        print(f"dependency-seed: attempt {attempt} failed{' on a refused fetch' if refused else ''};"
+              f" retrying in {delay}s", file=sys.stderr, flush=True)
+        time.sleep(delay)
+    print_log_tail(log_path)
+    error = FetchExhausted if transport_only else ValueError
+    raise error(f"{failure} after {attempt} attempts; see {log_path}")
+
+
+def run_unverified_root_build(command, *, cwd: Path, environment, log) -> tuple[int, list[str]]:
+    """Run one unverified root build into an open binary log, as gradle_retry.py --prefetch-on-refusal does.
+
+    Returns its exit code and the command that produced it; a healthy build runs exactly once, as given.
+    """
+    root = Path(cwd).resolve(strict=True)
+    retry = _lane_retry()
+    ran = []
+
+    def execute(argv):
+        ran.append(list(argv))
+        log.flush()
+        start = os.fstat(log.fileno()).st_size
+        code = subprocess.run(argv, cwd=root, env=environment, stdout=log, stderr=subprocess.STDOUT).returncode
+        with open(log.name, "rb") as source:
+            source.seek(max(start, os.fstat(source.fileno()).st_size - retry.OUTPUT_TAIL_BYTES))
+            return code, source.read().decode("utf-8", "replace")
+
+    def prefetch():
+        return subprocess.run(["bash", ".github/actions/run-ci-lane/root-dependency-prefetch.sh",
+            "android-aapt2-prefetch.init.gradle"], cwd=root, env=environment, stdin=subprocess.DEVNULL,
+            stdout=log, stderr=subprocess.STDOUT).returncode
+
+    code = retry.run(list(command), runner=execute, prefetch=prefetch)
+    return code, ran[-1]
+
+
+def _run_online_seed(command, root: Path, environment, destination: Path) -> None:
+    run_strict_online_seed(command, cwd=root, environment=environment, destination=destination,
+                           failure="Pinned SDK dependency seeding failed")
 
 
 def seed_sdk_gradle_dependencies(root: Path, revision: str, wrapper: Path,
@@ -592,11 +981,8 @@ def seed_sdk_maven_binary_dependencies(root: Path, revision: str, wrapper: Path,
         # mavenLocal is deliberately NOT added as a resolution repository.
         command.append(f'-Dmaven.repo.local={maven}')
     started = time.monotonic_ns()
-    with (destination / 'gradle.log').open('xb') as log:
-        result = subprocess.run(command, cwd=root, env=dict(environment), stdout=log,
-            stderr=subprocess.STDOUT, check=False)
-    if result.returncode:
-        raise ValueError(f'Pinned SDK dependency seed failed; see {destination / "gradle.log"}')
+    run_strict_online_seed(command, cwd=root, environment=environment, destination=destination,
+                           failure='Pinned SDK dependency seed failed')
     write_canonical_json(destination / 'seed-timing.json', {
         'elapsedNs': time.monotonic_ns() - started, 'consumerTarget': consumer_target})
 
@@ -651,11 +1037,8 @@ def seed_sdk_ios_native_distribution(root: Path, revision: str, wrapper: Path,
         'downloadKotlinNativeDistribution', 'resolveSdkIosDependencies',
         '--dependency-verification=strict', '--no-daemon',
         '--no-configuration-cache', '--console=plain', '-Pkotlin.native.distribution.type=prebuilt']
-    with (destination / 'gradle.log').open('xb') as log:
-        result = subprocess.run(command, cwd=root, env=dict(environment), stdout=log,
-            stderr=subprocess.STDOUT, check=False)
-    if result.returncode:
-        raise ValueError(f'SDK native tool setup failed; see {destination / "gradle.log"}')
+    run_strict_online_seed(command, cwd=root, environment=environment, destination=destination,
+                           failure='SDK native tool setup failed')
     from .inventory import load_canonical_json_bytes, require_array, require_exact_keys, require_integer, require_sha256
     from .toolchain import _tree_digest
     policy = require_exact_keys(load_canonical_json_bytes(git_regular_blob_bytes(root, revision,
@@ -719,7 +1102,10 @@ def main(argv=None):
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--native-archive', type=Path)
     arguments = vars(parser.parse_args(argv))
-    prepare_core_consumer_dependencies(**arguments, environment=os.environ)
+    try:
+        prepare_core_consumer_dependencies(**arguments, environment=os.environ)
+    except FetchExhausted as error:
+        return error.report()
     return 0
 
 

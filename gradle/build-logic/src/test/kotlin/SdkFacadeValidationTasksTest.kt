@@ -207,6 +207,7 @@ class SdkFacadeValidationTasksTest {
             val request = scratch.resolve("request.json").apply { writeText("{}\n") }
             val result = GradleRunner.create().withProjectDir(repository).withArguments(
                 "ciProductPhase", "--dry-run", "--offline", "--no-configuration-cache", "--console=plain",
+                "--gradle-user-home", System.getenv("GRADLE_USER_HOME") ?: File(System.getProperty("user.home"), ".gradle").path,
                 "-PcodexAgent.product=sdk", "-PcodexAgent.component=sdk-core", "-PcodexAgent.phase=validation",
                 "-PcodexAgent.target=jvm", "-PcodexAgent.sdkVersion=0.8.1", "-PcodexAgent.candidateTree=$tree",
                 "-PcodexAgent.sdkFacadeValidationRequest=${request.path}",

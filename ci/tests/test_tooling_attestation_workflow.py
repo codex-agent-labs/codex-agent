@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import unittest
+from ci.tests.upload_retry_shape import collapse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -11,7 +12,7 @@ WORKFLOW = ROOT / ".github/workflows/contract-validation.yml"
 class ToolingAttestationWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.source = WORKFLOW.read_text(encoding="utf-8")
+        cls.source = collapse(WORKFLOW.read_text(encoding="utf-8"))
         cls.job = cls.source.split("\n  tooling-attestation:\n", 1)[1].split(
             "\n  product-tooling:\n", 1,
         )[0]
@@ -19,10 +20,10 @@ class ToolingAttestationWorkflowTest(unittest.TestCase):
             encoding="utf-8").split("\n  merge-gate:\n", 1)[1]
 
     def test_protected_secret_can_cross_both_reusable_workflow_calls(self):
-        caller = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        caller = collapse((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
         root_call = caller.split("\n  product-validation:\n", 1)[1].split(
             "\n  sdk-failed-catalog-custody:\n", 1)[0]
-        child = (ROOT / ".github/workflows/product-validation.yml").read_text(encoding="utf-8")
+        child = collapse((ROOT / ".github/workflows/product-validation.yml").read_text(encoding="utf-8"))
         contract_call = child.split("\n  contract-validation:\n", 1)[1].split(
             "\n  contract-phase10-pgp-authority:\n", 1)[0]
         self.assertIn("    secrets: inherit\n", root_call)
@@ -132,9 +133,9 @@ class ToolingAttestationWorkflowTest(unittest.TestCase):
         )
 
     def test_protected_publication_selects_the_signer_source(self):
-        caller = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        caller = collapse((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
         self.assertIn("uses: codex-agent-labs/codex-agent/.github/workflows/product-validation.yml@reuse-authority", caller)
-        workflow = (ROOT / ".github/workflows/product-validation.yml").read_text(encoding="utf-8")
+        workflow = collapse((ROOT / ".github/workflows/product-validation.yml").read_text(encoding="utf-8"))
         self.assertIn("uses: codex-agent-labs/codex-agent/.github/actions/resolve-product-publication@reuse-authority", workflow)
         self.assertIn("source_sha: ${{ steps.publication.outputs.source-sha }}", workflow)
         child = workflow.split("\n  contract-validation:\n", 1)[1].split("\n  tooling-only-status:\n", 1)[0]

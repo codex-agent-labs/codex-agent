@@ -483,11 +483,14 @@ def execute(plan, discovery, state, destination, *, expected_build_key,
                 validation_capture=trees["originalValidationCapture"],
                 **common_original)
         else:
+            from sdk_android_upload_locator import historical_validation_origin
+            origin = historical_validation_origin(completed_frozen, validation, producer, token,
+                artifact=(validation_artifact_id, validation_artifact_sha256))
             original_context = verified_original_android_firebase_validation(
                 plan, selected_receipt_path,
                 validation_artifact_id=validation_artifact_id,
                 validation_artifact_sha256=validation_artifact_sha256,
-                trusted_workflow_sha=trusted_workflow_sha,
+                trusted_workflow_sha=origin["workflowSha"] if origin else trusted_workflow_sha,
                 trusted_android_workflow_sha=trusted_android_workflow_sha,
                 expected_original_run_id=expected_original_run_id,
                 expected_original_run_attempt=expected_original_run_attempt,
@@ -604,6 +607,10 @@ def main(argv=None):
             execute(**arguments, environ=os.environ, token=os.environ.get("GITHUB_TOKEN", ""),
                     **admissions, **semantic)
     except (OSError, ValueError) as error:
+        from products.gradle_bootstrap import FetchExhausted, report_referenced_logs
+        report_referenced_logs(str(error))
+        if isinstance(error, FetchExhausted) and os.environ.get("GITHUB_OUTPUT") and os.environ.get("BUILD_KEY"):
+            return error.report()
         parser.error(str(error))
     return 0
 
