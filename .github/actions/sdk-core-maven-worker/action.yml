@@ -469,7 +469,8 @@ runs:
           if os.environ.get('CODEX_AGENT_COMPLETED_REUSE_POLICY'):
               fields['--completed-frozen-policy'] = os.environ['CODEX_AGENT_COMPLETED_REUSE_POLICY']
           if os.environ.get('CODEX_AGENT_SDK_CHECKPOINT'):
-              if component != 'sdk-core' or phase not in ('binary', 'package'):
+              if not (component == 'sdk-core' and phase in ('binary', 'package') or
+                      component == 'sdk-android' and phase == 'binary' and os.environ.get('GITHUB_JOB') == 'sdk-android-binary'):
                   raise ValueError('Checkpoint requires a registered Core consumer')
               fields['--sdk-checkpoint-owner'] = os.environ['CODEX_AGENT_CHECKPOINT_OWNER_POLICY']
               fields['--sdk-checkpoint'] = os.environ['CODEX_AGENT_SDK_CHECKPOINT']
