@@ -856,9 +856,10 @@ class CompletedSdkControlsTest(unittest.TestCase):
             if mode == 'absent': environment = {}
             http = fixture.api(details={'binary': artifact})
             def read(url, token):
-                if url.endswith('/actions/jobs/101'):
+                if '/attempts/2/jobs?' in url:
                     import json
-                    return json.dumps(job).encode()
+                    # D10: the native locator is served from the fresh attempt listing.
+                    return json.dumps({'jobs': [job]}).encode()
                 return http(url, token)
             with self.subTest(mode=mode), ExitStack() as stack:
                 stack.enter_context(patch.dict(os.environ, environment, clear=True))
@@ -884,7 +885,7 @@ class CompletedSdkControlsTest(unittest.TestCase):
                     observed = completed.observe_original(original, receipt, 'not-a-real-token', native_locator=locator)
                     self.assertEqual(locator, observed[2])
                     self.assertEqual(1 if mode == 'matching' else 2,
-                        sum(call.args[0].endswith('/actions/jobs/101') for call in api.call_args_list))
+                        sum('/attempts/2/jobs?' in call.args[0] for call in api.call_args_list))
                     self.assertEqual(1 if mode == 'matching' else 2,
                         sum(call.args[0].endswith('/actions/artifacts/101') for call in api.call_args_list))
                     if mode == 'matching':
@@ -900,7 +901,7 @@ class CompletedSdkControlsTest(unittest.TestCase):
                 self.assertIsNone(products._CI_OBSERVATIONS.get())
                 if mode == 'matching':
                     completed.observe_original(original, receipt, 'not-a-real-token', native_locator=locator)
-                    self.assertEqual(2, sum(call.args[0].endswith('/actions/jobs/101') for call in api.call_args_list))
+                    self.assertEqual(2, sum('/attempts/2/jobs?' in call.args[0] for call in api.call_args_list))
 
     def test_large_native_package_member_is_bound_to_its_original_only_in_v3(self):
         import json

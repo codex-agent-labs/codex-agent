@@ -54,7 +54,8 @@ def capture_apple_validation_attestation(plan_path, destination, *, target,
         producer = products.validate_producer(products._consumer(
             plan, os.environ if environ is None else environ)["producer"])
         from sdk_apple_upload_locator import RETAINED_VALIDATION_UPLOADS, retained_validation_attestation_origin
-        retained = retained_validation_attestation_origin(target, RETAINED_VALIDATION_UPLOADS[target][0], producer)
+        reviewed = RETAINED_VALIDATION_UPLOADS.get(target)
+        retained = retained_validation_attestation_origin(target, reviewed[0], producer) if reviewed else None
         if retained is not None and artifact_id == retained["artifact_id"]:
             if (original_run_attempt is not None or
                     (artifact_sha256, expected_receipt_sha256, trusted_workflow_sha) !=

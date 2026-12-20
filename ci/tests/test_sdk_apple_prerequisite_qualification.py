@@ -55,11 +55,16 @@ class ApplePrerequisiteQualificationTest(unittest.TestCase):
                     lost.append(command)
                     raise subprocess.CalledProcessError(128, command, stderr=b"fatal: early EOF")
                 return transport(command, **kwargs)
+            # subprocess.wait may poll a successful timed Git process via time.sleep.
+            # Replace only the retry helper's clock, leaving the interpreter's clock intact.
             with patch.object(helper.subprocess, "run", side_effect=flaky), \
-                    patch.object(helper.product_reuse.time, "sleep") as sleep, patch("sys.stderr"):
+                    patch.object(helper.product_reuse, "time", spec=helper.product_reuse.time) as clock, \
+                    patch("sys.stderr"):
                 helper._acquire_original_revision(checkout, producer)
+                clock.sleep.assert_called_once_with(5)
+                clock.sleep.reset_mock()
                 helper._acquire_original_revision(checkout, producer)
-            sleep.assert_called_once_with(5)
+                clock.sleep.assert_not_called()
             self.assertEqual(lost[0], downloads[0])
             with patch.object(helper.subprocess, "run", side_effect=transport):
                 with self.assertRaisesRegex(ValueError, "tree differs"):

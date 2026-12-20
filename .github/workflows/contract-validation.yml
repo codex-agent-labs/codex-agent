@@ -181,7 +181,7 @@ jobs:
           sys.path.insert(0, 'trusted-source/ci')
           from tooling_release import RETAINED_UNSIGNED_TOOLING
           recovery = json.loads(os.environ['ORIGINAL_TOOLING'])
-          if recovery != RETAINED_UNSIGNED_TOOLING:
+          if RETAINED_UNSIGNED_TOOLING is None or recovery != RETAINED_UNSIGNED_TOOLING:
               raise ValueError('Unsigned tooling differs from reviewed original locator')
           producer = recovery['producer']
           subprocess.run(['git', '-C', 'trusted-source', 'fetch', '--no-tags', 'origin', producer['commit']], check=True)

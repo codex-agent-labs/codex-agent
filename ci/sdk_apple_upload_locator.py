@@ -1,4 +1,4 @@
-"""Locate fixed Apple uploads; never admit or download product contents."""
+"""Locate Apple uploads and check archived members. No admission here."""
 
 import argparse
 from datetime import datetime, timedelta
@@ -14,30 +14,30 @@ if __package__:
 import product_reuse as products
 from products.inventory import (
     canonical_json_bytes, load_canonical_json_bytes, read_regular_file_bytes,
-    require_integer, require_sha256, require_string,
+    require_integer, require_sha256, require_string, sha256_bytes,
 )
 from products.signing_isolation import require_no_signing_secret
 from reuse import github_output
 
 
-RETAINED_VALIDATION_UPLOADS = {
-    "ios-arm64": (
-        "sha256:1bbea1cdeb61cbd908f49480fb89fffa58c3da28de34cc42a7d0e58559ecad16",
-        11934933559, "sha256:4f1ce4fc26eeb622978509d5e1a937d1f6729041694393dc8667befb6ccf14d0", 116144183690),
-    "ios-simulator-arm64": (
-        "sha256:e7958fc10f983e5ddc41714a80587eacf8cd9ccd715b1829873113fd606917b7",
-        11935475988, "sha256:1b4e95d83b250735dd0892127b89769cff1800d54993394bc89f2ffe03d67de8", 116144183702),
-}
+# Same-PR recovery only. Closed PR 31 cannot supply new workers or signers.
+# Historical native recipes and the compact parity pins are independent.
+RETAINED_VALIDATION_UPLOADS = {}
+RETAINED_VALIDATION_ATTESTATIONS = {}
 
 # Exact raw receipts in the fully SHA-verified ios-arm64 original 12036959536.
 # These reviewed content pins enable scoped transport, not semantic admission.
 # Consumption additionally requires the matching native-qualified phase and
-# fresh original job/workflow/upload observation. Never derive raw receipts
+# the original job, workflow and independent custody. Never derive raw receipts
 # from the deterministic projection, which intentionally omits execution hashes.
+RETAINED_WORKER = 12036959536
+CURRENT_WORKER = 12550528177
+UPDATED_WORKER = 13212931745
+
 RETAINED_PARITY_SOURCE = {
     "buildKey": "sha256:468e22eaa2f42ee56fd101e6bc88a9f49eb20d721eac402c7e35c89b3d4a4bd9",
     "receiptSha256": "sha256:a9aa3a319595b754bc06ad843ff0142a4c7527824768a91cb131a3610c51adab",
-    "artifactId": 12036959536,
+    "artifactId": RETAINED_WORKER,
     "artifactSha256": "sha256:835b2c7641fb225ff2a35f8f8f326746b6bf456cdffc45a2ff07c12ede280202",
     "jobId": 116893614838,
 }
@@ -55,7 +55,7 @@ RETAINED_PARITY_REPORTS = (
 CURRENT_PARITY_SOURCE = {
     "buildKey": "sha256:eeeae1e4d6c317421f90d63756ae8257798a1c1e814124230e9d13b07c3fe44c",
     "receiptSha256": "sha256:d5c9b76469dbae2cddc6ec790d4dd992c9512d745e9d4af10b043826b6d119ec",
-    "artifactId": 12550528177,
+    "artifactId": CURRENT_WORKER,
     "artifactSha256": "sha256:1dfc8f1b00f5a22d9af20a7612838c685497e4ffaf0c89d4cc13f22ae111ac22",
     "jobId": 120787177653,
 }
@@ -73,7 +73,7 @@ CURRENT_PARITY_REPORTS = (
 UPDATED_PARITY_SOURCE = {
     "buildKey": "sha256:7988022dc469f232898a83643bcb5124b8991d6bff4fad4c4dbb2e2efebc0050",
     "receiptSha256": "sha256:df681cfa14cd2e4fbbe04e077a2d4696c0bbcad0cde0e0b6732076d206020034",
-    "artifactId": 13212931745,
+    "artifactId": UPDATED_WORKER,
     "artifactSha256": "sha256:65863c8d287fd82e089255c2d3db87ec321aa1d54bb052fa136b2f7ed7502d52",
     "jobId": 125767279918
 }
@@ -122,8 +122,95 @@ Q3_PARITY_REPORTS = (
 )
 
 
+# Only these closed PR 31 workers have independent custody. The last pin
+# authenticates the original GitHub artifact projection, including its creation
+# time, run, byte count and original head. A signed native locator is still
+# required. These bodies cannot originate a new admission.
+APPLE_HISTORY = {
+    RETAINED_WORKER: (
+        RETAINED_PARITY_SOURCE, RETAINED_PARITY_REPORTS,
+        "535bb6bc9c42a5a2b579540861c2f9b4925def92",
+        "sha256:8cd53eb12973aaa8759d8367aaa206595a519289694bc6cd3fd034771dc2eb3a",
+        "sha256:cfebb220129d92901dc03df116bee6dc33604c0f708ee31cd631be10a4f9cf92"),
+    CURRENT_WORKER: (
+        CURRENT_PARITY_SOURCE, CURRENT_PARITY_REPORTS,
+        "a1cbc80b15a96cb2915d06afe1e29e319dda52fc",
+        "sha256:458ddeeaa24fa33f237d5e7ac6cd4c24dad5cd0eb7eebee573a32fbacfb67072",
+        "sha256:c3730a2728843b0b597374e19714ef9e1904db9605a4820d83bdbd941110e61e"),
+    UPDATED_WORKER: (
+        UPDATED_PARITY_SOURCE, UPDATED_PARITY_REPORTS,
+        "48b25312f41467e98fe8faf810102ee9f0b70204",
+        "sha256:c162db0ab672e3925509580d482fb5b2699507eb6e8141051a5b60f54b77d7a5",
+        "sha256:8907ca403d167789e59b6a3515098c9fa977b1176b9ce6f1383b3f050293a9d7"),
+}
+
+
+def apple_history_files():
+    files = {}
+    for source, reports, _, body, _ in APPLE_HISTORY.values():
+        files[source["receiptSha256"]] = 16 * 1024**2
+        files[body] = 32 * 1024**2
+        for record in reports:
+            files[record["sha256"]] = record["bytes"]
+    if len(files) != 12:
+        raise ValueError("Apple history must bind exactly three independent workers")
+    return files
+
+
+def require_history_bytes(digest, raw):
+    limit = apple_history_files().get(digest)
+    if not limit or not 0 < len(raw) <= limit or sha256_bytes(raw) != digest:
+        raise ValueError("Apple history member differs from the reviewed original")
+    return raw
+
+
+def history_bytes(digest):
+    limit = apple_history_files().get(digest)
+    if not limit:
+        raise ValueError("Unregistered Apple history member")
+    # Protected issuers run directly from the publisher. The restore action
+    # supplies its checkout for consumers. Neither path is a trust input.
+    directory = Path(os.environ.get("CODEX_AGENT_APPLE_HISTORY",
+                                    Path(__file__).resolve().parents[1] / ".reuse/apple-history"))
+    if not directory.is_absolute():
+        raise ValueError("Apple history requires the protected publisher checkout")
+    return require_history_bytes(digest, read_regular_file_bytes(
+        directory / digest[7:], max_bytes=limit, reject_symlink_parents=True))
+
+
+def is_archived_apple_upload(artifact):
+    """Recognize only a verified exact locator projection, including after canonical replay."""
+    if type(artifact) is not dict:
+        return False
+    entry = APPLE_HISTORY.get(artifact.get("id"))
+    return entry is not None and sha256_bytes(canonical_json_bytes(artifact)) == entry[4]
+
+
+def archived_apple_upload(original, receipt, native, name, head):
+    entry = APPLE_HISTORY.get(original["artifactId"])
+    if entry is None or native is None:
+        return None
+    source, reports, workflow, body, metadata = entry
+    upload = native["artifact"]
+    if (receipt["producer"]["pullRequest"] != 31 or
+            (receipt["product"], receipt["component"], receipt["phase"], receipt["target"]) !=
+            ("sdk", "sdk-ios", "validation", "ios-arm64") or
+            original["workflowSha"] != workflow or receipt["buildKey"] != source["buildKey"] or
+            any(original[key] != source[key] for key in ("artifactId", "artifactSha256", "jobId")) or
+            sha256_bytes(canonical_json_bytes(upload)) != metadata or
+            upload["name"] != name or upload["workflow_run"]["head_sha"] != head or
+            upload["workflow_run"]["id"] != receipt["producer"]["runId"] or
+            history_bytes(source["receiptSha256"]) != canonical_json_bytes(receipt)):
+        raise ValueError("Archived Apple original differs from its reviewed native source")
+    history_bytes(body)
+    for record in reports:
+        if len(history_bytes(record["sha256"])) != record["bytes"]:
+            raise ValueError("Archived Apple report size changed")
+    return dict(upload)
+
+
 def retained_validation_origin(target, build_key, consumer):
-    """Select two reviewed successful uploads; selection grants no admission.
+    """Select reviewed successful uploads; selection grants no admission.
 
     Each consumer still observes the original job/upload and authenticates its
     complete bytes. Keep the original producer and receipt when signing later.
@@ -150,12 +237,9 @@ def retained_validation_attestation_origin(target, build_key, consumer):
         "tree": "8a0c0ba0fb7446dfe83d689ef624d96e553a7342", "runId": 38660614466, "runAttempt": 1}
     if (consumer["runId"], consumer["runAttempt"]) <= (producer["runId"], producer["runAttempt"]):
         return None
-    row = {
-        "ios-arm64": (11939829176, "sha256:9d3a933a94186474d41c5bb648d683e4182d9cbb7ee73d98ab1a0990bc376f6e",
-            3225406781, 116186904230, "sha256:f4d24e7f2f09630811e0d930a86f1f8964711898b6577ee48e386d86b8926be0"),
-        "ios-simulator-arm64": (11939862672, "sha256:2a98b32a3f2f1494c0259c9db060bea29ef15f549e1ad7a10572860b6ef99526",
-            3225851351, 116186904368, "sha256:0088a74dbd328828ba42ca6bf83d166f09aa1f50eceb206bea94659af97243c4"),
-    }[target]
+    row = RETAINED_VALIDATION_ATTESTATIONS.get(target)
+    if row is None:
+        return None
     return {"producer": producer, "artifact_id": row[0], "artifact_sha256": row[1],
         "artifact_bytes": row[2], "job_id": row[3], "receipt_sha256": row[4],
         "workflow_sha": "0217db8b553dfe4ed3a09b6531636ff5aa7e2ede"}

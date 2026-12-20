@@ -145,17 +145,42 @@ class ToolingOnlyWorkflowTest(unittest.TestCase):
         self.assertEqual(calls,[])
         self.assertIsNone(values['recovery']);self.assertTrue(values['missing_build'])
 
+    def test_retired_pr31_unsigned_tooling_falls_through_to_fresh_build(self):
+        from ci import tooling_release
+        from ci.products.inventory import canonical_json_bytes
+        body = re.search(r"(?ms)          python3 -B - <<'PYTHON'\n(.*?)^          PYTHON",
+                         self.jobs['tooling-plan'])[1]
+        block = next(n.body for n in ast.parse(textwrap.dedent(body)).body if isinstance(n, ast.With))
+        def assignment(name):
+            return next(i for i, n in enumerate(block) if isinstance(n, ast.Assign)
+                        and any(isinstance(x, ast.Name) and x.id == name for x in n.targets))
+        code = compile(ast.Module(body=block[assignment('selected'):assignment('values')+1],
+                                  type_ignores=[]), '<tooling election>', 'exec')
+        for selected in (None, {'artifactId': 7}):
+            values = dict(result={'selected':selected}, purpose='full', repository=ROOT,
+                          _COMPILER_INPUTS=(), _INSPECTOR_INPUTS=(),
+                          RETAINED_UNSIGNED_TOOLING=tooling_release.RETAINED_UNSIGNED_TOOLING,
+                          _ensure_original_source=lambda *_: self.fail('unexpected historical fetch'),
+                          canonical_json_bytes=canonical_json_bytes)
+            exec(code, {}, values)
+            output = values['values']
+            self.assertEqual('', output['tooling_unsigned_recovery'])
+            self.assertEqual(str(selected is None).lower(), output['tooling_miss'])
+            self.assertEqual([dict(lane='contracts', build=False, test=False, metadata=False)]
+                             if selected is None else [], json.loads(output['contract_matrix'])['include'])
+
     def test_missing_unsigned_source_is_imported_before_inventory_comparison(self):
         import subprocess
         import sys
         from unittest import mock
         sys.path.insert(0, str(Path.cwd() / 'ci'))
         import tooling_capture
-        from tooling_release import RETAINED_UNSIGNED_TOOLING
         body=re.search(r"(?ms)          python3 -B - <<'PYTHON'\n(.*?)^          PYTHON",self.jobs['tooling-plan'])[1]
         block=next(n.body for n in ast.parse(textwrap.dedent(body)).body if isinstance(n,ast.With))
-        node=next(n for n in block if isinstance(n,ast.If) and ast.unparse(n.test)=="selected is None and purpose == 'full'")
-        producer=RETAINED_UNSIGNED_TOOLING['producer'];head='c'*40;calls=[]
+        node=next(n for n in block if isinstance(n,ast.If) and ast.unparse(n.test).startswith("selected is None and purpose == 'full'"))
+        producer = dict(commit='a'*40, tree='b'*40, event='pull_request', pullRequest=31, runId=7,
+                        repository='codex-agent-labs/codex-agent', runAttempt=1, workflowPath='.github/workflows/ci.yml')
+        head='c'*40;calls=[]
         def inventory(repository, revision, paths):
             # The full existing commit/tree/unchanged-HEAD join must finish first.
             self.assertEqual(6,git.call_count)
@@ -163,7 +188,7 @@ class ToolingOnlyWorkflowTest(unittest.TestCase):
             return 'old' if revision==producer['commit'] else 'new'
         values={'selected':None,'recovery':None,'purpose':'full','repository':Path('/fixture'),
                 'revision':'current','recovery_inputs':('compiler',),
-                'RETAINED_UNSIGNED_TOOLING':RETAINED_UNSIGNED_TOOLING,
+                'RETAINED_UNSIGNED_TOOLING':{'producer':producer},
                 '_ensure_original_source':tooling_capture._ensure_original_source,
                 'git_inventory':inventory}
         with mock.patch.object(tooling_capture,'run_git',side_effect=(

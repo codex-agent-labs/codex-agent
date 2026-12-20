@@ -1538,18 +1538,32 @@ def _observe_ci_producer_jobs(
                     expected_commit=producer["commit"], expected_tree=producer["tree"],
                     pull_request=producer["pullRequest"], allow_dispatch=allow_protected_dispatch)
                 return run, commit
-            def selected_jobs():
-                if native_job_id is None:
-                    return paginated_items(f"{url}/jobs", "jobs", token)
-                job = api_json(f"https://api.github.com/repos/{repository}/actions/jobs/{native_job_id}", token)
+            def native_jobs(run):
+                # D10 (option C): one complete attempt listing per acquisition serves every native
+                # locator of that attempt (~60 single-job GETs become 1-2 pages). It is the same fresh
+                # read the full-discovery path makes; the exact ID, attempt, name, head and conclusion
+                # gates are unchanged, and live attempts are never shared (_historical_ci_observation).
+                # The run was read first by this caller, so a listing leader only makes HTTP reads and
+                # never waits on pooled work (no executor starvation).
+                listed = _historical_ci_observation(observations, ("attempt-jobs", token, url),
+                    (str(run_id), str(attempt)), lambda: {
+                        "run": run, "jobs": paginated_items(f"{url}/jobs", "jobs", token)})["jobs"]
+                matches = [row for row in listed if isinstance(row, dict) and row.get("id") == native_job_id]
+                if len(matches) != 1:
+                    raise ValueError("Native original job is missing from its authenticated attempt")
+                job = matches[0]
                 if (require_integer(job.get("id"), "Native original observed job ID", 1) != native_job_id
                         or require_integer(job.get("run_attempt"), "Native original job attempt", 1) != attempt):
                     raise ValueError("Native original job differs from its authenticated ID or attempt")
                 return [job]
-            # Both endpoints are fixed by the validated producer. Join every
-            # fresh read before checking the caller's exact workflow/job pins.
-            (run, commit), jobs = bounded_verify(lambda read: read(), (
-                source, selected_jobs))
+            if native_job_id is None:
+                # Both endpoints are fixed by the validated producer. Join every
+                # fresh read before checking the caller's exact workflow/job pins.
+                (run, commit), jobs = bounded_verify(lambda read: read(), (
+                    source, lambda: paginated_items(f"{url}/jobs", "jobs", token)))
+            else:
+                run, commit = source()
+                jobs = native_jobs(run)
             return {"run": run, "testedCommit": commit, "jobs": jobs}
         observation = (_fresh_ci_observation_values(_fresh_observation, producer, token)
             if _fresh_observation is not None else _historical_ci_observation(observations, observation_key,

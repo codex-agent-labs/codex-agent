@@ -66,6 +66,9 @@ class AndroidApkTest(unittest.TestCase):
             if command[0] != str(self.f.root.resolve()/'gradlew'):return real_run(command,**kwargs)
             self.assertEqual(apk._check_tasks(self.value),command[1:1+len(apk._check_tasks(self.value))])
             self.assertFalse(any('assemble' in x or 'ciProductPhase' in x for x in command))
+            if failure == 'log':
+                kwargs['stdout'].write(b"old-output" + b"x"*70000 + b"\n::error::HTTP 429\r##[error]rejected\xff")
+                raise subprocess.CalledProcessError(19,command)
             if failure=='process':raise subprocess.CalledProcessError(1,command)
             if failure!='missing':
                 for action,(_,pattern,_) in apk.SOURCE_CHECKS.items():
@@ -83,6 +86,21 @@ class AndroidApkTest(unittest.TestCase):
                 patch.dict(os.environ,{'JAVA_HOME':'/fixture/java','RUNNER_OS':'Linux','RUNNER_ARCH':'X64'}):
             apk.source_checks(self.f.root,self.plan,destination)
         return producer
+
+    def test_retained_source_failure_keeps_the_exit_code_and_only_prints_an_inert_tail(self):
+        import io, tempfile
+        from contextlib import redirect_stderr
+        with tempfile.TemporaryDirectory() as temporary, redirect_stderr(io.StringIO()) as stderr:
+            destination = Path(temporary).resolve() / "checks"
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                self.retained_source_checks(destination, "log")
+            self.assertEqual(19, failure.exception.returncode)
+            self.assertFalse(destination.exists())
+            text = stderr.getvalue()
+            self.assertIn("HTTP 429", text)
+            self.assertNotIn("old-output", text)
+            self.assertNotIn("::", text)
+            self.assertNotIn("##[", text)
 
     def test_retained_gate_joins_source_subset_without_old_schema_or_firebase(self):
         import tempfile,shutil

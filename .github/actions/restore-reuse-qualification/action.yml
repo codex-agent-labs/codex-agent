@@ -242,7 +242,40 @@ runs:
         operation=provision
         if [ -n "$APPROVED_ARTIFACT_ID" ]; then operation=setup; fi
         python3 -B "$source_root/.reuse/consumer.py" "$operation" --repository-root "${CONSUMER_ROOT:-$GITHUB_WORKSPACE}" --work "$RUNNER_TEMP/approved-reuse" ${checkpoint[@]+"${checkpoint[@]}"} ${parity[@]+"${parity[@]}"} ${installed[@]+"${installed[@]}"}
+        # Bind the index independently to the exact approved revision from this pass.
+        if [ "$operation" = provision ] && [ -f "$source_root/.reuse/pinned-reads/manifest.json" ]; then
+          python3 -I -B - "$source_root/.reuse" "$RUNNER_TEMP/approved-reuse/provision.json" <<'PIN_INDEX'
+        import hashlib, json, os, sys
+        from pathlib import Path
+        sys.path.insert(0, sys.argv[1])
+        import resolve
+        revision = json.loads(Path(sys.argv[2]).read_bytes())["authorityCommit"]
+        raw = resolve.contents(".reuse/pinned-reads/manifest.json", revision, maximum=1024 * 1024)
+        if raw != (Path(sys.argv[1]) / "pinned-reads/manifest.json").read_bytes():
+            raise ValueError("Pinned read index differs from the approved publisher")
+        with open(os.environ["GITHUB_ENV"], "a") as out:
+            print("CODEX_AGENT_PINNED_READS_SHA256=" + hashlib.sha256(raw).hexdigest(), file=out)
+        PIN_INDEX
+        fi
         bash "${CONSUMER_ROOT:-$GITHUB_WORKSPACE}/.github/actions/restore-reuse-qualification/install-gh.sh"
+    - name: Serve authority-pinned immutable GitHub reads to later steps
+      # D48: completed historical CI reads come from the protected reuse-authority checkout, not the
+      # shared installation quota. The explicit-qualification path can use a local action.
+      if: steps.native.outputs.supported == 'true' && inputs.artifact-id == ''
+      shell: bash
+      run: |
+        set -euo pipefail
+        source_root=$(cd "$GITHUB_ACTION_PATH/../../.." && pwd -P)
+        history="$source_root/.reuse/apple-history"
+        if [ -d "$history" ] && [ ! -L "$history" ]; then
+          if [ "$RUNNER_OS" = Windows ]; then history=$(cygpath -w "$history"); fi
+          printf 'CODEX_AGENT_APPLE_HISTORY=%s\n' "$history" >> "$GITHUB_ENV"
+        fi
+        pinned="$source_root/.reuse/pinned-reads"
+        if [ -f "$pinned/manifest.json" ] && [ ! -L "$pinned" ] && [ ! -L "$pinned/manifest.json" ]; then
+          if [ "$RUNNER_OS" = Windows ]; then pinned=$(cygpath -w "$pinned"); fi
+          printf 'CODEX_AGENT_PINNED_READS=%s\n' "$pinned" >> "$GITHUB_ENV"
+        fi
     - name: Provision independent completion pins or authenticate an explicitly selected body qualification
       if: steps.native.outputs.supported == 'true' && inputs.artifact-id != ''
       shell: bash

@@ -162,7 +162,7 @@ class RuntimePackageToolingTest(unittest.TestCase):
 
     def test_runtime_requires_explicit_job_and_rejects_sdk_recovery(self):
         for changes in ({'trusted_job_name': None}, {'trusted_workflow_path': None},
-                        {'original_tooling': tooling_release.RETAINED_UNSIGNED_TOOLING}):
+                        {'original_tooling': {'artifactId': 12651863924}}):
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, 'exact original workflow/job'):
                 self.attest(**changes)
         self.assertEqual(0, self.source.environment.secret_reads)

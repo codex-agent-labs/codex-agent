@@ -194,6 +194,28 @@ def _github_fetch(token: str) -> Callable[[int], dict | None]:
     return fetch
 
 
+def check_apple_history(token: str) -> None:
+    """The protected publisher holds all consumed bytes of the archived groups."""
+    sys.path.insert(0, str(ROOT / "ci"))
+    from sdk_apple_upload_locator import apple_history_files, require_history_bytes
+
+    def get(path, limit, media="application/vnd.github+json"):
+        request = urllib.request.Request(f"https://api.github.com/repos/{REPOSITORY}/{path}",
+            headers={"Accept": media, "Authorization": f"Bearer {token}",
+                     "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "codex-agent-ordinary-canary"})
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.read(limit + 1)
+
+    revision = json.loads(get("git/ref/heads/reuse-authority", 65536))["object"]["sha"]
+    if not re.fullmatch("[0-9a-f]{40}", revision):
+        raise ValueError("Invalid Apple history revision")
+    for digest, limit in apple_history_files().items():
+        raw = get(f"contents/.reuse/apple-history/{digest[7:]}?ref={revision}",
+                  limit, "application/vnd.github.raw+json")
+        require_history_bytes(digest, raw)
+    print(f"[canary:apple-history] 12 verified original members at {revision}")
+
+
 def main() -> int:
     texts = {name: (WORKFLOWS / name).read_text(encoding="utf-8") for name in ORDINARY_SKIPPED}
     failures = reachability_failures(texts)
@@ -208,6 +230,7 @@ def main() -> int:
         for line in warnings:
             print(f"::warning::{line}")
         failures.extend(expired)
+        check_apple_history(token)
     for line in failures:
         print(f"::error::{line}")
     return 1 if failures else 0

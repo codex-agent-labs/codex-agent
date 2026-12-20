@@ -20,7 +20,10 @@ class OriginalAppleUploadLocatorTest(unittest.TestCase):
     def test_retained_signatures_bind_exact_election_and_fresh_original_job_window(self):
         consumer = {"repository": "codex-agent-labs/codex-agent", "workflowPath": ".github/workflows/ci.yml",
                     "event": "pull_request", "pullRequest": 31, "runId": 38660614467, "runAttempt": 1}
-        for target, row in locator.RETAINED_VALIDATION_UPLOADS.items():
+        from ci.tests.test_sdk_apple_upload_locator import PR31_UPLOADS, PR31_ATTESTATIONS
+        self.enterContext(patch.dict(locator.RETAINED_VALIDATION_UPLOADS, PR31_UPLOADS))
+        self.enterContext(patch.dict(locator.RETAINED_VALIDATION_ATTESTATIONS, PR31_ATTESTATIONS))
+        for target, row in PR31_UPLOADS.items():
             origin = locator.retained_validation_attestation_origin(target, row[0], consumer)
             self.assertIsNotNone(origin)
             for changes in ({"runId": 38660614466}, {"runId": True}, {"pullRequest": 32},

@@ -311,8 +311,8 @@ class BuildLogicToolingTest(unittest.TestCase):
                                                                    clock=lambda: 0))
         self.assertEqual(len(runner._RESOLUTION_DELAYS_SECONDS) + 1, once.call_count)
         self.assertEqual(list(runner._RESOLUTION_DELAYS_SECONDS), sleeps)
-        # Retries start only while a healthy 12-minute run still fits the 25-minute step timeout.
-        self.assertLessEqual(runner._RESOLUTION_RETRY_DEADLINE_SECONDS + 12 * 60, 25 * 60)
+        # Retries start only while a 12-minute run plus the 10-minute D56 reserve fits.
+        self.assertLessEqual(runner._RESOLUTION_RETRY_DEADLINE_SECONDS + (12 + 10) * 60, 35 * 60)
         times = iter([0, 9 * 60 + 45])
         sleeps = []
         with patch.object(runner, "_run_once", return_value=(1, self.S44_REFUSAL)) as once:
@@ -563,9 +563,9 @@ class BuildLogicToolingTest(unittest.TestCase):
         self.assertEqual(list(runner._PREFETCH_DELAYS_SECONDS), sleeps)
         self.assertEqual(len(runner._PREFETCH_DELAYS_SECONDS) + 1, once.call_count)
         self.assertGreater(sum(runner._PREFETCH_DELAYS_SECONDS), sum(runner._RESOLUTION_DELAYS_SECONDS))
-        # One deadline shared by both suites, plus setup (5), a healthy test step (12) and compiles, stays under
-        # the 55-minute job.
-        self.assertLessEqual(runner._PREFETCH_RETRY_DEADLINE_SECONDS + (5 + 12 + 10) * 60, 55 * 60)
+        # One deadline shared by both suites, plus setup (5), a healthy test step (12) and compiles,
+        # plus the D56 reserve still fits the 65-minute job.
+        self.assertLessEqual(runner._PREFETCH_RETRY_DEADLINE_SECONDS + (5 + 12 + 10 + 10) * 60, 65 * 60)
         with patch.object(runner, "_run_once", return_value=(1, "FAILURE: Build failed with an exception.\n"
                                                                 "e: Unresolved reference: x\n")) as once:
             self.assertEqual(1, runner._run_with_resolution_retry(

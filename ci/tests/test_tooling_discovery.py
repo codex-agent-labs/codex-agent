@@ -53,6 +53,7 @@ class ToolingMetadataRotationTest(unittest.TestCase):
             changed_parent = commit('.github/workflows/product-validation.yml', 'name: changed orchestration fixture\n')
             changed_sdk = commit('.github/workflows/sdk-validation.yml', 'name: changed downstream SDK fixture\n')
             changed_parity = commit('.github/workflows/sdk-binding-parity.yml', 'name: changed downstream parity fixture\n')
+            changed_pins = commit('.reuse/pinned-reads/manifest.json', '{"syntheticPinnedReads":true}\n')
             changed_runtime_review = commit('.reuse/reviewed-runtime-source-checks.json', '{"syntheticReview":true}\n')
             changed_other_review = commit('.reuse/reviewed-apple-checks.json', '{"syntheticAppleReview":true}\n')
             changed_loader = commit('.reuse/consumer.py', '# changed consumer loader\n')
@@ -82,6 +83,9 @@ class ToolingMetadataRotationTest(unittest.TestCase):
                     producer, changed_sdk, TOKEN, repository_root=repository))
                 self.assertEqual(policy, tooling_discovery._original_tooling_workflow(
                     producer, changed_parity, TOKEN, repository_root=repository))
+                # D48: refreshed authority-pinned GitHub reads are protected data, not tooling.
+                self.assertEqual(policy, tooling_discovery._original_tooling_workflow(
+                    producer, changed_pins, TOKEN, repository_root=repository))
             rejected = [('code-change', observed(original), changed_code),
                         ('reviewed-runtime-control', observed(original), changed_runtime_review),
                         ('other-reviewed-control', observed(original), changed_other_review),

@@ -240,6 +240,7 @@ class CompletedMetadataRecoveryScopeTest(unittest.TestCase):
             compatibility = dict(sdkVersion="0.8.0", runtime=dict(defaultRuntimeVersion="0.8.0"))
             for rejected in (False, True):
                 with self.subTest(rejected=rejected), verification_session(), ExitStack() as stack:
+                    stack.enter_context(patch.object(workflow.sdk_workflow, "_RETAINED_SDK_INPUT_RECOVERY", pins))
                     capability = object.__new__(CompletedFrozenReuse)
                     for name, value in (("check_request", None), ("check_consumer", None),
                             ("_values", (spec, phases)), ("sdk_original", {"spec": {"sdkInputs": {

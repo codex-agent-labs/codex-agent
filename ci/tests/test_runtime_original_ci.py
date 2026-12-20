@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+import urllib.parse
 from unittest import mock
 
 from ci.tests import test_contract_ci_originals as fixture
@@ -71,8 +72,33 @@ class RuntimeOriginalCiTest(unittest.TestCase):
             self.artifacts[phase].update(name=name, digest=fixture.sha256_bytes(raw), size_in_bytes=len(raw))
             self.archives[phase] = raw
             self.jobs.append({"id": index, "name": f"product-validation / runtime-{TARGET}-{phase}-{TARGET}",
-                "run_id": 71, "head_sha": self.run["head_sha"], "status": "completed", "conclusion": "success",
-                "started_at": "2026-09-06T10:00:00Z", "completed_at": "2026-09-06T10:30:00Z"})
+                "run_id": 71, "run_attempt": 2, "head_sha": self.run["head_sha"], "status": "completed",
+                "conclusion": "success", "started_at": "2026-09-06T10:00:00Z", "completed_at": "2026-09-06T10:30:00Z"})
+
+    def test_replacing_both_pin_variables_cannot_authorize_another_commit_tree(self):
+        import hashlib
+        import runtime_reference_transport as pins
+        # The producer's expected Git fields would pass with the forged response.
+        url = f"https://api.github.com/repos/{fixture.REPOSITORY}/git/commits/{self.producer['commit']}"
+        folder = self.root.resolve() / 'unapproved'
+        pins.build_pinned_reads({url: json.dumps(self.commit).encode()}, folder)
+        redirected = {pins.PINNED_READS_ENVIRONMENT: str(folder),
+                      "CODEX_AGENT_PINNED_READS_SHA256": hashlib.sha256(
+                          (folder / "manifest.json").read_bytes()).hexdigest()}
+        self.commit["tree"]["sha"] = "7" * 40
+        job = self.jobs[0]
+
+        def observe():
+            adapter._observe_ci_producer_jobs({"original": self.producer},
+                jobs_by_phase={"original": job["name"]}, trusted_workflow_sha=self.pin,
+                token="not-a-real-token", native_job_ids_by_phase={"original": job["id"]})
+
+        with mock.patch("reuse.api_request", side_effect=self.api()), \
+                mock.patch.dict(os.environ, {pins.PINNED_READS_ENVIRONMENT: ""}):
+            with self.assertRaisesRegex(ValueError, "commit/tree differs"):
+                observe()
+            with mock.patch.dict(os.environ, redirected), self.assertRaisesRegex(ValueError, "approved verifier"):
+                observe()
 
     def test_native_artifact_batch_keeps_full_metadata_checks_and_fresh_scope(self):
         sources = [{"receipt": json.loads(self.receipts[phase].read_bytes()),
@@ -266,20 +292,18 @@ class RuntimeOriginalCiTest(unittest.TestCase):
             self.assertEqual(2, api.call_count)
 
     def test_native_job_lookup_preserves_every_fresh_identity_gate(self):
-        job = {**self.jobs[0], 'run_attempt': 2}
+        # D10: the native locator is served from the fresh attempt listing, never a single-job GET.
+        job = self.jobs[0]
         name = job['name']
-        original = self.api()
-        def http(url, token):
-            if url.endswith('/actions/jobs/101'):
-                return json.dumps(job).encode()
-            return original(url, token)
+        http = self.api()
         def observe(**changes):
             options = dict(jobs_by_phase={'binary': name}, trusted_workflow_sha=self.pin,
                            token='not-a-real-token', native_job_ids_by_phase={'binary': 101})
             return adapter._observe_ci_producer_jobs({'binary': self.producer}, **{**options, **changes})
         with mock.patch('reuse.api_request', side_effect=http) as api:
             self.assertEqual([job], observe()[0]['jobs'])
-            self.assertFalse(any('/jobs?' in call.args[0] for call in api.call_args_list))
+            self.assertFalse(any('/actions/jobs/' in call.args[0] for call in api.call_args_list))
+            self.assertTrue(any('/attempts/2/jobs?' in call.args[0] for call in api.call_args_list))
             for field, value in (('id', 102), ('run_attempt', 1), ('run_attempt', None),
                                  ('run_id', 72), ('head_sha', '0' * 40), ('name', 'unrelated'),
                                  ('status', 'in_progress'), ('conclusion', 'failure')):
@@ -311,13 +335,13 @@ class RuntimeOriginalCiTest(unittest.TestCase):
                     observe(native_job_ids_by_phase=pins)
 
     def test_native_job_observation_cannot_replace_full_selection_or_cross_scope(self):
-        job = {**self.jobs[0], 'run_attempt': 2}
+        job = self.jobs[0]
         name = job['name']
         original = self.api()
         def http(url, token):
-            if url.endswith('/actions/jobs/101'):
-                return json.dumps(job).encode()
             return original(url, 'not-a-real-token')
+        def listings():
+            return sum('/attempts/2/jobs?' in c.args[0] for c in api.call_args_list)
         def observe(*, native=True, token='not-a-real-token', pin=None):
             return adapter._observe_ci_producer_jobs({'binary': self.producer},
                 jobs_by_phase={'binary': name}, trusted_workflow_sha=self.pin if pin is None else pin, token=token,
@@ -327,23 +351,24 @@ class RuntimeOriginalCiTest(unittest.TestCase):
                 observed = observe()
                 observed[0]['jobs'][0]['conclusion'] = 'failure'
                 self.assertEqual('success', observe()[0]['jobs'][0]['conclusion'])
-                self.assertEqual(1, sum('/actions/jobs/101' in c.args[0] for c in api.call_args_list))
+                self.assertEqual(1, listings())
                 with self.assertRaisesRegex(ValueError, 'workflow'):
                     observe(pin='0' * 40)
                 observe(token='other-token')
-                self.assertEqual(2, sum('/actions/jobs/101' in c.args[0] for c in api.call_args_list))
+                self.assertEqual(2, listings())
                 # A first-time/full selector still rejects ambiguous names;
                 # the sealed native identity never supplies its partial list.
                 self.jobs.append({**self.jobs[0], 'id': 999})
                 with self.assertRaisesRegex(ValueError, 'ambiguous'):
                     observe(native=False)
-                self.assertTrue(any('/jobs?' in c.args[0] for c in api.call_args_list))
+                self.assertEqual(3, listings())  # the full selector made its own fresh listing
                 self.jobs.pop()
             api.reset_mock()
             with adapter._ci_observation_batch(('71', '2')):
                 observe()
                 observe()
-            self.assertEqual(2, sum('/actions/jobs/101' in c.args[0] for c in api.call_args_list))
+            self.assertEqual(2, listings())  # the current attempt is never shared
+            self.assertFalse(any('/actions/jobs/' in c.args[0] for c in api.call_args_list))
 
     def test_full_graph_metadata_reuses_completed_observations_without_sharing_verdicts(self):
         jobs = [{**self.jobs[0], 'id': 1000 + index, 'run_attempt': 2,
@@ -354,8 +379,12 @@ class RuntimeOriginalCiTest(unittest.TestCase):
                      for index in range(112)]
         original = self.api()
         def http(url, token):
-            if '/actions/jobs/' in url:
-                return json.dumps(next(job for job in jobs if url.endswith('/' + str(job['id'])))).encode()
+            if '/attempts/2/jobs?' in url:
+                # Paginate like GitHub: the fixture otherwise repeats every row on every page.
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+                size, page = int(query['per_page'][0]), int(query.get('page', ['1'])[0])
+                return json.dumps({'total_count': len(jobs),
+                                   'jobs': jobs[(page - 1) * size:page * size]}).encode()
             if '/actions/artifacts/' in url:
                 return json.dumps(next(row for row in artifacts if url.endswith('/' + str(row['id'])))).encode()
             return original(url, token)
@@ -378,7 +407,8 @@ class RuntimeOriginalCiTest(unittest.TestCase):
                         self.measurements.append({'invocation': invocation, 'pass': pass_number,
                             'httpRequests': requests.call_count - before,
                             'cachedKeys': len(adapter._CI_OBSERVATIONS.get()['observationGuards'][1])})
-                        self.assertEqual(226 if pass_number == 1 else 0, requests.call_count - before)
+                        # D10: 2 listing pages serve all 112 native locators (was 112 job GETs): 226 -> 116.
+                        self.assertEqual(116 if pass_number == 1 else 0, requests.call_count - before)
                     with self.assertRaises(ValueError):
                         observe(jobs[-1], pin='0' * 40)
                     with self.assertRaises(ValueError):
@@ -408,12 +438,8 @@ class RuntimeOriginalCiTest(unittest.TestCase):
 
     def test_distinct_native_jobs_share_tested_commit_only_in_private_batch(self):
         from products.restore import bounded_verify
-        original = self.api()
-        jobs = [{**job, 'run_attempt': 2} for job in self.jobs]
-        def http(url, token):
-            if '/actions/jobs/' in url:
-                return json.dumps(next(job for job in jobs if url.endswith('/' + str(job['id'])))).encode()
-            return original(url, token)
+        http = self.api()
+        jobs = self.jobs
         def observe(job):
             return adapter._observe_ci_producer_jobs({'original': self.producer},
                 jobs_by_phase={'original': job['name']}, trusted_workflow_sha=self.pin,
@@ -429,8 +455,10 @@ class RuntimeOriginalCiTest(unittest.TestCase):
                         self.assertEqual(self.producer['tree'], observe(jobs[0])[0]['testedCommit']['tree']['sha'])
                     self.assertEqual((batch + 1) * (expected + int(current is not None)),
                         sum('/git/commits/' in call.args[0] for call in api.call_args_list))
-                    self.assertEqual((batch + 1) * (len(jobs) + int(current is not None)),
-                        sum('/actions/jobs/' in call.args[0] for call in api.call_args_list))
+                    # D10: one shared listing per batch; the current attempt is listed fresh per caller.
+                    self.assertEqual((batch + 1) * (1 if current is None else len(jobs) + 1),
+                        sum('/attempts/2/jobs?' in call.args[0] for call in api.call_args_list))
+                    self.assertFalse(any('/actions/jobs/' in call.args[0] for call in api.call_args_list))
 
     def test_shared_tested_commit_revalidates_every_callers_exact_pins(self):
         arguments = dict(api='https://api.github.com', repository=self.producer['repository'],
