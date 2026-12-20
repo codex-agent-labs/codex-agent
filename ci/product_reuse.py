@@ -48,6 +48,7 @@ _RATE_LIMIT_MARGIN = 5  # Seconds past the advertised reset before the first re-
 _RATE_LIMIT_JITTER = (0, 20)  # Spread concurrent jobs that share one installation bucket.
 _RATE_LIMIT_STALE_BACKOFF = (15, 30)  # Reset not yet advanced: back off and re-read it.
 _RATE_LIMIT_WAITS = 3  # Primary-quota waits allowed per call.
+_RATE_LIMIT_TOTAL_WAIT = 3900  # One full hourly reset plus margin, jitter and stale responses.
 # GitHub secondary (concurrency/abuse) limits carry no exhausted quota headers.
 # Honour retry-after when given, otherwise back off exponentially from one minute.
 _SECONDARY_RATE_LIMIT_WAITS = 3
@@ -128,7 +129,10 @@ def _transient_resolution_failure(log_path, offset):
     try:
         with open(log_path, "rb") as handle:
             handle.seek(offset)
-            text = handle.read(4 * 1024 * 1024).decode("utf-8", "replace")
+            raw = handle.read(4 * 1024 * 1024 + 1)
+            if len(raw) > 4 * 1024 * 1024:
+                return False
+            text = raw.decode("utf-8", "replace")
     except OSError:
         return False
     if "FAILURE: Build failed" not in text:
@@ -226,7 +230,10 @@ def _with_maven_central_mirror(command, directory):
     script = Path(directory) / "maven-central-mirror.init.gradle"
     with script.open("x", encoding="utf-8") as handle:
         handle.write(_MAVEN_CENTRAL_MIRROR_INIT)
-    return [command[0], "-I", str(script), *command[1:]]
+    # On Windows the worker calls java.exe -jar directly. Gradle arguments begin after
+    # the jar, never between java.exe and its JVM flags.
+    first = 6 if ntpath.basename(command[0]).lower() == "java.exe" and command[4:5] == ["-jar"] else 1
+    return [*command[:first], "-I", str(script), *command[first:]]
 
 
 def _probe_resolution_failure(log_path, offset, *, opener=None):
@@ -399,68 +406,67 @@ def _secondary_rate_limit_delay(error, waits):
     return _SECONDARY_RATE_LIMIT_BASE * 2 ** waits + _uniform(*_SECONDARY_RATE_LIMIT_JITTER)
 
 
-def _primary_rate_limit_delay(error):
-    """Only a GitHub API exhaustion response authorizes waiting for its reset.
+@dataclass
+class _RateLimitBudget:
+    """One GET or range. Primary, secondary and transport retries have separate limits."""
 
-    Unchanged single-wait contract for the reference-archive range reader;
-    ``_retry_github_get`` applies its own margin, jitter and wait cap.
-    """
-    window = _primary_rate_limit_window(error)
-    return None if window is None else window[1] + 2
+    primary: int = 0
+    seconds: float = 0
+    last_reset: int | None = None
+    secondary: int = 0
+
+    def delay(self, error):
+        window = _primary_rate_limit_window(error, previous_reset=self.last_reset)
+        if window is None:
+            if self.secondary >= _SECONDARY_RATE_LIMIT_WAITS:
+                return None
+            delay = _secondary_rate_limit_delay(error, self.secondary)
+            if delay is None:
+                return None
+            self.secondary += 1
+            count('secondaryRateLimitRetries')
+            count('secondaryRateLimitWaitSeconds', delay)
+            reason = f'a secondary rate limit (wait {self.secondary}/{_SECONDARY_RATE_LIMIT_WAITS})'
+        else:
+            # A primary 429 must never get a second budget as a secondary limit.
+            if self.primary >= _RATE_LIMIT_WAITS:
+                return None
+            reset, wait = window
+            stale = self.last_reset is not None and reset <= self.last_reset
+            delay = (max(wait, _uniform(*_RATE_LIMIT_STALE_BACKOFF)) if stale
+                     else wait + _RATE_LIMIT_MARGIN + _uniform(*_RATE_LIMIT_JITTER))
+            if self.seconds + delay > _RATE_LIMIT_TOTAL_WAIT:
+                return None
+            self.primary += 1
+            self.seconds += delay
+            self.last_reset = max(self.last_reset or 0, reset)
+            count('primaryRateLimitRetries')
+            count('primaryRateLimitWaitSeconds', delay)
+            reason = (f'primary quota reset (wait {self.primary}/{_RATE_LIMIT_WAITS}'
+                      f'{", reset not advanced" if stale else ""})')
+        report_api_error(error)
+        print(f'github-api-rate-limit: waiting {delay:.3f}s for {reason}', file=sys.stderr, flush=True)
+        return delay
 
 
 def _retry_github_get(operation, *, retry_delays=(1, 2, 4)):
-    """Retry transient recovery GETs; every attempt retains full authentication.
-
-    An exhausted primary quota waits until its reset plus a margin and jitter,
-    at most ``_RATE_LIMIT_WAITS`` times per call; a reset that has not advanced
-    backs off and re-reads it. Other 403s never retry.
-    """
+    """Retry transient recovery GETs. Every attempt retains full authentication."""
     @wraps(operation)
     def retry(*args, **kwargs):
         transient_retries = 0
-        rate_limit_waits = 0
-        secondary_waits = 0
-        last_reset = None
+        quota = _RateLimitBudget()
         while True:
             try:
                 return operation(*args, **kwargs)
             except (urllib.error.URLError, TimeoutError, ConnectionError, IncompleteRead) as error:
-                window = (None if rate_limit_waits >= _RATE_LIMIT_WAITS
-                          else _primary_rate_limit_window(error, previous_reset=last_reset))
-                transient = (isinstance(error, (TimeoutError, ConnectionError, IncompleteRead))
-                    or isinstance(error, urllib.error.HTTPError) and error.code in {500, 502, 503, 504}
-                    or isinstance(error, urllib.error.URLError)
-                    and isinstance(error.reason, (socket.gaierror, TimeoutError, ConnectionError)))
-                secondary = (None if window is not None or secondary_waits >= _SECONDARY_RATE_LIMIT_WAITS
-                             else _secondary_rate_limit_delay(error, secondary_waits))
-                if (window is None and secondary is None
-                        and (not transient or transient_retries == len(retry_delays))):
-                    raise
-                if secondary is not None:
-                    report_api_error(error)
-                    secondary_waits += 1
-                    delay = secondary
-                    count('secondaryRateLimitRetries')
-                    count('secondaryRateLimitWaitSeconds', delay)
-                    print(f'github-api-rate-limit: waiting {delay:.3f}s for a secondary rate limit'
-                          f' (wait {secondary_waits}/{_SECONDARY_RATE_LIMIT_WAITS})',
-                          file=sys.stderr, flush=True)
-                elif window is not None:
-                    reset, wait = window
-                    report_api_error(error)
-                    rate_limit_waits += 1
-                    stale = last_reset is not None and reset <= last_reset
-                    delay = (_uniform(*_RATE_LIMIT_STALE_BACKOFF) if stale
-                             else wait + _RATE_LIMIT_MARGIN + _uniform(*_RATE_LIMIT_JITTER))
-                    last_reset = reset if last_reset is None else max(last_reset, reset)
-                    count('primaryRateLimitRetries')
-                    count('primaryRateLimitWaitSeconds', delay)
-                    print(f'github-api-rate-limit: waiting {delay:.3f}s for primary quota reset'
-                          f' (wait {rate_limit_waits}/{_RATE_LIMIT_WAITS}'
-                          f'{", reset not advanced" if stale else ""})',
-                          file=sys.stderr, flush=True)
-                else:
+                delay = quota.delay(error)
+                if delay is None:
+                    transient = (isinstance(error, (TimeoutError, ConnectionError, IncompleteRead))
+                        or isinstance(error, urllib.error.HTTPError) and error.code in {500, 502, 503, 504}
+                        or isinstance(error, urllib.error.URLError)
+                        and isinstance(error.reason, (socket.gaierror, TimeoutError, ConnectionError)))
+                    if not transient or transient_retries == len(retry_delays):
+                        raise
                     delay = retry_delays[transient_retries]
                     transient_retries += 1
                     count('transientGetRetries')
@@ -7002,6 +7008,41 @@ def _runtime_worker_command(wrapper, properties, environment, *, build_directory
     return command
 
 
+def _run_runtime_control_gradle(command, root, environment, log, outputs):
+    """Supervisor and aggregate. Only a pre-task refusal may change the strict repository."""
+    from products.gradle_bootstrap import _lane_retry
+
+    def execute(argv):
+        return subprocess.run(argv, cwd=root, env=environment, stdout=log, stderr=subprocess.STDOUT, check=False)
+
+    if "--offline" in command:
+        return command, execute(command)
+    retry = _lane_retry()
+    if retry.STRICT not in command:
+        raise ValueError("Runtime controls require offline or strictly verified Gradle")
+    last = None
+
+    def attempt(argv):
+        nonlocal last
+        offset = log.tell()
+        result = execute(argv)
+        last = argv, result
+        if result.returncode == 0 or any(p.exists() or p.is_symlink() for p in outputs):
+            return result.returncode, ""
+        # Read only this attempt from the original descriptor. A partial log is not retry authority.
+        log.seek(offset)
+        raw = log.read(4 * 1024 * 1024 + 1)
+        log.seek(0, os.SEEK_END)
+        text = raw.decode("utf-8", "replace")
+        if (len(raw) > 4 * 1024 * 1024 or re.search(r"\d+ tests? completed", text)
+                or any(not task.startswith(_BUILD_LOGIC_TASK_PREFIX) for task in _GRADLE_TASK_LINE.findall(text))):
+            return result.returncode, ""
+        return result.returncode, text
+
+    retry.run(command, runner=attempt, mirror=_with_maven_central_mirror)
+    return last
+
+
 def _provision_runtime_native_toolchain(root, revision, component, destination, environment):
     if environment.get("CODEX_AGENT_VERIFIED_DEPENDENCY_FETCH") != "true":
         return {}
@@ -7539,8 +7580,8 @@ def execute_runtime_aggregate(
     environment, wrapper = _runtime_worker_environment(root, state.producer, destination, environment)
     command = _runtime_worker_command(wrapper, properties, environment)
     started = time.monotonic_ns()
-    with (destination / "gradle.log").open("xb") as log:
-        completed = subprocess.run(command, cwd=root, env=environment, stdout=log, stderr=subprocess.STDOUT, check=False)
+    with (destination / "gradle.log").open("x+b") as log:
+        command, completed = _run_runtime_control_gradle(command, root, environment, log, (stage,))
     write_canonical_json(destination / "execution.json", {
         "schemaVersion": 1, "producer": state.producer, "buildKey": ready["buildKey"],
         "command": command, "returnCode": completed.returncode,

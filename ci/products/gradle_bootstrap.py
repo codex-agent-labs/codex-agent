@@ -540,13 +540,15 @@ def _lane_retry():
     return retry
 
 
-def _seed_failure_tail(path: Path) -> tuple[str | None, bool]:
+def _seed_failure_tail(path: Path, *, offset=0) -> tuple[str | None, bool]:
     """Return (tail, truncated), vetoing retry with None on a failed check anywhere."""
     failed_check = _lane_retry()._failed_check
     tail = bytearray()
     overlap = ""
     truncated = False
-    with path.open("rb") as log:
+    descriptor, _ = _open_regular_file(path, "Dependency seed log")
+    with os.fdopen(descriptor, "rb") as log:
+        log.seek(offset)
         while chunk := log.read(64 * 1024):
             # Only the test count in "tests completed, N failed" has variable
             # width. Fold digits for the check scan so even a split count fits
@@ -583,6 +585,17 @@ def worker_fetch_exit():
         raise SystemExit(error.report()) from None
 
 
+def _rotate_seed_log(path: Path, previous: Path) -> None:
+    # Reopen after backoff. Never follow a replaced path or overwrite earlier diagnostics.
+    import shutil
+    descriptor, before = _open_regular_file(path, "Dependency seed log")
+    with os.fdopen(descriptor, "rb") as source, previous.open("xb") as target:
+        shutil.copyfileobj(source, target)
+        if _stat_identity(path.lstat()) != _stat_identity(before):
+            raise ValueError("Dependency seed log changed during rotation")
+    path.unlink()
+
+
 def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path, failure: str,
                            stdin=None) -> None:
     """Run one strictly verified online dependency seed against the repositories the offline product uses.
@@ -610,15 +623,13 @@ def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path
             print_log_tail(log_path)
             raise ValueError(f"{failure} during strict offline resolution; see {log_path}")
         transport_only = not truncated
-        os.link(log_path, destination / "gradle-offline.log")
-        log_path.unlink()
+        _rotate_seed_log(log_path, destination / "gradle-offline.log")
     attempt, retries, mirrored, refresh = 0, 0, False, False
     while True:
         attempt += 1
         if attempt > 1:
             # Keep each earlier attempt's exact log; never reuse or truncate one.
-            os.link(log_path, destination / f"gradle-attempt-{attempt - 1}.log")
-            log_path.unlink()
+            _rotate_seed_log(log_path, destination / f"gradle-attempt-{attempt - 1}.log")
         with log_path.open("xb") as log, _seed_route(mirrored, environment) as route:
             args = [*command, *route]
             if refresh:
@@ -670,14 +681,18 @@ def run_unverified_root_build(command, *, cwd: Path, environment, log) -> tuple[
         log.flush()
         start = os.fstat(log.fileno()).st_size
         code = subprocess.run(argv, cwd=root, env=environment, stdout=log, stderr=subprocess.STDOUT).returncode
-        with open(log.name, "rb") as source:
-            source.seek(max(start, os.fstat(source.fileno()).st_size - retry.OUTPUT_TAIL_BYTES))
-            return code, source.read().decode("utf-8", "replace")
+        if code == 0:
+            return code, ""
+        log.flush()
+        text, _ = _seed_failure_tail(Path(log.name), offset=start)
+        return code, text or ""
 
     def prefetch():
-        return subprocess.run(["bash", ".github/actions/run-ci-lane/root-dependency-prefetch.sh",
-            "android-aapt2-prefetch.init.gradle"], cwd=root, env=environment, stdin=subprocess.DEVNULL,
-            stdout=log, stderr=subprocess.STDOUT).returncode
+        argv = ["bash", ".github/actions/run-ci-lane/root-dependency-prefetch.sh",
+                "android-aapt2-prefetch.init.gradle"]
+        ran.append(argv)
+        return subprocess.run(argv, cwd=root, env=environment, stdin=subprocess.DEVNULL,
+                              stdout=log, stderr=subprocess.STDOUT).returncode
 
     code = retry.run(list(command), runner=execute, prefetch=prefetch)
     return code, ran[-1]

@@ -133,20 +133,46 @@ class GradleRetryTest(unittest.TestCase):
         self.assertEqual(["./gradlew", "task"], calls[0])
         self.assertEqual(["--offline", "--init-script"], calls[1][1:3])
         self.assertTrue(Path(calls[1][3]).is_file())
-        # A real failure offline is final; a missing cache entry or a failed prefetch leaves the online repeats.
+        # A real failure offline is final; only a missing cache entry leaves the online repeats.
         self.assertEqual(2, len(self.drive([(1, REFUSED_CENTRAL), (1, "FAILURE: Build failed\ntests")], prefetch=prefetch(0))[1]))
         missing = "FAILURE: Build failed\nNo cached version of a:b:1 available for offline mode."
         code, calls, slept = self.drive([(1, REFUSED_CENTRAL), (1, missing), (0, "ok")], prefetch=prefetch(0))
         self.assertEqual((0, ["./gradlew", "task"], [60]), (code, calls[2], slept))
         fetched.clear()
         code, calls, slept = self.drive([(1, REFUSED_CENTRAL), (1, REFUSED_CENTRAL), (0, "ok")], prefetch=prefetch(1))
-        self.assertEqual((0, [1], [["./gradlew", "task"]] * 3, [60, 120]), (code, fetched, calls, slept))
+        # A failed strict prefetch may have reported a checksum refusal. Never bypass it online.
+        self.assertEqual((1, [1], [["./gradlew", "task"]], []), (code, fetched, calls, slept))
         # A healthy build, or one failing for any other reason, never prefetches.
         for result in ((0, "ok"), (1, "FAILURE: Build failed\nThere were failing tests")):
             self.assertEqual(1, len(self.drive([result], prefetch=lambda: self.fail("prefetched"))[1]))
         for flag in (gradle_retry.STRICT, "--offline"):
             with self.assertRaises(ValueError):
                 self.drive([(0, "ok")], ("./gradlew", flag, "task"), prefetch=prefetch(0))
+
+    def test_s108_typed_refusal_after_resolution_does_not_need_the_summary_in_the_tail(self):
+        refusal = ("Caused by: org.gradle.internal.resource.transport.http.HttpErrorStatusCodeException: "
+                   "Could not GET 'https://repo.maven.apache.org/maven2/com/squareup/okio/okio/3.16.2/okio-3.16.2.pom'. "
+                   "Received status code 429 from server: Too Many Requests\nBUILD FAILED in 2m 2s\n")
+        for host in (gradle_retry.CENTRAL_HOST, gradle_retry.MIRROR_HOST):
+            self.assertTrue(gradle_retry.transient_failure(refusal.replace(gradle_retry.CENTRAL_HOST, host)))
+        for text in (refusal.replace("429", "404"), refusal.replace("Caused by: ", ""),
+                     refusal.replace("BUILD FAILED", "BUILD SUCCESSFUL"),
+                     "There were failing tests\n" + refusal, "Dependency verification failed\n" + refusal,
+                     refusal.replace(gradle_retry.CENTRAL_HOST, "example.org")):
+            self.assertFalse(gradle_retry.transient_failure(text))
+
+    def test_early_verdict_before_long_refusal_tail_is_final(self):
+        from unittest.mock import patch
+        import io
+        for marker in ("There were failing tests", "Dependency verification failed", "Lint found errors"):
+            with self.subTest(marker=marker):
+                output = (marker + "\n" + "x" * (gradle_retry.OUTPUT_TAIL_BYTES + 1) + "\n" + REFUSED_CENTRAL).encode()
+                with patch.object(gradle_retry.subprocess, "Popen") as process, patch.object(gradle_retry.sys, "stdout"):
+                    process.return_value.__enter__.return_value.stdout = io.BytesIO(output)
+                    process.return_value.__enter__.return_value.wait.return_value = 1
+                    code, text = gradle_retry.run_once(["./gradlew", "task"])
+                self.assertEqual(1, code)
+                self.assertFalse(gradle_retry.transient_failure(text))
 
     def test_prefetched_offline_failure_is_not_erased_by_a_successful_online_repeat(self):
         for failure in ("Execution failed for task ':verifyImportedSdkBindingParity'.\n"
@@ -318,7 +344,7 @@ class GradleRetryTest(unittest.TestCase):
                 self.assertEqual([], re.findall(r"(?<![\w/\"'])\./gradlew\b", text))
         lanes = (ROOT / "ci/run-lane.sh").read_text(encoding="utf-8")
         self.assertEqual([], re.findall(r"(?<![\w/\"])\./gradlew\b", lanes.split('case "$lane" in', 1)[1]))
-        self.assertIn('gradlew() { python3 -B "$PWD/.github/actions/run-ci-lane/gradle_retry.py" ./gradlew "$@"; }', lanes)
+        self.assertIn('gradlew() { python3 -B "$PWD/.github/actions/run-ci-lane/gradle_retry.py" --prefetch-on-refusal ./gradlew "$@"; }', lanes)
 
 
 if __name__ == "__main__":

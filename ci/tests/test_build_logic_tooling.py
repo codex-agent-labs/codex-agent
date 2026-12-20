@@ -271,6 +271,16 @@ class BuildLogicToolingTest(unittest.TestCase):
         "      > Could not GET 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-test-junit/2.4.0/"
         "kotlin-test-junit-2.4.0.pom'. Received status code 429 from server: Too Many Requests\n")
 
+    def test_long_build_logic_log_preserves_test_failure_before_refusal(self):
+        import io
+        with patch.object(runner.subprocess, "Popen") as process, patch.object(runner.sys, "stdout"):
+            process.return_value.__enter__.return_value.stdout = io.BytesIO(
+                b"There were failing tests\n" + b"x" * (runner._OUTPUT_TAIL_BYTES + 1) + self.S44_REFUSAL.encode())
+            process.return_value.__enter__.return_value.wait.return_value = 7
+            code, text = runner._run_once(["./gradlew"], self.root)
+        self.assertEqual(7, code)
+        self.assertFalse(runner._transient_resolution_failure(text))
+
     def test_only_a_refused_dependency_fetch_is_transient(self):
         self.assertTrue(runner._transient_resolution_failure(self.S44_REFUSAL))
         self.assertTrue(runner._transient_resolution_failure(

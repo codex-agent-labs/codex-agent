@@ -157,7 +157,7 @@ runs:
           esac
           case "$CHECKPOINT_CONTROLS" in
             false) ;;
-            true) test "$PRODUCT" = sdk; test -n "$SDK_FAMILY"; state+=(--checkpoint-controls) ;;
+            true) test "$PRODUCT" = sdk; [[ -n "$SDK_FAMILY" || "$WAVE" == 1 ]] || exit 1; state+=(--checkpoint-controls) ;;
             *) echo 'Unknown checkpoint controls choice' >&2; exit 1 ;;
           esac
           if [ -n "${SDK_VALIDATION_TOOLING:-}" ]; then
@@ -278,7 +278,7 @@ runs:
         fi
         { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
     - id: controls
-      if: inputs.checkpoint-controls == 'true' && inputs.product == 'sdk' && inputs.sdk-family != '' && steps.collect.outputs.wave_failed == 'false'
+      if: inputs.checkpoint-controls == 'true' && inputs.product == 'sdk' && (inputs.sdk-family != '' || inputs.wave == '1') && steps.collect.outputs.wave_failed == 'false'
       shell: bash
       env:
         WAVE: ${{ inputs.wave }}

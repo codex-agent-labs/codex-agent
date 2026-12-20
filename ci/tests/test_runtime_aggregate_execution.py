@@ -120,6 +120,50 @@ class RuntimeAggregateExecutionTest(unittest.TestCase):
         finalizer = stack.enter_context(mock.patch.object(products, 'finalize_phase_object', return_value={'fixture': True}))
         return producer, finalizer
 
+    def test_strict_aggregate_switches_hosts_only_before_product_execution(self):
+        calls = []
+        def publication(command, **options):
+            calls.append(command)
+            self.assertIn("--dependency-verification=strict", command)
+            if len(calls) == 1:
+                self.assertEqual("-I", command[1])
+                self.assertIn("maven-central.storage-download.googleapis.com", Path(command[2]).read_text())
+                options["stdout"].write(b"FAILURE: Build failed\nCould not resolve a:b:1.\n"
+                    b"Could not GET 'https://maven-central.storage-download.googleapis.com/maven2/a'. "
+                    b"Received status code 429\n")
+                return SimpleNamespace(returncode=1)
+            self.assertEqual([calls[0][0], *calls[0][3:]], command)
+            return self.publication(command, **options)
+        with ExitStack() as stack:
+            producer, finalizer = self.mocks(stack)
+            stack.enter_context(mock.patch.object(products, "_runtime_worker_environment",
+                return_value=({"CODEX_AGENT_VERIFIED_DEPENDENCY_FETCH": "true"}, self.root / "gradlew")))
+            stack.enter_context(mock.patch.object(products.subprocess, "run", side_effect=publication))
+            sleep = stack.enter_context(mock.patch.object(products.time, "sleep"))
+            self.assertEqual({"fixture": True}, self.invoke())
+            sleep.assert_called_once_with(60)
+        self.assertEqual(2, len(calls))
+        producer.assert_called_once()
+        finalizer.assert_called_once()
+
+    def test_strict_control_never_repeats_a_verdict_or_a_partial_stage(self):
+        for marker in (b"> Task :ciProductPhase", b"Dependency verification failed",
+                       b"There were failing tests", b"1 test completed", b"output"):
+            with self.subTest(marker=marker), tempfile.TemporaryFile() as log:
+                def failure(command, **options):
+                    log.write(marker + b"\nFAILURE: Build failed\nCould not resolve a:b:1.\n"
+                        b"Could not GET 'https://repo.maven.apache.org/maven2/a'. Received status code 429")
+                    if marker == b"output":
+                        self.stage.mkdir(parents=True)
+                    return SimpleNamespace(returncode=7)
+                with mock.patch.object(products.subprocess, "run", side_effect=failure) as call, \
+                        mock.patch.object(products.time, "sleep", side_effect=AssertionError("repeated")):
+                    command, result = products._run_runtime_control_gradle(
+                        ["./gradlew", "--dependency-verification=strict", "ciProductPhase"],
+                        self.root, {}, log, (self.stage,))
+                self.assertEqual(7, result.returncode)
+                call.assert_called_once()
+
     def test_fixed_existing_producer_receives_release_trust_and_only_payload_inputs(self):
         with ExitStack() as stack:
             producer, finalizer = self.mocks(stack)

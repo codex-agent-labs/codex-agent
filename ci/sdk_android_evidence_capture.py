@@ -359,7 +359,10 @@ def source_checks(root, plan, destination):
         with (prepared / "source-checks.log").open("w+b") as log:
             if tasks:
                 try:
-                    subprocess.run([str(root / "gradlew"), *tasks, "--build-cache", "--parallel", "--stacktrace",
+                    # Same strict root build as the ordinary lane. Resolve even execution-time
+                    # Android dependencies under the reviewed pins, including on a warm cache hit.
+                    subprocess.run(["bash", ".github/actions/run-ci-lane/strict-root-build.sh",
+                        *tasks, "--build-cache", "--parallel", "--stacktrace",
                         "-PcodexAgent.candidateCommit=" + producer["commit"],
                         "-PcodexAgent.candidateTree=" + producer["tree"]], cwd=root,
                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, check=True)
@@ -1298,8 +1301,19 @@ def select_installed_consumer_reuse(plan, *, repository_root, revision, trusted_
     return sorted(selected)
 
 
+def _gate_origin(producer, observation, job, workflow, trusted_workflow_sha, token):
+    """Trace this gate's successful job, independently of any artifact or receipt."""
+    if producer["runAttempt"] == 1:
+        return producer, observation
+    from sdk_apple_upload_locator import resolve_job_origin
+    if not observation["run"].get("run_started_at"):
+        raise ValueError("Retained gate requires the attempt start for a rerun")
+    return resolve_job_origin(producer, observation, job=job, token=token,
+        trusted_workflow_sha=trusted_workflow_sha, workflow_path=workflow)
+
+
 def _observed_installed_consumers(producer, observation, contribution, plan, root, token,
-                                  *, reused=None, observations=None, policy_sha256=None, artifact_listing=None):
+                                  *, trusted_workflow_sha, reused=None, observations=None, policy_sha256=None, artifact_listing=None):
     """One current-run discovery, using the already observed exact consumer jobs."""
     lanes = _installed_lanes(plan, True)
     originals = {products._identity(row["receipt"]): row
@@ -1310,15 +1324,19 @@ def _observed_installed_consumers(producer, observation, contribution, plan, roo
         if row["receipt"]["productVersion"] != version:
             raise ValueError("Installed consumer native input differs from current source versions")
     reused = {} if reused is None else reused
-    # Current attempts remain fresh; historical locators need no rediscovery.
+    # Same-run names follow execution attempts. Policy locators need no rediscovery.
     listing = artifact_listing if artifact_listing is not None else (products.paginated_items(
         f"https://api.github.com/repos/{producer['repository']}/actions/runs/{producer['runId']}/artifacts",
         "artifacts", token) if set(lanes) - set(reused) else [])
     results = {}
     for lane in lanes:
         original = reused.get(lane)
-        owner = producer if original is None else original["producer"]
-        observed = observation if original is None else observations[lane]
+        job_name = "product-validation / retained-consumers / " + lane
+        if original is None:
+            owner, observed = _gate_origin(producer, observation, job_name,
+                ".github/workflows/sdk-consumer-validation.yml", trusted_workflow_sha, token)
+        else:
+            owner, observed = original["producer"], observations[lane]
         name = f"codex-agent-installed-consumer-{lane}-{owner['tree']}-attempt-{owner['runAttempt']}"
         if original is None:
             matches = [row for row in listing if type(row) is dict and row.get("name") == name]
@@ -1327,12 +1345,12 @@ def _observed_installed_consumers(producer, observation, contribution, plan, roo
             artifact_id = require_integer(matches[0].get("id"), "Installed consumer artifact ID", 1)
             digest = require_sha256(matches[0].get("digest"), "Installed consumer upload SHA")
         else:
-            job, = products._matching_ci_jobs(observed["jobs"], "product-validation / retained-consumers / " + lane)
+            job, = products._matching_ci_jobs(observed["jobs"], job_name)
             if job["id"] != original["jobId"]:
                 raise ValueError("Installed consumer original job differs from protected policy")
             artifact_id, digest = original["artifactId"], original["artifactSha256"]
         artifact = products._contract_ci_upload_metadata(artifact_id, digest, name, owner, observed["run"], token)
-        products._require_artifact_job_window(observed, "product-validation / retained-consumers / " + lane, artifact)
+        products._require_artifact_job_window(observed, job_name, artifact)
         size = require_integer(artifact["size_in_bytes"], "Installed consumer upload bytes", 1)
         if size > _CONTRIBUTION_LIMIT:
             raise ValueError("Installed consumer upload exceeds its control-only bound")
@@ -1570,7 +1588,7 @@ def _source_control_upload(producer, observation, *, name, job, names, token,
 
 
 def _observed_source_validations(native, *, lanes, native_reader, swift_reader, plan_sha256,
-        root, consumer, observations, token, listing, reused, policy_sha256):
+        root, consumer, observations, token, listing, reused, policy_sha256, trusted_workflow_sha):
     def expected(lane):
         return (swift_reader._expected(native, consumer, root) if lane == "ios-swift-build" else
                 native_reader._native_merge_inputs(native, consumer, root, lane.removeprefix("desktop-")))
@@ -1584,6 +1602,9 @@ def _observed_source_validations(native, *, lanes, native_reader, swift_reader, 
         target = lane.removeprefix("desktop-")
         job = ("product-validation / retained-apple-source / retained-swift-simulator" if swift else
                "product-validation / retained-native-source / retained-native-" + target)
+        if original is None:
+            owner, observation = _gate_origin(owner, observation, job, _SOURCE_WORKFLOWS[lane],
+                trusted_workflow_sha, token)
         prefix = "codex-agent-retained-swift-source-" if swift else "codex-agent-retained-native-source-" + target + "-"
         names = swift_reader._NAMES if swift else ("retained-source-tests.json", "discovery.log", "execution.log")
         identifier, digest, members = _source_control_upload(owner, observation,
@@ -1719,16 +1740,18 @@ def observed_validation_contributions(plan, *, repository_root, trusted_workflow
 
         contribution = None
         if canonical_selected:
+            completion, execution = _gate_origin(producer, observed, job,
+                ".github/workflows/product-validation.yml", trusted_workflow_sha, token)
             artifact = products._contract_ci_upload_metadata(artifact_id, artifact_sha256,
-                f"codex-agent-sdk-validation-contributions-{producer['tree']}-attempt-{producer['runAttempt']}",
-                producer, observed["run"], token)
-            products._require_artifact_job_window(observed, job, artifact)
+                f"codex-agent-sdk-validation-contributions-{completion['tree']}-attempt-{completion['runAttempt']}",
+                completion, execution["run"], token)
+            products._require_artifact_job_window(execution, job, artifact)
             size = require_integer(artifact["size_in_bytes"], "Android contribution upload bytes", 1)
             if size > _CONTRIBUTION_LIMIT:
                 raise ValueError("Android contribution upload exceeds its bound")
             with tempfile.TemporaryDirectory(prefix="android-contribution-upload-") as temporary:
                 archive = Path(temporary).resolve() / "contribution.zip"
-                products._reuse_contract_ci_upload(artifact, producer, observed["run"], token,
+                products._reuse_contract_ci_upload(artifact, completion, execution["run"], token,
                     destination=archive, limit=_CONTRIBUTION_LIMIT, artifact_sha256=artifact_sha256, size=size)
                 inventory, retained, transport = verified_zip_contents(archive,
                     max_archive_bytes=_CONTRIBUTION_LIMIT, max_members=1, max_entry_bytes=_CONTRIBUTION_LIMIT,
@@ -1740,7 +1763,7 @@ def observed_validation_contributions(plan, *, repository_root, trusted_workflow
                                           "sha256": contribution_sha256}]
                         or retained != {_VALIDATION_FILE: raw}):
                     raise ValueError("Android contribution differs from its exact original upload")
-                contribution = _validate_validation_contributions(load_canonical_json_bytes(raw), producer,
+                contribution = _validate_validation_contributions(load_canonical_json_bytes(raw), completion,
                     sha256_bytes(plan_raw), value, android=android, node_js=node_js, installed_consumers=installed_consumers,
                     apple=apple, apple_reviewed=apple_reviewed)
         if apple:
@@ -1750,16 +1773,20 @@ def observed_validation_contributions(plan, *, repository_root, trusted_workflow
             if apple_reviewed:
                 reviewed = dict(contribution["apple"]["reviewedChecks"], originals=contribution["apple"]["originals"])
                 _apple_review_module(root).validate_reviewed_apple_contribution(reviewed, plan,
-                    repository_root=root, environ=environ, trusted_workflow_sha=trusted_workflow_sha)
+                    repository_root=root, trusted_workflow_sha=trusted_workflow_sha,
+                    # The review is part of the authenticated completion, which may have been carried.
+                    environ={**environ, "GITHUB_RUN_ATTEMPT": str(completion["runAttempt"])})
         installed_results = (_observed_installed_consumers(producer, observed, contribution, value, root, token,
-            reused=reused, observations=original_observations,
+            trusted_workflow_sha=trusted_workflow_sha, reused=reused, observations=original_observations,
             policy_sha256=sha256_bytes(reuse_inputs[0][1]) if reuse_inputs else None, artifact_listing=listing)
             if installed_consumers else None)
         parity_result = None
         if node_js:
             if contribution["nodeJs"]["inputInventories"] != _node_input_inventories(plan, root, value, verify_transport=True):
                 raise ValueError("Node-JS contribution changes current source inventories")
-            parity_result = _observed_node_parity(producer, observed,
+            parity_owner, parity_job = _gate_origin(producer, observed, jobs["parity"],
+                ".github/workflows/sdk-binding-parity.yml", trusted_workflow_sha, token)
+            parity_result = _observed_node_parity(parity_owner, parity_job,
                 contribution["nodeJs"]["parityExpectedPhases"], parity, token)
         native_results = swift_results = reviewed_result = None
         if targets or apple_source_tests or reviewed_runtime:
@@ -1773,6 +1800,7 @@ def observed_validation_contributions(plan, *, repository_root, trusted_workflow
                     lanes=source_lanes, native_reader=reader, swift_reader=swift_reader,
                     plan_sha256=sha256_bytes(plan_raw), root=root, consumer=products._consumer(value, environ),
                     observations=by_attempt, token=token, listing=listing, reused=source_reused,
+                    trusted_workflow_sha=trusted_workflow_sha,
                     policy_sha256=sha256_bytes(source_inputs[0][1]) if source_inputs else None)
                 if targets:
                     native_results = {lane: row for lane, row in source_results.items() if lane != "ios-swift-build"}
@@ -1804,6 +1832,51 @@ def observed_validation_contributions(plan, *, repository_root, trusted_workflow
     return (contribution, parity_result, installed_results) if installed_consumers else (contribution, parity_result)
 
 
+def _android_source_origin(current, trusted_workflow_sha, token, directory):
+    """The unsuffixed receipt is independent of sdk-completion on a partial rerun."""
+    if current["runAttempt"] == 1:
+        return current
+    job = "product-validation / android"
+    observation, = products._observe_ci_producer_jobs({"source": current}, jobs_by_phase={"source": job},
+        trusted_workflow_sha=trusted_workflow_sha, token=token)
+    owner, execution = _gate_origin(current, observation, job,
+        ".github/workflows/product-validation.yml", trusted_workflow_sha, token)
+    name = "codex-agent-ci-android-source-checks-" + owner["tree"]
+    listing = products.paginated_items(
+        f"https://api.github.com/repos/{owner['repository']}/actions/runs/{owner['runId']}/artifacts",
+        "artifacts", token)
+    matches = []
+    for row in listing:
+        if type(row) is not dict or row.get("name") != name:
+            continue
+        try:
+            products._require_artifact_job_window(execution, job, row)
+        except ValueError:
+            continue  # Same name from a different execution cannot supply these bytes.
+        matches.append(row)
+    if len(matches) != 1:
+        raise ValueError("Android source upload is missing or ambiguous")
+    artifact = products._contract_ci_upload_metadata(matches[0].get("id"), matches[0].get("digest"),
+        name, owner, execution["run"], token)
+    products._require_artifact_job_window(execution, job, artifact)
+    # The receipt download uses a name pattern. Bind the actual directory to the
+    # window-selected upload, including when several attempts used the same name.
+    files = regular_file_inventory(directory, allow_empty=True)
+    total = sum(row["bytes"] for row in files)
+    with tempfile.TemporaryDirectory(prefix="android-source-origin-") as work:
+        archive = Path(work).resolve() / "source.zip"
+        products._reuse_contract_ci_upload(artifact, owner, execution["run"], token,
+            destination=archive, limit=products._CATALOG_LIMIT,
+            artifact_sha256=artifact["digest"], size=artifact["size_in_bytes"])
+        inventory, _, transport = verified_zip_contents(archive, retained_paths=(), require_sorted=False,
+            allow_empty_members=True, max_members=len(files), max_total_bytes=total,
+            max_archive_bytes=artifact["size_in_bytes"])
+        if (transport != {"bytes": artifact["size_in_bytes"], "sha256": artifact["digest"]}
+                or inventory != files):
+            raise ValueError("Android source receipts differ from the observed upload")
+    return owner
+
+
 def aggregate_retained_validation(plan, receipts, destination, *, repository_root,
         trusted_workflow_sha, artifact_id, artifact_sha256, contribution_sha256,
         environ, auxiliary_contracts=False, android=False, node_js=False, parity=None, installed_consumers=False,
@@ -1823,6 +1896,7 @@ def aggregate_retained_validation(plan, receipts, destination, *, repository_roo
         _contribution_selection(selected, android, node_js, installed_consumers, apple)
     elif native_source_tests is not True:
         raise ValueError("Current contribution gate has no selected duty")
+    current = products._consumer(selected, environ)["producer"]
     observed = observed_validation_contributions(plan, repository_root=repository_root,
         trusted_workflow_sha=trusted_workflow_sha, artifact_id=artifact_id,
         artifact_sha256=artifact_sha256, contribution_sha256=contribution_sha256, environ=environ,
@@ -1849,7 +1923,8 @@ def aggregate_retained_validation(plan, receipts, destination, *, repository_roo
             producer = products.validate_producer({
                 **{key: value[key] for key in ("repository", "workflowPath", "event", "runId", "runAttempt", "pullRequest")},
                 "commit": value["validationCommit"], "tree": value["validationTree"]})
-            if (producer != contribution["consumer"]
+            if (producer != _android_source_origin(current, trusted_workflow_sha, environ["GITHUB_TOKEN"], path.parent)
+                    or value["artifactName"] != "codex-agent-ci-android-source-checks-" + producer["tree"]
                     or value["toolchain"].get("evidenceScope") != SOURCE_CHECK_SCOPE
                     or parse_validation_actions(value["toolchain"]) != frozenset(
                         action for action in ("test", "metadata") if selected["lanes"]["android"][action])
@@ -1886,8 +1961,8 @@ def aggregate_retained_validation(plan, receipts, destination, *, repository_roo
             and not any(row["kind"] == "firebase-runtime-evidence" for row in originals["android"]["evidence"])):
         raise ValueError("Legacy Android still requires its original Firebase evidence")
     result = {"schemaVersion": 1, "kind": "current-validation-contributions", "result": "passed",
-        "consumer": (contribution["consumer"] if contribution is not None else
-                     products._consumer(selected, environ)["producer"]), "planSha256": sha256_bytes(plan_raw),
+        # The gate publishes in this attempt. Each nested control retains its actual producer.
+        "consumer": current, "planSha256": sha256_bytes(plan_raw),
         **({"canonical": {"artifactId": artifact_id, "artifactSha256": artifact_sha256,
                           "contributionSha256": contribution_sha256, "original": contribution}}
            if contribution is not None else {}),
@@ -1897,8 +1972,9 @@ def aggregate_retained_validation(plan, receipts, destination, *, repository_roo
         **({"swiftSourceTests": swift_results} if apple_source_tests else {}),
         **({"reviewedRuntime": reviewed_result} if reviewed_runtime else {}),
         "laneReceipts": {lane: sha256_bytes(canonical_json_bytes(value)) for lane, value in sorted(originals.items())}}
-    if read_regular_file_bytes(plan, reject_symlink_parents=True) != plan_raw or any(
-            read_regular_file_bytes(path, reject_symlink_parents=True) != raw for path, raw in controls.items()):
+    if (products._consumer(selected, environ)["producer"] != current
+            or read_regular_file_bytes(plan, reject_symlink_parents=True) != plan_raw
+            or any(read_regular_file_bytes(path, reject_symlink_parents=True) != raw for path, raw in controls.items())):
         raise ValueError("Current validation controls changed before publication")
     with tempfile.TemporaryDirectory(prefix="android-current-gate-") as temporary:
         staged = Path(temporary).resolve()

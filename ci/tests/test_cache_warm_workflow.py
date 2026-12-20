@@ -37,6 +37,15 @@ class CacheWarmWorkflowTest(unittest.TestCase):
         self.kmp = SETUP_KMP.read_text(encoding="utf-8")
         self.validation = PRODUCT_VALIDATION.read_text(encoding="utf-8")
 
+    def test_warmer_leaves_time_after_the_last_refusal_sleep(self):
+        # S113b lost main's Linux entry when the warmer stopped after twelve refused attempts.
+        from products import gradle_bootstrap as seed
+        seconds = sum(seed._SEED_MIRROR_DELAY if i % 2 == 0 else delay
+                      for i, delay in enumerate(seed._SEED_REFUSAL_DELAYS))
+        limit = int(re.search(r"(?m)^    timeout-minutes: (\d+)$", self.warmer)[1])
+        self.assertGreaterEqual(limit * 60, seconds + 10 * 60)
+        self.assertLess(limit, 45)  # arm.sh polls the warmer for 45 minutes
+
     def test_triggers_are_main_push_weekly_schedule_and_dispatch_only(self) -> None:
         triggers = self.warmer.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
         self.assertEqual(

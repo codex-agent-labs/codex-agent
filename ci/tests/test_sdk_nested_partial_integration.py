@@ -281,6 +281,63 @@ class NestedSdkPlannerReplayTest(unittest.TestCase):
             destination / "public-key.pub")
         self.assertEqual("sdk-core", index["entries"][0]["component"])
 
+    def test_real_plan_replays_both_inputs_and_merged_carrier(self):
+        """A real signed Contract, one Core binary, and five unchanged paths."""
+        from ci import sdk_completion_state as merge
+        from ci.tests.test_sdk_completion_state import handoff, job, locator
+        from products.inventory import write_canonical_json
+
+        products = contract_fixture.adapter
+        resume = self.resume()
+        stage = self.scratch / "stage"
+        (stage / "outputs/fixture").mkdir(parents=True)
+        (stage / "outputs/fixture/content.bin").write_bytes(b"fixture SDK binary")
+        write_output_manifest(stage, "sdk", "sdk-core", "binary", "common", "0.2.0", {"fixture": "outputs/fixture"})
+        shard = self.scratch / "shard"
+        ready = json.loads((resume / "phase-plans/sdk-sdk-core-binary-common.json").read_bytes())
+        contract_fixture.fixture.finalize_phase_object(stage_root=stage, phase_plan=ready, producer=self.producer,
+                              product_version="0.2.0", trust_domain="development", destination=shard)
+        advanced = self.scratch / "advanced"
+        plan = "product-resume-inputs/plan/impact-plan.json"
+        jobs = handoff()
+        jobs["sdk-collect-1"] = job()
+        for _, stages in merge.FAMILIES.values():
+            for name, _ in stages:
+                jobs[name] = job("success", **locator())
+        for family in ("core", "android"):
+            for name, _ in merge.FAMILIES[family][1]:
+                jobs[name] = job("success", **locator("101", sdk="11"))
+        common = self.scratch / "base"
+        (common / plan).parent.mkdir(parents=True)
+        shutil.copyfile(self.plan_path, common / plan)
+        shutil.copytree(resume, common / "product-resume-state")
+
+        def capture(_, target, **kwargs):
+            original = target / "original"
+            shutil.copytree(common, original)
+            transport = dict(artifact=dict(id=71, digest=locator()["artifact_digest"]), captureProducer=self.producer)
+            if kwargs["artifact_id"] == 101:
+                shutil.copytree(advanced, original / "runtime-state")
+                transport = dict(artifact=dict(id=101, digest=locator()["artifact_digest"]),
+                                 referenceBase=transport, captureProducer=self.producer, sdkStateWave=11)
+            write_canonical_json(target / "capture-transport.json", transport)
+            return transport
+
+        with self.control_seams(), patch.object(products, "capture_runtime_resume_upload", capture), \
+                patch.object(products, "api_json", side_effect=AssertionError("unexpected API call")):
+            result = products.advance_products(self.plan_path, resume, None, [shard], advanced,
+                self.scratch / "advance-output", repository_root=self.repository, environ=self.environment,
+                sdk_original_workflow_sha="c" * 40)
+            self.assertTrue(result["fullReuse"])
+            def consume(handoff, combined):
+                self.assertTrue(combined.prior["fullReuse"])
+                self.assertEqual(ready["buildKey"], combined.prior_carrier_phases[self.sdk]["buildKey"])
+                return (handoff / "runtime-state/reuse-wave-request.json").is_file()
+
+            self.assertTrue(merge.join_sdk_families(jobs, self.plan_path, consume=consume,
+                repository_root=self.repository, environ={**self.environment, "GITHUB_TOKEN": "fixture"},
+                trusted_workflow_sha="c" * 40))
+
 
 if __name__ == "__main__":
     unittest.main()

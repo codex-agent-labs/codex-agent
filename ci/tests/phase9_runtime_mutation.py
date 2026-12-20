@@ -263,6 +263,37 @@ def prepare_windows_binary(destination, storage, prepared, profile):
     return prepared, profile, plan
 
 
+def _run_windows_fixture(command, source, environment, log, stage):
+    """Keep the elected Windows argv exact. Refill only after a pre-task transport failure."""
+    from products.gradle_bootstrap import _lane_retry, _seed_route
+    from product_reuse import _transient_resolution_failure
+    retry = _lane_retry()
+    if retry.STRICT not in command:
+        raise ValueError("Windows mutation requires strictly verified dependencies")
+
+    def execute(argv):
+        return subprocess.run(argv, cwd=source, env=environment, stdout=log, stderr=subprocess.STDOUT, check=False)
+
+    completed = execute(command)
+    if not completed.returncode or stage.exists() or stage.is_symlink():
+        return completed
+    log.flush()
+    if not _transient_resolution_failure(log.name, 0):
+        return completed
+    with open(log.name, "rb") as stream:
+        text = stream.read(4 * 1024 * 1024).decode("utf-8", "replace")
+    if not (retry.transient_resolution_failure(text) or retry.missing_at(text, retry.CENTRAL_HOST)):
+        return completed
+    # A repository-rewriting init script would change both the cache namespace and
+    # the command bound by runtime_phase10_library_caller. Warm the original namespace.
+    print("Windows fixture: strict resolution refused before work, prefetching with --dry-run", flush=True)
+    with _seed_route(True, environment) as route:
+        prefetch = execute([*command, "--dry-run", "--refresh-dependencies", *route])
+    if prefetch.returncode or stage.exists() or stage.is_symlink():
+        raise ValueError("Windows mutation strict prefetch failed or produced unexpected output")
+    return execute(command)
+
+
 def hosted_windows_binary(destination, storage):
     """One real Windows execution, never ordinary hosted/product admission."""
     from product_reuse import _runtime_worker_checkout, _runtime_worker_command
@@ -339,8 +370,7 @@ def hosted_windows_binary(destination, storage):
         with (destination / 'binary.log').open('xb') as log:
             # Only this private development fixture uses development Contract trust.
             # Host observation/controller provenance and production workers stay unchanged.
-            completed = subprocess.run(command, cwd=source, env=dict(environment, GITHUB_ACTIONS='false'),
-                stdout=log, stderr=subprocess.STDOUT, check=False)
+            completed = _run_windows_fixture(command, source, dict(environment, GITHUB_ACTIONS='false'), log, stage)
         write_canonical_json(destination / 'binary-execution.json', dict(returnCode=completed.returncode,
             elapsedNs=time.monotonic_ns()-tick, command=command, producer=producer,
             buildKey=WINDOWS_BINARY_KEY, logSha256=sha256_file(destination / 'binary.log')))

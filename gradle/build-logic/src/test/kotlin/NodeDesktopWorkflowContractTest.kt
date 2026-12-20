@@ -56,7 +56,7 @@ class NodeDesktopWorkflowContractTest {
         assertFalse(strictTask in driver)
         val sdkJavaScript = ci.substringAfter("  sdk-javascript:").substringBefore("  merge-gate:")
         assertFalse(strictTask in sdkJavaScript)
-        assertTrue("needs: [plan, runtime-continuation, sdk-plan, sdk-collect-1, sdk-collect-2]" in sdkJavaScript)
+        assertTrue("needs: [plan, sdk-family-decision, runtime-continuation, sdk-plan, sdk-collect-1, sdk-collect-2]" in sdkJavaScript)
         assertTrue("job['outputs'].get('wave_failed') != 'false'" in sdkJavaScript)
         for (wave in 1..2) {
             val worker = ci.substringAfter("  sdk-workers-$wave:").substringBefore("  sdk-collect-$wave:")

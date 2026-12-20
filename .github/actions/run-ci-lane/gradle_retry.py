@@ -21,7 +21,7 @@ runner for ~10 min) is treated the same way, once per host: a module both hosts 
 Unverified commands never switch repositories and run exactly as given. A healthy build runs once.
 With --prefetch-on-refusal (D85) a refused unverified root build is followed by the strictly verified, mirrored
 root prefetch (root-dependency-prefetch.sh) and repeated --offline on what it cached, so Central refusing this
-runner for longer than the retry window no longer fails it. If that cannot serve the build, the online repeats go on.
+runner for longer than the retry window no longer fails it. Only a genuine offline cache miss resumes online repeats.
 
 Usage: python3 -B .github/actions/run-ci-lane/gradle_retry.py [--prefetch-on-refusal] ./gradlew <arguments...>
 """
@@ -58,6 +58,11 @@ def _host_refused(host: str) -> re.Pattern[str]:
 
 _CENTRAL_REFUSED = _host_refused(CENTRAL_HOST)
 _MIRROR_REFUSED = _host_refused(MIRROR_HOST)
+# S108. The artifact exception can survive long after the resolution summary left the tail.
+_ARTIFACT_REFUSAL = re.compile(
+    r"(?m)^Caused by: org\.gradle\.internal\.resource\.transport\.http\.HttpErrorStatusCodeException: "
+    rf"Could not (?:GET|HEAD) 'https://(?:{re.escape(CENTRAL_HOST)}|{re.escape(MIRROR_HOST)})/maven2/[^'\s]+'\. "
+    r"Received status code (?:429|5[0-9][0-9]) from server:")
 _UNRESOLVED_PLUGIN = re.compile(
     r"Plugin \[id: '[^']+', version: '[^']+'(?:, apply: false)?\] was not found in any of the following sources:"
     r"[\s\S]{0,2000}?\(could not resolve plugin artifact '[^']+'\)")
@@ -88,7 +93,8 @@ def _searched_locations(text: str) -> list[str]:
 
 def _failed_check(text: str) -> bool:
     return ("Dependency verification failed" in text or "verification-metadata" in text
-            or re.search(r"There were failing tests|tests completed, [0-9]+ failed", text) is not None)
+            or "Verification of Gradle distribution failed" in text or "Lint found errors" in text
+            or re.search(r"There were failing tests|tests? completed, [0-9]+ failed", text) is not None)
 
 
 def missing_at(text: str, host: str) -> bool:
@@ -103,9 +109,11 @@ def missing_at(text: str, host: str) -> bool:
 def transient_resolution_failure(text: str) -> bool:
     """True only for a build that failed resolving dependencies on a refused or timed-out fetch, or that could
     not resolve a pinned plugin artifact at all (Gradle hides that cause)."""
-    if "FAILURE: Build failed" not in text:
-        return False
     if _failed_check(text):
+        return False
+    if "\nBUILD FAILED in " in text and _ARTIFACT_REFUSAL.search(text):
+        return True
+    if "FAILURE: Build failed" not in text:
         return False
     if _UNRESOLVED_PLUGIN.search(text):
         return True
@@ -145,14 +153,17 @@ def launcher(command: list[str], *, windows: bool = os.name == "nt") -> list[str
 def run_once(command: list[str]) -> tuple[int, str]:
     """Run the command, streaming its output live and keeping a bounded tail to classify a failure."""
     tail = bytearray()
+    verdict = False
     with subprocess.Popen(launcher(command), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           stdin=subprocess.DEVNULL) as process:
         for line in process.stdout:
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
+            # A later network error must not hide an earlier failed check outside the tail.
+            verdict = verdict or _failed_check(line.decode("utf-8", "replace"))
             tail += line
             del tail[:-OUTPUT_TAIL_BYTES]
-        return process.wait(), tail.decode("utf-8", "replace")
+        return process.wait(), "" if verdict else tail.decode("utf-8", "replace")
 
 
 def _mirrored(command: list[str], directory: str) -> list[str]:
@@ -212,10 +223,14 @@ def run(command: list[str], *, runner=run_once, sleep=time.sleep, clock=time.mon
                 print("gradle-retry: a repository refused this unverified build; fetching the reviewed root pins"
                       " strictly through the mirror, then repeating it offline", flush=True)
                 fetch, prefetch = prefetch, None
-                if fetch() == 0:
-                    code, text = runner(offline_command(command))
-                    if served_from_cache(code, text):
-                        return code
+                # The strict fetch has its own retry loop. Its nonzero exit may be a
+                # verification refusal, never permission to resume unverified online.
+                status = fetch()
+                if status:
+                    return status
+                code, text = runner(offline_command(command))
+                if served_from_cache(code, text):
+                    return code
                 print("gradle-retry: the strict prefetch could not serve this build; repeating it online", flush=True)
             if strict and (missing or (mirror_refused(text) if mirrored else maven_central_refused(text))):
                 mirrored = not mirrored
