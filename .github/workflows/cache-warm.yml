@@ -31,7 +31,9 @@ jobs:
       matrix:
         image: [ubuntu-24.04, macos-26]
     runs-on: ${{ matrix.image }}
-    timeout-minutes: 30
+    # S113b exhausted 30 minutes before the final retry. The current refusal
+    # schedule sleeps 32m40s. Leave ten minutes for setup, execution and save.
+    timeout-minutes: 43
     steps:
       - id: checkout-1
         continue-on-error: true
