@@ -20,12 +20,13 @@ args=(--build-cache --parallel --stacktrace -PcodexAgent.candidateCommit="$commi
 
 # Every lane build repeats only a dependency resolution refused by a repository (429/5xx/timeout); see
 # .github/actions/run-ci-lane/gradle_retry.py. Test failures, verification refusals and all other failures are never repeated.
-gradlew() { python3 -B "$PWD/.github/actions/run-ci-lane/gradle_retry.py" ./gradlew "$@"; }
+gradlew() { python3 -B "$PWD/.github/actions/run-ci-lane/gradle_retry.py" --prefetch-on-refusal ./gradlew "$@"; }
 # The Contract path reads only what root-dependency-prefetch.sh fetched (strictly verified, mirrored; S85 job
 # 148272987410): --offline never reaches the network, and the offline-only mirror view lets Gradle read entries
 # cached under Maven Central's mirror (S72).
 offline_gradlew() {
-  gradlew --offline --init-script "$PWD/.github/actions/run-ci-lane/maven-central-mirror-offline.init.gradle" "$@"
+  python3 -B "$PWD/.github/actions/run-ci-lane/gradle_retry.py" ./gradlew --offline \
+    --init-script "$PWD/.github/actions/run-ci-lane/maven-central-mirror-offline.init.gradle" "$@"
 }
 
 case "$lane" in

@@ -129,7 +129,10 @@ def _transient_resolution_failure(log_path, offset):
     try:
         with open(log_path, "rb") as handle:
             handle.seek(offset)
-            text = handle.read(4 * 1024 * 1024).decode("utf-8", "replace")
+            raw = handle.read(4 * 1024 * 1024 + 1)
+            if len(raw) > 4 * 1024 * 1024:
+                return False
+            text = raw.decode("utf-8", "replace")
     except OSError:
         return False
     if "FAILURE: Build failed" not in text:
@@ -227,7 +230,10 @@ def _with_maven_central_mirror(command, directory):
     script = Path(directory) / "maven-central-mirror.init.gradle"
     with script.open("x", encoding="utf-8") as handle:
         handle.write(_MAVEN_CENTRAL_MIRROR_INIT)
-    return [command[0], "-I", str(script), *command[1:]]
+    # On Windows the worker calls java.exe -jar directly. Gradle arguments begin after
+    # the jar, never between java.exe and its JVM flags.
+    first = 6 if ntpath.basename(command[0]).lower() == "java.exe" and command[4:5] == ["-jar"] else 1
+    return [*command[:first], "-I", str(script), *command[first:]]
 
 
 def _probe_resolution_failure(log_path, offset, *, opener=None):
@@ -7002,6 +7008,41 @@ def _runtime_worker_command(wrapper, properties, environment, *, build_directory
     return command
 
 
+def _run_runtime_control_gradle(command, root, environment, log, outputs):
+    """Supervisor and aggregate. Only a pre-task refusal may change the strict repository."""
+    from products.gradle_bootstrap import _lane_retry
+
+    def execute(argv):
+        return subprocess.run(argv, cwd=root, env=environment, stdout=log, stderr=subprocess.STDOUT, check=False)
+
+    if "--offline" in command:
+        return command, execute(command)
+    retry = _lane_retry()
+    if retry.STRICT not in command:
+        raise ValueError("Runtime controls require offline or strictly verified Gradle")
+    last = None
+
+    def attempt(argv):
+        nonlocal last
+        offset = log.tell()
+        result = execute(argv)
+        last = argv, result
+        if result.returncode == 0 or any(p.exists() or p.is_symlink() for p in outputs):
+            return result.returncode, ""
+        # Read only this attempt from the original descriptor. A partial log is not retry authority.
+        log.seek(offset)
+        raw = log.read(4 * 1024 * 1024 + 1)
+        log.seek(0, os.SEEK_END)
+        text = raw.decode("utf-8", "replace")
+        if (len(raw) > 4 * 1024 * 1024 or re.search(r"\d+ tests? completed", text)
+                or any(not task.startswith(_BUILD_LOGIC_TASK_PREFIX) for task in _GRADLE_TASK_LINE.findall(text))):
+            return result.returncode, ""
+        return result.returncode, text
+
+    retry.run(command, runner=attempt, mirror=_with_maven_central_mirror)
+    return last
+
+
 def _provision_runtime_native_toolchain(root, revision, component, destination, environment):
     if environment.get("CODEX_AGENT_VERIFIED_DEPENDENCY_FETCH") != "true":
         return {}
@@ -7539,8 +7580,8 @@ def execute_runtime_aggregate(
     environment, wrapper = _runtime_worker_environment(root, state.producer, destination, environment)
     command = _runtime_worker_command(wrapper, properties, environment)
     started = time.monotonic_ns()
-    with (destination / "gradle.log").open("xb") as log:
-        completed = subprocess.run(command, cwd=root, env=environment, stdout=log, stderr=subprocess.STDOUT, check=False)
+    with (destination / "gradle.log").open("x+b") as log:
+        command, completed = _run_runtime_control_gradle(command, root, environment, log, (stage,))
     write_canonical_json(destination / "execution.json", {
         "schemaVersion": 1, "producer": state.producer, "buildKey": ready["buildKey"],
         "command": command, "returnCode": completed.returncode,

@@ -263,7 +263,7 @@ class RuntimeSupervisorTest(unittest.TestCase):
                 "phase_plan": self.plan, "contract_manifest": self.manifest, "runtime_version": "0.2.4",
                 "destination": work / "supervisor", "environ": {"GRADLE_USER_HOME": str(work / "gradle-home")}}
 
-    def process_fixture(self, *, returncode=0, mutate=None):
+    def process_fixture(self, *, returncode=0, mutate=None, strict=False):
         real_run = subprocess.run
         commands = []
         def run(command, *args, **kwargs):
@@ -273,7 +273,7 @@ class RuntimeSupervisorTest(unittest.TestCase):
             commands.append(command)
             self.assertEqual(1, command.count(runtime_supervisor.TASK))
             self.assertNotIn("ciProductPhase", command)
-            self.assertIn("--offline", command)
+            self.assertIn("--dependency-verification=strict" if strict else "--offline", command)
             self.assertIn("--no-daemon", command)
             for selector in ("product", "component", "phase"):
                 self.assertFalse(any(value.startswith(f"-PcodexAgent.{selector}=") for value in command))
@@ -289,6 +289,18 @@ class RuntimeSupervisorTest(unittest.TestCase):
                 mutate(command, kwargs)
             return subprocess.CompletedProcess(command, returncode)
         return commands, run
+
+    def test_strict_supervisor_starts_mirrored_and_keeps_the_fixed_task(self):
+        arguments = self.producer_arguments()
+        arguments["environ"]["CODEX_AGENT_VERIFIED_DEPENDENCY_FETCH"] = "true"
+        commands, run = self.process_fixture(strict=True)
+        with mock.patch("native_wrappers.host_classifier", return_value="linux-arm64"), \
+                mock.patch("products.gradle_bootstrap.require_preprovisioned_gradle"), \
+                mock.patch.object(runtime_supervisor.subprocess, "run", side_effect=run):
+            runtime_supervisor.execute_supervisor(**arguments)
+        self.assertEqual(1, len(commands))
+        self.assertEqual("-I", commands[0][1])
+        self.assertIn(runtime_supervisor.TASK, commands[0])
 
     def test_fixed_producer_observes_process_captures_six_files_and_preserves_private_original_inputs(self):
         arguments = self.producer_arguments()
