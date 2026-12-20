@@ -4,6 +4,7 @@ The protected consumer must validate preparation records, selected originals and
 full product semantics separately. No uploaded field chooses producer or policy.
 """
 
+import argparse
 import os
 import hashlib
 from pathlib import Path
@@ -14,6 +15,8 @@ if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import product_reuse as products
+from products.signing_isolation import require_no_signing_secret
+from runtime_preparation_locator import _signing_uploads
 from runtime_reference_archive import open_reference_archive
 from impact import require_oid
 from products.inventory import (
@@ -53,16 +56,20 @@ def capture_runtime_signing_preparation(plan_path, destination, *, target, artif
         if plan["remoteBuildAuthorized"] is not True or plan["event"] not in {"pull_request", "merge_group"}:
             raise ValueError("Runtime preparation capture requires an authorized PR or merge-group plan")
         producer = products.validate_producer(products._consumer(plan, os.environ if environ is None else environ)["producer"])
+        producer, observation, located = _signing_uploads(producer, (target,), trusted_workflow_sha, token)[target]
+        if (located["id"], located["digest"]) != (artifact_id, artifact_sha256):
+            raise ValueError("Runtime preparation capture differs from the original locator")
         job = f"product-validation / runtime-signing-prepare-{target}"
-        observed = products._observe_ci_producer_jobs({"preparation": producer},
-            jobs_by_phase={"preparation": job}, trusted_workflow_sha=trusted_workflow_sha, token=token)
-        name = f"codex-agent-runtime-signing-preparation-{target}-{producer['tree']}-attempt-{producer['runAttempt']}"
+        observed = [observation]
+        name = located["name"]
         prepared = private / "captured"
         prepared.mkdir()
         archive = prepared / "original-upload.zip"
         artifact, _ = products._download_contract_ci_upload(
             artifact_id, artifact_sha256, name, producer, observed[0]["run"], token,
             destination=archive)
+        if located != artifact:
+            raise ValueError("Runtime preparation upload changed during acquisition")
         products._require_artifact_job_window(observed[0], job, artifact)
         zipped, _, _ = verified_zip_contents(archive, retained_paths=(), allow_empty_members=True,
                                              **products._CATALOG_ZIP_LIMITS)
@@ -225,3 +232,76 @@ def capture_runtime_native_release_handoffs(plan_path, destination, *, recovery,
         output_safe()
         publish_regular_tree(prepared, destination, expected_inventory=expected_files)
     return destination
+
+
+def capture_current_native_handoffs(plan_path, candidate_root, *, destination,
+                                    trusted_workflow_sha, token, environ=None):
+    """Capture each successful native signer. Downstream consumers still verify all signatures."""
+    environment = os.environ if environ is None else environ
+    require_no_signing_secret(environment)
+    if type(token) is not str or not token:
+        raise ValueError("Runtime handoff capture requires an observation token")
+    candidate = Path(candidate_root).resolve(strict=True)
+    destination = Path(destination).absolute()
+    plan_path = Path(plan_path).absolute()
+
+    def output_safe():
+        _require_capability_output_separate(destination, (candidate, plan_path))
+        if destination.exists() or destination.is_symlink():
+            raise ValueError("Runtime handoff capture destination must not exist")
+
+    output_safe()
+    plan_bytes = read_regular_file_bytes(plan_path, max_bytes=16 * 1024 * 1024, reject_symlink_parents=True)
+    with tempfile.TemporaryDirectory(prefix="runtime-native-signers-") as temporary:
+        private = Path(temporary).resolve()
+        captured = private / "impact-plan.json"
+        captured.write_bytes(plan_bytes)
+        plan = products._validate_plan(captured, candidate)
+        if plan["remoteBuildAuthorized"] is not True or plan["event"] not in {"pull_request", "merge_group"}:
+            raise ValueError("Runtime handoff capture requires an authorized PR or merge-group plan")
+        current = products.validate_producer(products._consumer(plan, environment)["producer"])
+        uploads = _signing_uploads(current, NATIVE_TARGETS, trusted_workflow_sha, token, native=True)
+        expected = []
+        prepared = private / "captured"
+        for target in NATIVE_TARGETS:
+            producer, observation, located = uploads[target]
+            archive = private / "handoff.zip"
+            actual, _ = products._download_contract_ci_upload(located["id"], located["digest"],
+                located["name"], producer, observation["run"], token, destination=archive)
+            if actual != located:
+                raise ValueError("Runtime native handoff changed during capture")
+            zipped, _, _ = verified_zip_contents(archive, retained_paths=(), allow_empty_members=True,
+                                                 **products._CATALOG_ZIP_LIMITS)
+            # Authenticate the whole ZIP. Only the detached signed closure is passed onward.
+            consumed = [row for row in zipped if row["relativePath"].startswith("runtime-input/")]
+            if not consumed:
+                raise ValueError("Missing native Runtime signed input")
+            root = prepared / target
+            products._extract_runtime_original_projection(archive, [
+                row for row in zipped if row["relativePath"] == "caller.json" or row in consumed], root)
+            archive.unlink()
+            caller = products._canonical_control(root / "caller.json", "Native Runtime signer")
+            if (products.validate_producer(caller["transportProducer"]) != producer
+                    or caller.get("trustedWorkflowSha") != trusted_workflow_sha or caller.get("target") != target):
+                raise ValueError("Native handoff differs from its exact signer")
+            (root / "caller.json").unlink()
+            expected.extend({**row, "relativePath": f"{target}/{row['relativePath']}"} for row in consumed)
+        expected.sort(key=lambda row: row["relativePath"])
+        require_no_signing_secret(environment)
+        if (read_regular_file_bytes(plan_path, max_bytes=16 * 1024 * 1024, reject_symlink_parents=True) != plan_bytes
+                or read_regular_file_bytes(captured) != plan_bytes
+                or regular_file_inventory(prepared, allow_empty=True) != expected):
+            raise ValueError("Native Runtime handoffs or plan changed during capture")
+        output_safe()
+        publish_regular_tree(prepared, destination, allow_empty=True, expected_inventory=expected)
+    return destination
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Capture current native Runtime signer outputs.", allow_abbrev=False)
+    for name in ("plan", "candidate-root", "native-handoffs"):
+        parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--trusted-workflow-sha", required=True)
+    args = parser.parse_args()
+    capture_current_native_handoffs(args.plan, args.candidate_root, destination=args.native_handoffs,
+        trusted_workflow_sha=args.trusted_workflow_sha, token=os.environ["GITHUB_TOKEN"])

@@ -95,7 +95,7 @@ def locate_current_failed_nested_sdk_wave(producer, *, wave,
         raise ValueError("Current nested SDK collector requires an active or failed run")
     name = (f"codex-agent-sdk-wave-{wave}-state-{current['tree']}-"
             f"attempt-{current['runAttempt']}")
-    result = _locate(current, phase="collector", job=job, name=name,
+    result = _locate(current, phase="collector", job=job, name=name, relay=True,
                      token=token, trusted_workflows_by_phase=policy)
     require_no_signing_secret(environment)
     require_no_signing_secret(os.environ)

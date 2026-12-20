@@ -26,7 +26,8 @@ from products.sdk_release_selection import sdk_runtime_source
 
 def restore_prepared_runtime_originals(plan, original_root, destination, *, producer, target,
                                       expected_build_key, selection, state_wave, repository_root,
-                                      completed_frozen=None, selected_root=None):
+                                      completed_frozen=None, selected_root=None,
+                                      state_producer=None, live_producer=None):
     """Return restored original phases only after the recorded carrier is bound."""
     if target not in (*NATIVE_TARGETS, "aggregate") or type(state_wave) is not int or not 0 <= state_wave <= 5:
         raise ValueError("Prepared Runtime state requires an exact target and original wave")
@@ -36,6 +37,11 @@ def restore_prepared_runtime_originals(plan, original_root, destination, *, prod
                                        "GITHUB_RUN_ATTEMPT": str(producer["runAttempt"])})
     if consumer["producer"] != producer:
         raise ValueError("Prepared Runtime producer differs from the current plan")
+    # Each identity comes from an independently observed upload, except the
+    # live signer which is bound by verify_product_release_context.
+    live = {"kind": "ci", "producer": producer if live_producer is None else validate_producer(live_producer)}
+    preparation = products._same_run_state_consumer(live, producer)
+    consumer = products._same_run_state_consumer(preparation, producer if state_producer is None else state_producer)
     original_root = Path(original_root)
     for directory in (original_root, *original_root.parents):
         require_regular_directory(directory, "Prepared Runtime original ancestry")
@@ -62,8 +68,11 @@ def restore_prepared_runtime_originals(plan, original_root, destination, *, prod
     discovery = original_root / "product-resume-state"
     state = original_root / ("runtime-state" if state_wave else "product-resume-state")
     recorded_producer = products._canonical_control(discovery / "producer.json", "Original discovery producer")
-    if validate_producer(recorded_producer) != producer:
-        raise ValueError("Prepared Runtime original producer differs from the current caller")
+    products._same_run_state_consumer(consumer, recorded_producer)
+    recorded_state = (products._canonical_control(state / "producer.json", "Original state producer")
+                      if state_wave else recorded_producer)
+    if validate_producer(recorded_state) != consumer["producer"]:
+        raise ValueError("Prepared Runtime state differs from its original uploader")
     repository = Path(repository_root).resolve(strict=True)
     request = products._relocated_wave_control(discovery / "reuse-wave-request.json", "Original reuse request", repository)
     if completed_frozen is not None:
@@ -93,7 +102,8 @@ def restore_prepared_runtime_originals(plan, original_root, destination, *, prod
             or not set(needed).issubset(materialized)):
         raise ValueError("Prepared Runtime selection lacks its exact completed original metadata closure")
     carrier_root = state / ("carrier" if result["fullReuse"] else "reused-carrier")
-    carrier = verify_carrier(carrier_root, materialized, consumer, object_root=state, **semantic)
+    carrier = verify_carrier(carrier_root, materialized, consumer, object_root=state, **semantic,
+        **({"live_consumer": live} if completed_frozen is not None else {}))
     carrier_phases = {products._identity(value): value for value in carrier["resolution"]["phases"]}
     fields = (*products._IDENTITY_KEYS, "buildKey", "receiptSha256", "objectSha256")
     if any(any(carrier_phases[identity][field] != phases[identity][field] for field in fields)

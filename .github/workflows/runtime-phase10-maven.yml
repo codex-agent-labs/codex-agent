@@ -152,7 +152,21 @@ jobs:
           EXPECTED_ARTIFACT_SHA256: ${{ inputs.aggregateArtifactSha256 }}
         run: |
           set -euo pipefail
+          attempt=$(cd trusted-source && python3 -B - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from ci import product_reuse as p
+          plan = p._validate_plan(Path("../plan/impact-plan.json"), Path("../validation-source").resolve())
+          caller = p._consumer(plan, os.environ)["producer"]
+          origin, _ = p._contract_origin(caller, "product-validation / runtime-aggregate-attestation",
+              ".github/workflows/product-validation.yml", os.environ["TRUSTED_WORKFLOW_SHA"],
+              os.environ["GITHUB_TOKEN"])
+          print(origin["runAttempt"])
+          PYTHON
+          )
+          [[ "$attempt" =~ ^[1-9][0-9]*$ ]]
           python3 -B trusted-source/ci/runtime_phase10_upload_locator.py \
+            --original-run-id "$GITHUB_RUN_ID" --original-run-attempt "$attempt" \
             --plan plan/impact-plan.json \
             --candidate-root validation-source \
             --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" \

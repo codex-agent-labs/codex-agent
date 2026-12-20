@@ -95,6 +95,7 @@ def attest_contract_ci(
             release_handoffs=release_handoffs,
             keyring=trust.keyring if release_handoffs else None,
             keys_directory=trust.keys if release_handoffs else None,
+            current_caller=producer if trusted_contract_workflow_path is not None else None,
             **original_policy,
         )
         authenticated = originals / "contract-input"

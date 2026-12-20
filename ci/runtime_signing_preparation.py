@@ -106,8 +106,26 @@ def recover_original_aggregate_release(plan_path: Path, selected: Path, selectio
         raise ValueError("Selected aggregate receipt changes its phase identity")
     original = validate_producer(receipt.get("producer"))
     current = validate_producer(selection.get("producer"))
-    if (original["runId"], original["runAttempt"]) >= (current["runId"], current["runAttempt"]):
-        return None  # A current aggregate is attested from fresh native variant handoffs.
+    if original["runId"] == current["runId"]:
+        # An earlier same-run worker does not make an abandoned signer upload
+        # reusable. The primary route authenticates the native handoffs instead.
+        from product_reuse import _same_run_state_consumer
+        _same_run_state_consumer({"kind": "ci", "producer": current}, original)
+        return None
+    if original["runId"] > current["runId"]:
+        return None
+    # A prior attempt may have signed the selected receipt after the metadata
+    # worker finished. Never use an abandoned upload from a failed signing job.
+    from product_reuse import _cut_originals, _observe_cut_original, _identity
+    record = _cut_originals(environment, current, trusted_workflow_sha).get(_identity(receipt))
+    if record is not None:
+        if record["producer"] != original:
+            raise ValueError("Reserved aggregate receipt differs from original worker")
+        _observe_cut_original(_identity(receipt), key, record, producer=current,
+                              token=token, workflow=trusted_workflow_sha)
+        if "release" not in record:
+            return None
+        original = dict(original, runAttempt=record["release"]["runAttempt"])
     run = api_json(f"https://api.github.com/repos/{original['repository']}/actions/runs/"
                    f"{original['runId']}/attempts/{original['runAttempt']}", token)
     workflow = _runtime_prior_workflow_sha(run, trusted_workflow_sha)
@@ -117,6 +135,10 @@ def recover_original_aggregate_release(plan_path: Path, selected: Path, selectio
     uploads = paginated_items(f"https://api.github.com/repos/{original['repository']}/actions/runs/"
                               f"{original['runId']}/artifacts", "artifacts", token)
     matches = [item for item in uploads if isinstance(item, Mapping) and item.get("name") == name]
+    if record is not None and (len(matches) != 1 or any(
+            matches[0].get(k) != record["release"][field] for k, field in
+            (("id", "artifactId"), ("digest", "artifactSha256"), ("size_in_bytes", "artifactBytes")))):
+        raise ValueError("Original aggregate release disappeared or changed")
     if not matches:
         return None
     if len(matches) != 1:
@@ -213,7 +235,8 @@ def prepare_runtime_signing_inputs(
         capture = root / "capture"
         capture_runtime_resume_upload(plan_path, capture, artifact_id=artifact_id,
             artifact_sha256=artifact_sha256, trusted_workflow_sha=trusted_workflow_sha,
-            state_wave=state_wave, repository_root=candidate, environ=environment, token=token, **semantic)
+            state_wave=state_wave, repository_root=candidate, environ=environment, token=token,
+            allow_earlier_attempt=True, **semantic)
         baselines = {capture: regular_file_inventory(capture, allow_empty=True)}
 
         def unchanged():

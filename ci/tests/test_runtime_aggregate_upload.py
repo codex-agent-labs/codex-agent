@@ -77,6 +77,8 @@ class RuntimeAggregateUploadTest(unittest.TestCase):
             "expired": False, "created_at": "2026-09-11T10:15:00Z",
             "archive_download_url": f"https://api.github.com/repos/{fixture.REPOSITORY}/actions/artifacts/701/zip",
             "workflow_run": {"id": 71, "head_sha": "f" * 40}}
+        self.run["run_started_at"] = "2026-09-11T09:00:00Z"
+        self.jobs[0]["run_attempt"] = 2
         self.archive()
 
     def archive(self):
@@ -94,6 +96,8 @@ class RuntimeAggregateUploadTest(unittest.TestCase):
             value = self.run
         elif url.startswith(prefix + "/actions/runs/71/attempts/2/jobs?"):
             value = {"jobs": self.jobs}
+        elif url.startswith(prefix + "/actions/runs/71/artifacts?"):
+            value = {"artifacts": [self.artifact]}
         elif url == prefix + "/git/commits/" + "a" * 40:
             value = self.commit
         elif url == self.artifact["archive_download_url"]:

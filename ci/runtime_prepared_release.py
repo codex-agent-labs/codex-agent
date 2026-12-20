@@ -13,7 +13,7 @@ if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from product_release_context import verify_product_release_context
-from product_reuse import _validate_plan, _consumer, capture_runtime_resume_upload
+from product_reuse import _validate_plan, _consumer, _same_run_state_consumer, capture_runtime_resume_upload
 from runtime_preparation_capture import capture_runtime_signing_preparation
 from runtime_prepared_state import restore_prepared_runtime_originals
 from runtime_prepared_native import verify_native_prepared_selection
@@ -23,12 +23,37 @@ from runtime_aggregate_release import _destination, _attest_selected_runtime_agg
 from products.inventory import (
     load_canonical_json_bytes, read_regular_file_bytes, regular_file_inventory,
     require_exact_keys, require_integer, require_sha256, publish_regular_tree,
-    sha256_bytes,
+    canonical_json_bytes, sha256_bytes, snapshot_regular_tree, write_canonical_json,
     require_sorted_unique_records, validate_file_record,
 )
 from products.registry import NATIVE_TARGETS
 from products.restore import memoized_file_inventory as regular_file_inventory, verification_scoped
 from products.receipt import validate_producer
+
+
+def _aggregate_signer_selection(selected, selection, producer, destination):
+    """Build the current signer's control after authenticating the preparation.
+
+    The preparation and its selection remain intact. The aggregate handoff's
+    selection must identify its actual signer. All fifty receipts, originals
+    and all other election fields must survive byte-for-byte.
+    """
+    if selection["producer"] == producer:
+        return selected, selection
+    before = regular_file_inventory(selected, allow_empty=True)
+    snapshot_regular_tree(selected, destination, allow_empty=True)
+    if regular_file_inventory(destination, allow_empty=True) != before:
+        raise ValueError("Prepared aggregate selection changed while copying")
+    current = {**selection, "producer": producer}
+    raw = canonical_json_bytes(current)
+    write_canonical_json(destination / "selection.json", current)
+    expected = [row if row["relativePath"] != "selection.json" else
+                {"relativePath": "selection.json", "bytes": len(raw), "sha256": sha256_bytes(raw)}
+                for row in before]
+    if (regular_file_inventory(destination, allow_empty=True) != expected
+            or regular_file_inventory(selected, allow_empty=True) != before):
+        raise ValueError("Runtime aggregate signer selection changed its original inputs")
+    return destination, current
 
 
 @verification_scoped
@@ -76,15 +101,18 @@ def attest_prepared_runtime_ci(
                 or _consumer(plan, environment)["producer"] != producer):
             raise ValueError("Prepared Runtime plan differs from protected caller context")
         prepared_capture = private / "preparation-capture"
-        capture_runtime_signing_preparation(captured_plan, prepared_capture,
+        preparation = capture_runtime_signing_preparation(captured_plan, prepared_capture,
             target=target, artifact_id=preparation_artifact_id,
             artifact_sha256=preparation_artifact_sha256, trusted_workflow_sha=trusted_workflow_sha,
             repository_root=candidate, environ=environment, token=token)
         original_capture = Path(state_temporary).resolve() / "state-capture"
-        capture_runtime_resume_upload(captured_plan, original_capture,
+        state = capture_runtime_resume_upload(captured_plan, original_capture,
             artifact_id=artifact_id, artifact_sha256=artifact_sha256, state_wave=state_wave,
             trusted_workflow_sha=trusted_workflow_sha, repository_root=candidate,
-            environ=environment, token=token, **semantic)
+            environ=environment, token=token, allow_earlier_attempt=True, **semantic)
+        election = _same_run_state_consumer({"kind": "ci", "producer": producer}, preparation["captureProducer"])
+        _same_run_state_consumer(election, state["captureProducer"])
+        elected_by = election["producer"]
         prepared = prepared_capture / "original"
         selected = prepared / "selected-inputs"
         selection_bytes = read_regular_file_bytes(selected / "selection.json",
@@ -93,7 +121,7 @@ def attest_prepared_runtime_ci(
         record = load_canonical_json_bytes(read_regular_file_bytes(prepared / "preparation.json",
             max_bytes=16 * 1024 * 1024, reject_symlink_parents=True))
         expected = {"schemaVersion": 1, "target": target, "expectedBuildKey": expected_build_key,
-            "stateWave": state_wave, "producer": producer, "planSha256": sha256_bytes(plan_bytes),
+            "stateWave": state_wave, "producer": elected_by, "planSha256": sha256_bytes(plan_bytes),
             "stateArtifact": {"artifactId": artifact_id, "artifactSha256": artifact_sha256},
             "selectionSha256": sha256_bytes(selection_bytes)}
         require_exact_keys(record, expected, "Runtime preparation record")
@@ -117,7 +145,7 @@ def attest_prepared_runtime_ci(
             if (type(reference["schemaVersion"]) is not int or reference["schemaVersion"] != 1
                     or reference["stateArtifact"] != expected["stateArtifact"]
                     or type(reference["stateWave"]) is not int or reference["stateWave"] != state_wave
-                    or reference["producer"] != producer):
+                    or reference["producer"] != elected_by):
                 raise ValueError("Prepared Runtime state reference changes its original identity")
             prepared_inventory = require_sorted_unique_records(reference["inventory"], "Prepared Runtime state inventory")
             if len(prepared_inventory) > 16_384:
@@ -141,7 +169,8 @@ def attest_prepared_runtime_ci(
 
         originals_root = private / "authenticated-originals"
         originals = restore_prepared_runtime_originals(plan, original, originals_root,
-            producer=producer, target=target, expected_build_key=expected_build_key,
+            producer=elected_by, target=target, expected_build_key=expected_build_key,
+            state_producer=state["captureProducer"], live_producer=producer,
             selection=selection, state_wave=state_wave, repository_root=candidate,
             **({"selected_root": selected, **semantic} if semantic else {}))
         baselines[originals_root] = regular_file_inventory(originals_root, allow_empty=True)
@@ -150,18 +179,19 @@ def attest_prepared_runtime_ci(
         result_path = private / "result"
         unchanged()
         if target == "aggregate":
-            verify_aggregate_prepared_selection(selected, selection, producer=producer,
+            verify_aggregate_prepared_selection(selected, selection, producer=elected_by,
                 expected_build_key=expected_build_key, originals=originals)
             retained = prepared / "release-handoff"
             release = retained if retained.exists() else None
             if release is not None and handoffs:
                 raise ValueError("Prepared aggregate retained release cannot mix variant overrides")
+            selected, selection = _aggregate_signer_selection(selected, selection, producer, private / "signer-selection")
             unchanged()
             result = _attest_selected_runtime_aggregate(trusted, result_path,
                 selected_root=selected, selection=selection, expected_build_key=expected_build_key,
                 variant_handoffs=handoffs, release_handoff=release, **context, **semantic)
         else:
-            arguments = verify_native_prepared_selection(selected, selection, producer=producer,
+            arguments = verify_native_prepared_selection(selected, selection, producer=elected_by,
                 target=target, expected_build_key=expected_build_key, originals=originals)
             unchanged()
             result = attest_runtime_variant_ci(trusted, result_path, target=target, **context, **arguments)

@@ -326,8 +326,11 @@ def _locate(producer, *, phase, job, name, token, trusted_workflow_sha=None,
         trusted_workflows_by_phase=trusted_workflows_by_phase, token=token,
         **({"build_keys_by_phase": {phase: expected_build_key}} if expected_build_key is not None else {}))[0]
     if relay:
+        policy = (trusted_workflows_by_phase or {}).get(phase, {})
         original, observation = resolve_job_origin(producer, observation, job=job,
-            trusted_workflow_sha=trusted_workflow_sha, token=token, expected_build_key=expected_build_key)
+            trusted_workflow_sha=policy.get("sha", trusted_workflow_sha), token=token,
+            workflow_path=policy.get("path", ".github/workflows/product-validation.yml"),
+            expected_build_key=expected_build_key)
         name = name.rsplit("-attempt-", 1)[0] + f"-attempt-{original['runAttempt']}"
     if expected_build_key is not None:
         matching = products._matching_ci_jobs(observation["jobs"], job, expected_build_key=expected_build_key)
