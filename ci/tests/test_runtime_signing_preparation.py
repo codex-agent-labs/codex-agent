@@ -136,6 +136,7 @@ class RuntimeSigningPreparationTest(unittest.TestCase):
                         "bytes": len(self.plan_raw), "sha256": sha256_bytes(self.plan_raw)}, reference["inventory"])
                     self.assertEqual(b"", (destination / "selected-inputs/predecessors/empty-stderr.log").read_bytes())
                     self.assertEqual(b"original selected receipt\n", (destination / "selected-inputs/predecessors/phase-receipt.json").read_bytes())
+                    self.assertIs(True, self.capture.call_args.kwargs["allow_earlier_attempt"])
                     self.assertNotIn("sdk_validation_tooling", self.capture.call_args.kwargs)
                     self.assertNotIn("sdk_apple_validation_policy", self.capture.call_args.kwargs)
                     self.assertNotIn("sdk_apple_validation_policy", self.selector.call_args.kwargs)

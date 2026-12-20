@@ -354,7 +354,8 @@ jobs:
           sdk-validation-tooling: ${{ steps.tooling.outputs.tooling-policy }}
           sdk-apple-validation-policy: ${{ steps.tooling.outputs.apple-policy }}
           trusted-workflow-sha: ${{ inputs.trustedWorkflowSha }}
-          checkpoint-controls: ${{ inputs.sdkCheckpoints && vars.SDK_CHECKPOINT_14_UNAVAILABLE != 'true' && 'true' || 'false' }}
+          # Keep independently verifiable recovery inputs even if issuance is unavailable.
+          checkpoint-controls: ${{ inputs.sdkCheckpoints && 'true' || 'false' }}
           wave: '14'
           tree: ${{ fromJSON(inputs.planOutputs).validation_tree }}
           sdk-worker-workflow-path: .github/workflows/sdk-core-metadata-validation.yml

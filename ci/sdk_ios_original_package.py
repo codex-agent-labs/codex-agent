@@ -360,9 +360,9 @@ def _verified_ios_package(plan, package_receipt_path, *, package_capture, sdk_ca
             product_reuse._verify_retained_sdk_upload_archive(sdk_capture, transport["artifact"],
                 extra_roots=("original-package-receipt.json",))
             artifact = transport["artifact"]
+            input_producer = product_reuse._retained_sdk_input_producer(producer, transport)
             if (artifact["id"] != locator["artifactId"] or artifact["digest"] != locator["artifactSha256"]
-                    or artifact.get("name") != f"codex-agent-sdk-inputs-{producer['tree']}-attempt-{producer['runAttempt']}"
-                    or transport["captureProducer"] != producer or transport["sdkRuntimeSource"] != source
+                    or transport["sdkRuntimeSource"] != source
                     or transport["packageReceiptSha256"] != sha256_bytes(receipt_bytes)
                     or read_regular_file_bytes(sdk_capture / "original-package-receipt.json") != receipt_bytes
                     or read_regular_file_bytes(sdk_capture / "plan/impact-plan.json") != read_regular_file_bytes(historical_plan)):
@@ -376,7 +376,7 @@ def _verified_ios_package(plan, package_receipt_path, *, package_capture, sdk_ca
                 selection = product_reuse._canonical_control(sdk_original / "selection.json", "Retained SDK selection")
                 current = product_reuse._canonical_control(sdk_original / "transport.json", "Retained SDK transport")
                 if (selection.get("source") != source or not isinstance(current.get("consumer"), dict)
-                        or current["consumer"].get("producer") != producer):
+                        or current["consumer"].get("producer") != input_producer):
                     raise ValueError("Retained Apple SDK selection differs from its original producer")
             elif read_regular_file_bytes(sdk_original / "runtime-capture/plan/impact-plan.json") != read_regular_file_bytes(historical_plan):
                 raise ValueError("Retained Apple SDK original plan differs from its package plan")

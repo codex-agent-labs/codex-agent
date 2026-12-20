@@ -353,7 +353,7 @@ class AndroidUploadLocatorTest(unittest.TestCase):
             "path": f"{locator.REPOSITORY}/{locator.ANDROID_WORKFLOW}@reuse-authority",
             "sha": self.android_pin,
         })
-        common = {"run_id": 71, "head_sha": self.f.run["head_sha"],
+        common = {"run_id": 71, "head_sha": self.f.run["head_sha"], "run_attempt": self.f.run["run_attempt"],
                   "status": "completed", "conclusion": "success"}
         self.f.jobs = [
             {**common, "id": 81, "name": locator.FIREBASE_JOB,
@@ -404,7 +404,9 @@ class AndroidUploadLocatorTest(unittest.TestCase):
         caller = (Path(__file__).resolve().parents[2] / ".github/workflows/product-validation.yml").read_text()
         apk = caller.split("\n  android-sdk-apk:\n", 1)[1].split("    steps:", 1)[0]
         self.assertIn("artifact_id: ${{ steps.upload.outputs.artifact-id }}", apk)
-        self.assertIn("artifactId: ${{ needs.android-sdk-apk.outputs.artifact_id }}", caller)
+        self.assertIn("artifact_id: ${{ steps.lane.outputs.artifact_id }}", caller.split("\n  android:\n", 1)[1].split("    steps:", 1)[0])
+        self.assertIn("artifactId: ${{ inputs.sdkRecoveryOnly && needs.android-sdk-apk.outputs.artifact_id || "
+                      "needs.android.outputs.artifact_id }}", caller)
         android = caller.split("\n  android-runtime-evidence:\n", 1)[1].split("    secrets:", 1)[0]
         self.assertIn("planArtifactId: ${{ needs.plan.outputs.plan_id }}", android)
 

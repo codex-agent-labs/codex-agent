@@ -138,7 +138,52 @@ assert 'ci' not in sys.modules
                     token="test-token")
                 find.assert_called_once_with(_PRODUCER, phase="collector", job=job,
                     name=f"codex-agent-sdk-wave-{wave}-state-{'b' * 40}-attempt-2",
-                    token="test-token", trusted_workflows_by_phase=policy)
+                    token="test-token", trusted_workflows_by_phase=policy, relay=True)
+
+    def test_carried_partial_collector_is_bound_to_child_workflow_and_original_window(self):
+        for wave in range(11, 17):
+            workflow, parent = locator._COLLECTORS[wave]
+            job = f"product-validation / {parent} / sdk-collect-{wave}"
+            current = {"id": 7, "head_sha": "f" * 40, "status": "in_progress",
+                       "run_attempt": 2, "run_started_at": "2026-09-11T11:00:00Z"}
+            old = {**current, "status": "completed", "conclusion": "failure",
+                   "run_attempt": 1, "run_started_at": "2026-09-11T09:00:00Z"}
+            original = {"name": job, "id": 91, "run_id": 7, "run_attempt": 1,
+                        "status": "completed", "conclusion": "success", "head_sha": "f" * 40,
+                        "started_at": "2026-09-11T10:00:00Z", "completed_at": "2026-09-11T10:30:00Z"}
+            carried = {**original, "id": 92, "run_attempt": 2}
+            def observe(producers, *, jobs_by_phase, trusted_workflows_by_phase, **kwargs):
+                phase, = producers
+                self.assertEqual({phase: job}, jobs_by_phase)
+                self.assertEqual({phase: {"path": f".github/workflows/{workflow}.yml", "sha": _SHA}},
+                                 trusted_workflows_by_phase)
+                if producers[phase] == _PRODUCER:
+                    return [{"run": current, "jobs": [carried]}]
+                self.assertEqual({**_PRODUCER, "runAttempt": 1}, producers[phase])
+                return [{"run": old, "jobs": [original]}]
+            detail = {"name": f"codex-agent-sdk-wave-{wave}-state-{'b' * 40}-attempt-1", "id": 901,
+                      "digest": _PIN["artifact_sha256"], "expired": False, "created_at": "2026-09-11T10:25:00Z",
+                      "workflow_run": {"id": 7, "head_sha": current["head_sha"]},
+                      "archive_download_url": f"https://api.github.com/repos/{_PRODUCER['repository']}/actions/artifacts/901/zip"}
+            uploads = [detail]
+            def locate():
+                return locator.locate_current_failed_nested_sdk_wave(
+                    _PRODUCER, wave=wave, trusted_workflow_sha=_SHA, token="fixture", environ=_CURRENT)
+            with self.subTest(wave=wave), patch.object(locator.products, "_observe_ci_producer_jobs", side_effect=observe),                     patch.object(locator.products, "paginated_items", return_value=uploads),                     patch.object(locator.products, "api_json", return_value=detail):
+                self.assertEqual(_PIN, locate())
+                for mutation in ("duplicate", "moved", "failed", "ran-again"):
+                    with self.subTest(mutation=mutation), patch.dict(carried), patch.dict(detail):
+                        uploads[:] = [detail]
+                        if mutation == "duplicate":
+                            uploads.append({**detail, "id": 902})
+                        elif mutation == "moved":
+                            detail["created_at"] = "2026-09-11T10:31:00Z"
+                        elif mutation == "failed":
+                            carried["conclusion"] = "failure"
+                        else:
+                            carried.update(started_at="2026-09-11T11:01:00Z", completed_at="2026-09-11T11:11:00Z")
+                        with self.assertRaises(ValueError):
+                            locate()
 
     def test_current_run_rejects_wrong_context_or_run_status_before_lookup(self):
         for env, status, conclusion in (

@@ -393,9 +393,8 @@ def _verified_maven_phase(plan, receipt_path, *, capture_root, binary_contract_e
                     {"artifact", "captureProducer", "observed", "sdkRuntimeSource"}, "Original SDK inputs transport")
                 product_reuse._verify_retained_sdk_upload_archive(sdk_capture, transport["artifact"])
                 producer = receipt["producer"]
-                if (transport["captureProducer"] != producer or transport["sdkRuntimeSource"] != source
-                        or transport["artifact"].get("name") !=
-                           f"codex-agent-sdk-inputs-{producer['tree']}-attempt-{producer['runAttempt']}"
+                product_reuse._retained_sdk_input_producer(producer, transport)
+                if (transport["sdkRuntimeSource"] != source
                         or _read(sdk_capture / "plan/impact-plan.json") != _read(history)):
                     raise ValueError("Original Maven SDK inputs differ from original producer/plan")
                 with verified_apple_original_inputs(sdk_capture, expected_source=source, keyring=Path(keyring),

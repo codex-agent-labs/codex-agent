@@ -307,6 +307,20 @@ class MavenOriginalTest(unittest.TestCase):
                     finally:
                         fixture.doCleanups()
 
+    def test_private_sdk_input_precedes_package_and_requires_its_exact_success(self):
+        from ci.tests.test_sdk_inputs_upload import carried_private_input
+        self.producer = {**self.producer, "runAttempt": 2}
+        original.product_reuse._consumer.return_value = {"producer": self.producer}
+        self.prepare(phase="package")
+        path = self.original / "sdk-inputs-original/capture-transport.json"
+        transport = carried_private_input(path, self.producer)
+        with self.call(retained=True) as result:
+            self.assertEqual(self.receipt_path.read_bytes(), result["receiptBytes"])
+        transport["observed"][0]["jobs"][0]["conclusion"] = "failure"
+        write_canonical_json(path, transport)
+        with self.assertRaises(ValueError), self.call(retained=True):
+            self.fail("admitted an unsuccessful SDK input")
+
     def test_retained_mode_does_not_observe_or_trust_uploaded_invocation(self):
         self.prepare(phase="package")
         with self.call(retained=True):

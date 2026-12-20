@@ -168,8 +168,12 @@ class ContractPhase10MavenCallerTest(unittest.TestCase):
             "path": f"{self.fixture.producer['repository']}/{path}@{self.fixture.pin}",
             "sha": self.fixture.pin,
         }]
-        self.fixture.jobs[0]["name"] = binary
-        self.fixture.jobs[1]["name"] = continuation
+        # The run endpoint supplies the execution boundary. Each job in the
+        # attempts/N/jobs listing reports N, including projected successes.
+        self.fixture.run["run_started_at"] = "2026-09-06T09:00:00Z"
+        attempt = self.fixture.producer["runAttempt"]
+        self.fixture.jobs[0].update(name=binary, run_attempt=attempt)
+        self.fixture.jobs[1].update(name=continuation, run_attempt=attempt)
         policy = {
             "trusted_contract_workflow_path": path,
             "trusted_contract_binary_job": binary,
@@ -183,6 +187,15 @@ class ContractPhase10MavenCallerTest(unittest.TestCase):
         ):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 self.prepare(**{**policy, **changes})
+            self.assertFalse(self.prepared.exists())
+        with mock.patch.dict(self.fixture.run):
+            del self.fixture.run["run_started_at"]
+            with self.assertRaisesRegex(ValueError, "requires the actual attempt boundary"):
+                self.prepare(**policy)
+            self.assertFalse(self.prepared.exists())
+        with mock.patch.dict(self.fixture.jobs[1], run_attempt=attempt - 1):
+            with self.assertRaisesRegex(ValueError, "changed or superseded"):
+                self.prepare(**policy)
             self.assertFalse(self.prepared.exists())
         self.prepare(**policy)
         self.sign()

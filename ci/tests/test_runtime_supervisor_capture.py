@@ -52,13 +52,16 @@ class RuntimeSupervisorCaptureTest(GitFixture):
         }
 
     def capture(self, destination, *, run=None, jobs=None, artifact=None, raw=None):
+        self.run["run_started_at"] = "2026-01-01T10:00:00Z"
+        self.job.update(run_attempt=3, started_at="2026-01-01T10:01:00Z", completed_at="2026-01-01T10:10:00Z")
+        self.artifact["created_at"] = "2026-01-01T10:05:00Z"
         sequence = iter([self.run if run is None else run, self.commit,
                          self.artifact if artifact is None else artifact])
         def respond(url, token):
             return self.association[url] if url in self.association else next(sequence)
-        with mock.patch.object(product_reuse, "api_json", side_effect=respond) as query, mock.patch.object(product_reuse, "paginated_items", return_value=(
-            [self.job] if jobs is None else jobs
-        )) as listing, mock.patch.object(product_reuse, "download_artifact", return_value=(
+        with mock.patch.object(product_reuse, "api_json", side_effect=respond) as query, mock.patch.object(product_reuse, "paginated_items",
+            side_effect=lambda url, field, token: [self.artifact] if field == "artifacts"
+                else [self.job] if jobs is None else jobs) as listing, mock.patch.object(product_reuse, "download_artifact", return_value=(
             self.raw if raw is None else raw
         )) as download:
             result = product_reuse.capture_runtime_supervisor_upload(
@@ -81,7 +84,10 @@ class RuntimeSupervisorCaptureTest(GitFixture):
         self.assertEqual([self.job], result["observed"][0]["jobs"])
         self.assertEqual(original_plan, self.plan_path.read_bytes())
         self.assertEqual(3 + len(self.association), query.call_count)
-        listing.assert_called_once_with(
+        self.assertEqual(2, listing.call_count)
+        listing.assert_any_call("https://api.github.com/repos/codex-agent-labs/codex-agent/actions/runs/91/artifacts",
+                                "artifacts", "not-a-real-token")
+        listing.assert_any_call(
             "https://api.github.com/repos/codex-agent-labs/codex-agent/actions/runs/91/attempts/3/jobs",
             "jobs", "not-a-real-token")
         download.assert_called_once_with(self.artifact, "not-a-real-token")

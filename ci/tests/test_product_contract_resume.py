@@ -705,10 +705,68 @@ class ContractProductResumeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'native semantic projection'):
             cap.verify_contract_handoff(handoff, keyring=keyring, keys_directory=keys)
 
+    def test_contract_continuation_keeps_binary_and_issues_only_new_receipts(self):
+        current = {**self.environment, "GITHUB_RUN_ATTEMPT": "3"}
+        next_producer = adapter._consumer(self.plan, current)["producer"]
+        state = self.discovery
+        with self.control_seams():
+            for phase in ("binary", "package", "validation", "metadata"):
+                shard = self.repository / f"build/original-shards/{phase}"
+                if phase != "binary":
+                    elected = load_canonical_json(state / f"phase-plans/contract-contract-{phase}-common.json")
+                    shard = self.scratch / f"shard-{phase}"
+                    fixture.finalize_phase_object(
+                        stage_root=self.original / f"{phase}-stage", phase_plan=elected,
+                        producer=next_producer, product_version="0.2.0", trust_domain="development",
+                        destination=shard)
+                following = self.scratch / f"after-{phase}"
+                result = adapter.advance_contract(self.plan_path, self.discovery,
+                    None if state == self.discovery else state, [shard], following,
+                    self.scratch / f"outputs-{phase}", repository_root=self.repository, environ=current,
+                    **({"binary_producer": self.producer} if phase == "binary" else {}))
+                state = following
+                self.assertEqual(next_producer, load_canonical_json(state / "producer.json"))
+            self.assertTrue(result["fullReuse"])
+            for phase in ("binary", "package", "validation", "metadata"):
+                destination = self.scratch / f"verified-{phase}"
+                adapter.materialize_contract(self.plan_path, state, phase, destination,
+                    with_receipt=True, repository_root=self.repository, environ=current)
+                receipt = destination / "receipt/phase-receipt.json"
+                if phase == "binary":
+                    self.assertEqual(self.original_bytes[phase], receipt.read_bytes())
+                else:
+                    self.assertEqual(next_producer, load_canonical_json(receipt)["producer"])
+            for other in ({"runId": 9}, {"runAttempt": 1}, {"runAttempt": 4}, {"commit": "1" * 40}):
+                with self.subTest(other=other), self.assertRaises(ValueError):
+                    adapter.advance_contract(self.plan_path, self.discovery, None,
+                        [self.repository / "build/original-shards/binary"], self.scratch / "forged",
+                        self.scratch / "bad-output", repository_root=self.repository, environ=current,
+                        binary_producer={**self.producer, **other})
+            with self.assertRaises(ValueError):
+                adapter.advance_contract(self.plan_path, self.discovery, None,
+                    [self.repository / "build/original-shards/binary"], self.scratch / "unobserved",
+                    self.scratch / "bad-output", repository_root=self.repository, environ=current)
+
     def test_prior_attempt_contract_snapshot_preserves_originals_and_current_consumer(self):
         baseline = self.resume(destination=self.scratch / "baseline")
         current = {**self.environment, "GITHUB_RUN_ATTEMPT": "3"}
         resumed = self.resume(environ=current)
+        # A signer-only repeat keeps the original Contract state. Verify its
+        # first downstream read under the later product-resume job as well.
+        with self.control_seams():
+            def replay():
+                return adapter._verified_product_state(self.plan_path, resumed, resumed, self.repository, current, None)
+            self.assertEqual(adapter._consumer(self.plan, current), replay().consumer)
+            control = resumed / "contract-state/producer.json"
+            original = control.read_bytes()
+            try:
+                for field, value in (("runId", 8), ("runAttempt", 4), ("runAttempt", 1)):
+                    with self.subTest(field=field, value=value):
+                        control.write_bytes(adapter.canonical_json_bytes({**self.producer, field: value}))
+                        with self.assertRaises(ValueError):
+                            replay()
+            finally:
+                control.write_bytes(original)
         self.assertEqual(adapter._consumer(self.plan, current)["producer"],
                          load_canonical_json(resumed / "producer.json"))
         self.assertEqual(load_canonical_json(baseline / "phase-plans/runtime-jvm-binary-jvm.json"),

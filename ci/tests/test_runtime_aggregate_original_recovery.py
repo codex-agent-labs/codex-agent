@@ -160,6 +160,11 @@ class OriginalAggregateRecoveryTest(unittest.TestCase):
         self.assertIsNone(self.recover(self.write_receipt()))
         self.assertEqual([], self.calls)
 
+    def test_prior_attempt_of_current_aggregate_uses_fresh_native_handoffs_not_abandoned_release(self):
+        self.receipt["producer"] = {**self.producer, "runAttempt": 1}
+        self.assertIsNone(self.recover(self.write_receipt()))
+        self.assertEqual([], self.calls)
+
     def test_missing_upload_keeps_the_existing_fail_closed_route(self):
         self.uploads = self.uploads[1:]
         self.assertIsNone(self.recover(self.write_receipt()))

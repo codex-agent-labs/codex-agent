@@ -93,6 +93,10 @@ class ContractReleaseCaptureTest(unittest.TestCase):
 
         def request(url, token):
             self.assertEqual("not-a-real-token", token)
+            if "/runs/71/artifacts?" in url:
+                listed = json.loads(original(url, token))
+                listed["artifacts"].append(self.upload_artifact)
+                return json.dumps(listed).encode()
             if url == self.upload_artifact["archive_download_url"]:
                 return self.upload_bytes
             if url == self.upload_artifact["archive_download_url"].removesuffix("/zip"):
@@ -148,6 +152,60 @@ class ContractReleaseCaptureTest(unittest.TestCase):
         secret_bytes = self.private_key.read_bytes()
         self.assertFalse(any(secret_bytes in path.read_bytes() for path in self.destination.rglob("*") if path.is_file()))
 
+    def test_carried_contract_requires_current_success_and_exact_release_and_pgp_origins(self):
+        from ci import contract_phase10_maven_caller as pgp
+        path = ".github/workflows/contract-validation.yml"
+        jobs = ("product-validation / contract-validation / product-contracts",
+                "product-validation / contract-validation / contract-continuation")
+        policy = dict(trusted_contract_workflow_path=path,
+                      trusted_contract_binary_job=jobs[0], trusted_contract_continuation_job=jobs[1])
+        self.run.update(run_started_at="2026-09-06T09:00:00Z", referenced_workflows=[{
+            "path": f"{originals_fixture.REPOSITORY}/{path}@{self.pin}", "sha": self.pin}])
+        for row, name in zip(self.jobs, jobs):
+            row.update(name=name, run_attempt=2)
+        projected = [dict(row, id=100 + row["id"], run_attempt=3) for row in self.jobs]
+        current = dict(self.run, run_attempt=3, run_started_at="2026-09-06T11:00:00Z")
+        original = self.api()
+        def request(url, token):
+            if url.endswith("/attempts/3"):
+                return json.dumps(current).encode()
+            if "/attempts/3/jobs?" in url:
+                return json.dumps({"jobs": projected}).encode()
+            if "/runs/71/artifacts?" in url:
+                return json.dumps({"artifacts": [*self.artifacts.values(), self.upload_artifact,
+                    dict(self.artifacts["binary"], id=12345, created_at="2026-09-05T10:15:00Z")]}).encode()
+            return original(url, token)
+        original_producer = self.producer
+        self.producer = dict(self.producer, runAttempt=3)
+        self.environment.values["GITHUB_RUN_ATTEMPT"] = "3"
+        with mock.patch("reuse.api_request", side_effect=request):
+            for bad in (dict(conclusion="failure"), dict(started_at="2026-09-06T11:01:00Z",
+                    completed_at="2026-09-06T11:02:00Z"), dict(id=0)):
+                with self.subTest(bad=bad), mock.patch.dict(projected[0], bad), self.assertRaises(ValueError):
+                    self.attest(**policy)
+                self.assertEqual(0, self.environment.secret_reads)
+                self.assertFalse(self.destination.exists())
+            self.attest(**policy)
+            public = self.root / "public-key"
+            public.write_bytes(b"fixture policy pin")
+            prepared = self.root / "prepared"
+            pgp.prepare_contract_phase10_maven_handoff(
+                self.repository_root, prepared, trusted_source_sha=self.source_sha, trusted_workflow_sha=self.pin,
+                artifact_id=700, artifact_sha256=self.upload_artifact["digest"], transport_producer=self.producer,
+                contract_version=VERSION, event_payload=self.event,
+                environment={k: v for k, v in self.environment.values.items() if k != SECRET},
+                pgp_public_key=public, expected_pgp_key_sha256=sha256_bytes(public.read_bytes()),
+                token="not-a-real-token", **policy)
+        for directory in (self.destination, prepared):
+            capture = directory / "original-evidence/contract-input"
+            transport = load_canonical_json_bytes((capture / "transport/ci-artifact.json").read_bytes())
+            self.assertEqual(original_producer, transport["captureProducer"])
+            self.assertEqual(802, transport["observed"][0]["jobs"][1]["id"])
+            self.assertEqual(self.producer, load_canonical_json_bytes(
+                (directory / "caller.json").read_bytes())["transportProducer"])
+            for phase, receipt in self.receipts.items():
+                self.assertEqual(receipt.read_bytes(), (capture / f"execution-closure/receipts/{phase}.json").read_bytes())
+
     def test_child_workflow_path_and_jobs_are_pinned_before_signing(self):
         path = ".github/workflows/contract-validation.yml"
         binary_job = "product-validation / contract-validation / product-contracts"
@@ -155,8 +213,9 @@ class ContractReleaseCaptureTest(unittest.TestCase):
         self.run["referenced_workflows"] = [{
             "path": f"{originals_fixture.REPOSITORY}/{path}@{self.pin}", "sha": self.pin,
         }]
-        self.jobs[0]["name"] = binary_job
-        self.jobs[1]["name"] = continuation_job
+        self.run["run_started_at"] = "2026-09-06T09:00:00Z"
+        self.jobs[0].update(name=binary_job, run_attempt=self.producer["runAttempt"])
+        self.jobs[1].update(name=continuation_job, run_attempt=self.producer["runAttempt"])
         policy = {
             "trusted_contract_workflow_path": path,
             "trusted_contract_binary_job": binary_job,

@@ -23,6 +23,25 @@ capture = fixture.capture
 JOB = "product-validation / sdk-inputs"
 
 
+def carried_private_input(path, package):
+    """Retained, caller-authenticated capture. Its uploader ran in attempt one."""
+    transport = json.loads(path.read_bytes())
+    original = {**package, "runAttempt": 1}
+    workflow = {"id": package["runId"], "head_sha": "f" * 40}
+    transport["artifact"].update(workflow_run=workflow, expired=False,
+        created_at="2026-09-11T10:15:00Z", name=f"codex-agent-sdk-inputs-{package['tree']}-attempt-1")
+    transport["captureProducer"] = original
+    transport["observed"] = [{
+        "run": {**workflow, "run_attempt": 1, "path": package["workflowPath"], "event": package["event"],
+                "repository": {"full_name": package["repository"]}, "run_started_at": "2026-09-11T09:00:00Z"},
+        "testedCommit": {"sha": package["commit"], "tree": {"sha": package["tree"]}},
+        "jobs": [{"id": 81, "name": JOB, "run_id": package["runId"], "head_sha": workflow["head_sha"],
+                  "run_attempt": 1, "status": "completed", "conclusion": "success",
+                  "started_at": "2026-09-11T10:00:00Z", "completed_at": "2026-09-11T10:30:00Z"}]}]
+    path.write_bytes(canonical_json_bytes(transport))
+    return transport
+
+
 class SdkInputsUploadTest(unittest.TestCase):
     archive = fixture.RuntimeAggregateUploadTest.archive
     api = fixture.RuntimeAggregateUploadTest.api
@@ -118,7 +137,62 @@ class SdkInputsUploadTest(unittest.TestCase):
                 self.call()
         self.assertFalse(self.output.exists())
 
+    def project_input_job(self):
+        projected = {**deepcopy(self.run), "run_attempt": 3, "run_started_at": "2026-09-11T11:00:00Z"}
+        job = {**self.jobs[0], "run_attempt": 3, "id": 82}
+        uploads = [self.artifact]
+        prior_api = self.api
+        def api(url, token):
+            if url.endswith("/runs/71/attempts/3"):
+                return json.dumps(projected).encode()
+            if "/runs/71/attempts/3/jobs?" in url:
+                return json.dumps({"jobs": [job]}).encode()
+            if "/runs/71/artifacts?" in url:
+                return json.dumps({"artifacts": uploads}).encode()
+            return prior_api(url, token)
+        self.api = api
+        return job, uploads
+
+    def test_historical_package_uses_actual_input_execution_without_rewriting_receipt(self):
+        from ci.tests.test_runtime_attempt_relay import _require_stable_verifier
+        _require_stable_verifier()
+        self.project_input_job()
+        with patch.object(self, "producer", {**self.producer, "runAttempt": 3}):
+            receipt = self.original_package_receipt()
+        before = receipt.read_bytes()
+        result = self.call(original_package_receipt_path=receipt, environ={})
+        self.assertEqual(self.producer, result["captureProducer"])
+        self.assertEqual(self.jobs, result["observed"][0]["jobs"])
+        self.assertEqual(before, (self.output / "original-package-receipt.json").read_bytes())
+        package = json.loads(before)["producer"]
+        self.assertEqual(3, package["runAttempt"])
+        self.assertEqual(self.producer, capture._retained_sdk_input_producer(package, result))
+        _require_stable_verifier()
+
+    def test_carried_inputs_reject_supersession_duplicate_and_changed_projection(self):
+        job, uploads = self.project_input_job()
+        for case in ("failed", "ran-again", "times", "duplicate", "workflow", "window"):
+            with self.subTest(case=case), patch.dict(job), patch.dict(self.run), patch.dict(self.artifact):
+                self.output = self.work / ("denied-" + case)
+                uploads[:] = [self.artifact]
+                if case == "failed":
+                    job["conclusion"] = "failure"
+                elif case == "ran-again":
+                    job.update(started_at="2026-09-11T12:00:00Z", completed_at="2026-09-11T12:30:00Z")
+                elif case == "times":
+                    job["completed_at"] = "2026-09-11T10:31:00Z"
+                elif case == "duplicate":
+                    uploads.append({**self.artifact, "id": 703})
+                elif case == "workflow":
+                    self.run["referenced_workflows"] = []
+                else:
+                    self.artifact["created_at"] = "2026-09-11T10:31:00Z"
+                with self.assertRaises(ValueError):
+                    self.call(environ={"GITHUB_RUN_ID": "71", "GITHUB_RUN_ATTEMPT": "3"})
+                self.assertFalse(self.output.exists())
+
     def test_retry_keeps_original_source_attempt_and_environment(self):
+        self.project_input_job()
         environment = {"GITHUB_RUN_ID": "71", "GITHUB_RUN_ATTEMPT": "3"}
         before = dict(environment)
         result = self.call(environ=environment)
@@ -590,7 +664,7 @@ class SdkBindingTest(unittest.TestCase):
         self.current_producer={**self.producer,'runId':72,'runAttempt':1,'commit':'d'*40,'tree':'e'*40}
         self.current_plan={**self.plan,'validationCommit':'d'*40,'validationTree':'e'*40}
         self.current_run={**deepcopy(self.run),'id':72,'run_attempt':1}
-        self.current_jobs=[{**self.jobs[0],'id':83,'run_id':72}]
+        self.current_jobs=[{**self.jobs[0],'id':83,'run_id':72,'run_attempt':1}]
         self.current_commit={**self.commit,'sha':'d'*40,'tree':{'sha':'e'*40}}
         self.runtime_artifact={**deepcopy(self.artifact),'id':703,'digest':'sha256:'+'e'*64,
             'archive_download_url':self.artifact['archive_download_url'].replace('701','703'),

@@ -1,6 +1,31 @@
 name: Portable frozen reuse qualification proof
 
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Interruption {0}', inputs.nonce) || '' }}
+
 on:
+  workflow_dispatch:
+    inputs:
+      expected_main:
+        description: Reviewed main commit
+        required: true
+        type: string
+      expected_publisher:
+        description: Reviewed reuse-authority commit
+        required: true
+        type: string
+      operator:
+        description: Approved initiator and rerun actor
+        required: true
+        type: string
+      reviewer:
+        description: Approved product-read reviewer
+        required: true
+        type: string
+      nonce:
+        description: Fresh 32-character lowercase hex challenge
+        required: true
+        type: string
+
   pull_request:
     types: [labeled]
 
@@ -9,6 +34,607 @@ permissions:
   actions: read
 
 jobs:
+  kept:
+    name: Retained control
+    if: >-
+      (github.run_attempt == '1' || github.run_attempt == '2') &&
+      github.repository == 'codex-agent-labs/codex-agent' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && github.ref_protected && github.sha == inputs.expected_main &&
+      github.workflow_sha == github.sha && github.actor == inputs.operator && github.triggering_actor == github.actor
+    env:
+      EXPECTED_MAIN: ${{ inputs.expected_main }}
+      EXPECTED_PUBLISHER: ${{ inputs.expected_publisher }}
+      EXPECTED_OPERATOR: ${{ inputs.operator }}
+      EXPECTED_REVIEWER: ${{ inputs.reviewer }}
+      NONCE: ${{ inputs.nonce }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      upload: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Write control
+        shell: bash
+        run: |
+          python3 -IB - <<'PYTHON'
+          import hashlib
+          import json
+          import os
+          import re
+
+          REPO = "codex-agent-labs/codex-agent"
+          RID = 1320780624
+          WORKFLOW = ".github/workflows/portable-reuse-proof.yml"
+          JOBS = {"kept": "Retained control", "again": "Repeated control"}
+          READER = "Verify retained control"
+          FAILURE = "Intentional interruption after upload"
+
+
+          def require(ok, message):
+              if not ok:
+                  raise ValueError(message)
+
+
+          def digest(data):
+              return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+          def encode(row):
+              return (json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
+
+
+          def scope(head, publisher, operator, reviewer, nonce, run):
+              require(all(re.fullmatch("[a-f0-9]{40}", x) for x in (head, publisher))
+                      and all(re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9-]{0,38}", x) for x in (operator, reviewer))
+                      and re.fullmatch("[a-f0-9]{32}", nonce) and type(run) is int and run > 0, "dispatch scope")
+              return dict(repository=REPO, workflow=WORKFLOW, workflowSha=head, publisher=publisher,
+                          operator=operator, reviewer=reviewer, nonce=nonce, runId=run)
+
+
+          def hosted_scope():
+              env = os.environ
+              current = scope(env["EXPECTED_MAIN"], env["EXPECTED_PUBLISHER"], env["EXPECTED_OPERATOR"],
+                              env["EXPECTED_REVIEWER"], env["NONCE"], int(env["GITHUB_RUN_ID"]))
+              require(env["GITHUB_SERVER_URL"] == "https://github.com" and env["GITHUB_REPOSITORY"] == REPO
+                      and env["GITHUB_REPOSITORY_ID"] == str(RID) and env["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+                      and env["GITHUB_REF"] == "refs/heads/main" and env["GITHUB_REF_PROTECTED"] == "true"
+                      and env["GITHUB_WORKFLOW_REF"] == REPO + "/" + WORKFLOW + "@refs/heads/main"
+                      and env["GITHUB_SHA"] == env["GITHUB_WORKFLOW_SHA"] == current["workflowSha"]
+                      and env["GITHUB_ACTOR"] == env["GITHUB_TRIGGERING_ACTOR"] == current["operator"]
+                      and env["GITHUB_RUN_ATTEMPT"] in ("1", "2"), "wrong event, head, workflow or actor")
+              return current
+
+
+          def artifact(scope, role):
+              return f"interruption-probe-{scope['nonce']}-{role}"
+
+
+          def payload(scope, role, number):
+              require(role in JOBS and (number == 1 or (role == "again" and number == 2)), "unexpected producer")
+              row = dict(scope, kind="interruption-fixture-v1", role=role, name=artifact(scope, role))
+              return encode(dict(row, runAttempt=number, buildKey=digest(encode(row))))
+          scope = hosted_scope()
+          with open("control.json", "xb") as stream:
+              stream.write(payload(scope, "kept", int(os.environ["GITHUB_RUN_ATTEMPT"])))
+          PYTHON
+      - name: Upload control
+        id: upload-first
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: interruption-probe-${{ inputs.nonce }}-kept
+          path: control.json
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 1
+          compression-level: 0
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-retry
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        name: Retry control
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: interruption-probe-${{ inputs.nonce }}-kept
+          path: control.json
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 1
+          compression-level: 0
+      - id: upload
+        name: Resolve control
+        if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+
+  again:
+    name: Repeated control
+    if: >-
+      (github.run_attempt == '1' || github.run_attempt == '2') &&
+      github.repository == 'codex-agent-labs/codex-agent' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && github.ref_protected && github.sha == inputs.expected_main &&
+      github.workflow_sha == github.sha && github.actor == inputs.operator && github.triggering_actor == github.actor
+    env:
+      EXPECTED_MAIN: ${{ inputs.expected_main }}
+      EXPECTED_PUBLISHER: ${{ inputs.expected_publisher }}
+      EXPECTED_OPERATOR: ${{ inputs.operator }}
+      EXPECTED_REVIEWER: ${{ inputs.reviewer }}
+      NONCE: ${{ inputs.nonce }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      upload: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Write control
+        shell: bash
+        run: |
+          python3 -IB - <<'PYTHON'
+          import hashlib
+          import json
+          import os
+          import re
+
+          REPO = "codex-agent-labs/codex-agent"
+          RID = 1320780624
+          WORKFLOW = ".github/workflows/portable-reuse-proof.yml"
+          JOBS = {"kept": "Retained control", "again": "Repeated control"}
+          READER = "Verify retained control"
+          FAILURE = "Intentional interruption after upload"
+
+
+          def require(ok, message):
+              if not ok:
+                  raise ValueError(message)
+
+
+          def digest(data):
+              return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+          def encode(row):
+              return (json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
+
+
+          def scope(head, publisher, operator, reviewer, nonce, run):
+              require(all(re.fullmatch("[a-f0-9]{40}", x) for x in (head, publisher))
+                      and all(re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9-]{0,38}", x) for x in (operator, reviewer))
+                      and re.fullmatch("[a-f0-9]{32}", nonce) and type(run) is int and run > 0, "dispatch scope")
+              return dict(repository=REPO, workflow=WORKFLOW, workflowSha=head, publisher=publisher,
+                          operator=operator, reviewer=reviewer, nonce=nonce, runId=run)
+
+
+          def hosted_scope():
+              env = os.environ
+              current = scope(env["EXPECTED_MAIN"], env["EXPECTED_PUBLISHER"], env["EXPECTED_OPERATOR"],
+                              env["EXPECTED_REVIEWER"], env["NONCE"], int(env["GITHUB_RUN_ID"]))
+              require(env["GITHUB_SERVER_URL"] == "https://github.com" and env["GITHUB_REPOSITORY"] == REPO
+                      and env["GITHUB_REPOSITORY_ID"] == str(RID) and env["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+                      and env["GITHUB_REF"] == "refs/heads/main" and env["GITHUB_REF_PROTECTED"] == "true"
+                      and env["GITHUB_WORKFLOW_REF"] == REPO + "/" + WORKFLOW + "@refs/heads/main"
+                      and env["GITHUB_SHA"] == env["GITHUB_WORKFLOW_SHA"] == current["workflowSha"]
+                      and env["GITHUB_ACTOR"] == env["GITHUB_TRIGGERING_ACTOR"] == current["operator"]
+                      and env["GITHUB_RUN_ATTEMPT"] in ("1", "2"), "wrong event, head, workflow or actor")
+              return current
+
+
+          def artifact(scope, role):
+              return f"interruption-probe-{scope['nonce']}-{role}"
+
+
+          def payload(scope, role, number):
+              require(role in JOBS and (number == 1 or (role == "again" and number == 2)), "unexpected producer")
+              row = dict(scope, kind="interruption-fixture-v1", role=role, name=artifact(scope, role))
+              return encode(dict(row, runAttempt=number, buildKey=digest(encode(row))))
+          scope = hosted_scope()
+          with open("control.json", "xb") as stream:
+              stream.write(payload(scope, "again", int(os.environ["GITHUB_RUN_ATTEMPT"])))
+          PYTHON
+      - name: Upload control
+        id: upload-first
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: interruption-probe-${{ inputs.nonce }}-again
+          path: control.json
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 1
+          compression-level: 0
+      - name: Wait before retrying an artifact upload lost to the runner network
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'artifact-upload-retry: upload-first failed; retrying in 30s'
+          sleep 30
+      - id: upload-retry
+        if: ${{ !cancelled() && steps.upload-first.outcome == 'failure' }}
+        name: Retry control
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: interruption-probe-${{ inputs.nonce }}-again
+          path: control.json
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 1
+          compression-level: 0
+      - id: upload
+        name: Resolve control
+        if: ${{ !cancelled() && steps.upload-first.outcome != 'skipped' }}
+        shell: bash
+        env:
+          FIRST_OUTCOME: ${{ steps.upload-first.outcome }}
+          RETRY_OUTCOME: ${{ steps.upload-retry.outcome }}
+          ARTIFACT_ID: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-id || steps.upload-retry.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-digest || steps.upload-retry.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload-first.outcome == 'success' && steps.upload-first.outputs.artifact-url || steps.upload-retry.outputs.artifact-url }}
+        run: |
+          if [ "$FIRST_OUTCOME" != success ] && [ "$RETRY_OUTCOME" != success ]; then
+            echo "artifact-upload-retry: upload failed on both attempts (first=$FIRST_OUTCOME, retry=$RETRY_OUTCOME)" >&2
+            exit 1
+          fi
+          { echo "artifact-id=$ARTIFACT_ID"; echo "artifact-digest=$ARTIFACT_DIGEST"; echo "artifact-url=$ARTIFACT_URL"; } >> "$GITHUB_OUTPUT"
+      - name: Intentional interruption after upload
+        if: github.run_attempt == '1'
+        shell: bash
+        run: exit 78
+
+  verify:
+    name: Verify retained control
+    needs: [kept, again]
+    if: >-
+      always() && !cancelled() && github.run_attempt == '2' &&
+      needs.kept.result == 'success' && needs.again.result == 'success' &&
+      github.repository == 'codex-agent-labs/codex-agent' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && github.ref_protected && github.sha == inputs.expected_main &&
+      github.workflow_sha == github.sha && github.actor == inputs.operator && github.triggering_actor == github.actor
+    environment: product-read
+    env:
+      EXPECTED_MAIN: ${{ inputs.expected_main }}
+      EXPECTED_PUBLISHER: ${{ inputs.expected_publisher }}
+      EXPECTED_OPERATOR: ${{ inputs.operator }}
+      EXPECTED_REVIEWER: ${{ inputs.reviewer }}
+      NONCE: ${{ inputs.nonce }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check originals
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEPT: ${{ needs.kept.outputs.upload }}
+          AGAIN: ${{ needs.again.outputs.upload }}
+        run: |
+          python3 -IB - <<'PYTHON'
+          import hashlib
+          import json
+          import os
+          import re
+
+          REPO = "codex-agent-labs/codex-agent"
+          RID = 1320780624
+          WORKFLOW = ".github/workflows/portable-reuse-proof.yml"
+          JOBS = {"kept": "Retained control", "again": "Repeated control"}
+          READER = "Verify retained control"
+          FAILURE = "Intentional interruption after upload"
+
+
+          def require(ok, message):
+              if not ok:
+                  raise ValueError(message)
+
+
+          def digest(data):
+              return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+          def encode(row):
+              return (json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
+
+
+          def scope(head, publisher, operator, reviewer, nonce, run):
+              require(all(re.fullmatch("[a-f0-9]{40}", x) for x in (head, publisher))
+                      and all(re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9-]{0,38}", x) for x in (operator, reviewer))
+                      and re.fullmatch("[a-f0-9]{32}", nonce) and type(run) is int and run > 0, "dispatch scope")
+              return dict(repository=REPO, workflow=WORKFLOW, workflowSha=head, publisher=publisher,
+                          operator=operator, reviewer=reviewer, nonce=nonce, runId=run)
+
+
+          def hosted_scope():
+              env = os.environ
+              current = scope(env["EXPECTED_MAIN"], env["EXPECTED_PUBLISHER"], env["EXPECTED_OPERATOR"],
+                              env["EXPECTED_REVIEWER"], env["NONCE"], int(env["GITHUB_RUN_ID"]))
+              require(env["GITHUB_SERVER_URL"] == "https://github.com" and env["GITHUB_REPOSITORY"] == REPO
+                      and env["GITHUB_REPOSITORY_ID"] == str(RID) and env["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+                      and env["GITHUB_REF"] == "refs/heads/main" and env["GITHUB_REF_PROTECTED"] == "true"
+                      and env["GITHUB_WORKFLOW_REF"] == REPO + "/" + WORKFLOW + "@refs/heads/main"
+                      and env["GITHUB_SHA"] == env["GITHUB_WORKFLOW_SHA"] == current["workflowSha"]
+                      and env["GITHUB_ACTOR"] == env["GITHUB_TRIGGERING_ACTOR"] == current["operator"]
+                      and env["GITHUB_RUN_ATTEMPT"] in ("1", "2"), "wrong event, head, workflow or actor")
+              return current
+
+
+          def artifact(scope, role):
+              return f"interruption-probe-{scope['nonce']}-{role}"
+
+
+          def payload(scope, role, number):
+              require(role in JOBS and (number == 1 or (role == "again" and number == 2)), "unexpected producer")
+              row = dict(scope, kind="interruption-fixture-v1", role=role, name=artifact(scope, role))
+              return encode(dict(row, runAttempt=number, buildKey=digest(encode(row))))
+          import base64
+          import datetime
+          import io
+          import subprocess
+          import zipfile
+
+
+          def api(path, binary=False):
+              require(not path.startswith(("/", "-")) and ".." not in path, "invalid API route")
+              command = ["gh", "api", "--hostname", "github.com", "--method", "GET"]
+              if binary and b"--allow-escape-sequences" in subprocess.check_output(["gh", "api", "--help"]):
+                  command.append("--allow-escape-sequences")
+              p = subprocess.run(command + [f"repos/{REPO}/{path}"], stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, timeout=15)
+              require(p.returncode == 0, "GET failed on reviewed GitHub host")
+              return p.stdout if binary else json.loads(p.stdout)
+
+
+          def blob(get, rev, path):
+              row = get(f"contents/{path}?ref={rev}")
+              require(row["path"] == path and row["type"] == "file" and row["encoding"] == "base64",
+                      "expected file at pinned revision")
+              return base64.b64decode(row["content"])
+
+
+          def refs(get, s):
+              head, pub = s["workflowSha"], s["publisher"]
+              for ref, sha in (("main", head), ("reuse-authority", pub)):
+                  row = get("git/ref/heads/" + ref)
+                  require(row["ref"] == "refs/heads/" + ref and row["object"]["sha"] == sha
+                          and row["object"]["type"] == "commit", "branch moved")
+              source = json.loads(blob(get, pub, ".reuse/approvals.json"))["activeVerifier"]
+              require(re.fullmatch("[a-f0-9]{40}", source)
+                      and json.loads(blob(get, pub, ".reuse/workflow-publication.json"))["sourceSha"] == source,
+                      "publisher source differs")
+              main, reviewed = (get("git/commits/" + x) for x in (head, source))
+              require(main["sha"] == head and reviewed["sha"] == source
+                      and (head == source or (len(main["parents"]) == 2 and main["parents"][1]["sha"] == source))
+                      and main["tree"]["sha"] == reviewed["tree"]["sha"], "unmatched main and publisher")
+
+
+          def pages(get, path, key):
+              page = get(f"{path}?per_page=100&page=1")
+              rows, count = page[key], page["total_count"]
+              require(type(count) is int and 0 < count <= (23 if key == "jobs" else 3),
+                      "unexpected page scope")
+              require(len(rows) == len({row["id"] for row in rows}) == count, "incomplete or duplicate listing")
+              return rows
+
+
+          def when(row, key):
+              result = datetime.datetime.fromisoformat(row[key].replace("Z", "+00:00"))
+              require(result.utcoffset() == datetime.timedelta(0), "need UTC timestamps")
+              return result
+
+
+          def positive(identifier):
+              return type(identifier) is int and identifier > 0
+
+
+          def run_scope(row, s, n):
+              require(row["id"] == s["runId"] and row["run_attempt"] == n and row["path"] == WORKFLOW
+                      and row["display_title"] == "Interruption " + s["nonce"]
+                      and row["event"] == "workflow_dispatch" and row["head_branch"] == "main"
+                      and row["head_sha"] == s["workflowSha"] and not row.get("pull_requests")
+                      and row["actor"]["login"] == row["triggering_actor"]["login"] == s["operator"]
+                      and all(row[k]["full_name"] == REPO and row[k]["id"] == RID
+                              for k in ("repository", "head_repository")), "unrelated dispatch or attempt")
+              return when(row, "run_started_at")
+
+
+          def producer(job, role, fault):
+              require(job["status"] == "completed" and job["conclusion"] == ("failure" if fault else "success")
+                      and positive(job["runner_id"]) and job["labels"] == ["ubuntu-24.04"]
+                      and when(job, "started_at") <= when(job, "completed_at"), "producer result")
+              for title in ("Write control", "Resolve control"):
+                  require([step["conclusion"] for step in job["steps"] if step["name"] == title] == ["success"],
+                          "missing successful control step")
+              first, retry = ([x["conclusion"] for x in job["steps"] if x["name"] == title]
+                              for title in ("Upload control", "Retry control"))
+              require((first == ["success"] and retry == ["skipped"])
+                      or (first in (["success"], ["failure"]) and retry == ["success"]),
+                      "required upload did not succeed")
+              tolerated = ["Upload control"] if first == ["failure"] else []
+              bad = [step["name"] for step in job["steps"] if step["conclusion"] not in ("success", "skipped")]
+              require(bad == tolerated + ([FAILURE] if fault and role == "again" else []), "unexpected step verdict")
+
+
+          def check_state(row, n, stage):
+              if n == 1 or stage == "final":
+                  require(row["status"] == "completed" and row["conclusion"] == ("failure" if n == 1 else "success"),
+                          "wrong attempt conclusion")
+              else:
+                  require(row["status"] in ("queued", "pending", "waiting", "in_progress", "requested")
+                          and row["conclusion"] is None, "second attempt no longer active")
+
+
+          def load_attempt(get, s, n, stage):
+              root = f"actions/runs/{s['runId']}/attempts/{n}"
+              row = get(root)
+              boundary = run_scope(row, s, n)
+              check_state(row, n, stage)
+              listing = pages(get, root + "/jobs", "jobs")
+              # This file also has twenty pull-request label jobs. Only skipped,
+              # unassigned rows from that lane are allowed on a manual dispatch.
+              active = []
+              for job in listing:
+                  if job["name"] in {*JOBS.values(), READER}:
+                      active.append(job)
+                  else:
+                      require(job["status"] == "completed" and job["conclusion"] == "skipped"
+                              and not job.get("steps") and not job.get("runner_id"),
+                              "an unrelated proof executed")
+              jobs = {j["name"]: j for j in active}
+              require(len(jobs) == len(active) and (set(jobs) == {*JOBS.values(), READER} or
+                      n == 2 and stage == "pending" and set(jobs) == set(JOBS.values())), "unexpected jobs")
+              for job in listing:
+                  require(positive(job["id"]) and job["run_attempt"] == n and job["run_id"] == s["runId"]
+                          and job["head_sha"] == s["workflowSha"], "job identity")
+              for role, name in JOBS.items():
+                  producer(jobs[name], role, role == "again" and n == 1)
+              if n == 1:
+                  require(jobs[READER]["conclusion"] == "skipped", "unexpected first reader")
+              elif stage == "final":
+                  require(jobs[READER]["conclusion"] == "success" and jobs[READER]["status"] == "completed"
+                          and boundary <= when(jobs[READER], "started_at")
+                          and [x["conclusion"] for x in jobs[READER]["steps"] if x["name"] == "Check originals"]
+                          == ["success"], "reader did not pass")
+              elif stage == "inside":
+                  require(jobs[READER]["status"] == "in_progress", "not the active reader")
+              return boundary, jobs
+
+
+          def candidate(rows, s, job, role):
+              name = artifact(s, role)
+              start, end = when(job, "started_at"), when(job, "completed_at")
+              eligible = [r for r in rows if r["name"] == name and start <= when(r, "created_at") <= end]
+              require(len(eligible) == 1, "missing or ambiguous original")
+              row, = eligible
+              owner = row["workflow_run"]
+              require(positive(row["id"]) and row["expired"] is False
+                      and 0 < row["size_in_bytes"] <= 8192 and re.fullmatch("sha256:[a-f0-9]{64}", row["digest"])
+                      and owner["id"] == s["runId"] and owner["head_sha"] == s["workflowSha"]
+                      and owner["head_branch"] == "main" and owner["repository_id"] == owner["head_repository_id"] == RID
+                      and when(row, "created_at") <= when(row, "updated_at") <= end
+                      and when(row, "updated_at") < when(row, "expires_at"), "invalid artifact or window")
+              return row
+
+
+          def verify_body(row, body, expected):
+              require(len(body) == row["size_in_bytes"] and digest(body) == row["digest"], "wrong zip")
+              with zipfile.ZipFile(io.BytesIO(body)) as z:
+                  require(z.namelist() == ["control.json"] and z.getinfo("control.json").file_size == len(expected)
+                          and z.read("control.json") == expected, "wrong control")
+
+
+          def reject_substitutions(row, s, job, role, original, failed):
+              for replacement in (dict(row, name=row["name"] + "-attempt-1"),
+                                  dict(row, updated_at="2100-01-01T00:00:00Z"),
+                                  dict(row, workflow_run=dict(row["workflow_run"], head_sha="different")),
+                                  dict(row, id=0)):
+                  try:
+                      candidate([replacement], s, job, role)
+                  except ValueError:
+                      continue
+                  raise ValueError("accepted a substituted control")
+              try:
+                  candidate([row, dict(row, id=row["id"]+1)], s, job, role)
+              except ValueError:
+                  pass
+              else:
+                  raise ValueError("accepted two originals")
+              if failed is not None:
+                  try:
+                      verify_body(failed[0], failed[1], original)
+                  except ValueError:
+                      return
+                  raise ValueError("accepted failed upload in place of current success")
+
+
+          def review(get, root, s, stage):
+              records, pending = get(root+"/approvals"), get(root+"/pending_deployments")
+              if stage == "first":
+                  require(records == pending == [], "deployment on failed attempt")
+                  return None
+              if stage == "pending":
+                  require(records == [] and len(pending) == 1, "unexpected pending review")
+                  environment = pending[0]["environment"]
+              else:
+                  require(pending == [] and len(records) == 1 and records[0]["state"] == "approved"
+                          and records[0]["user"]["login"] == s["reviewer"] and len(records[0]["environments"]) == 1,
+                          "unexpected approval")
+                  environment = records[0]["environments"][0]
+              require(environment["name"] == "product-read" and positive(environment["id"]), "wrong environment")
+              return environment["id"]
+
+
+          def observe(get, stage, scope, pins=None):
+              require(stage in ("first", "pending", "inside", "final") and (stage == "inside") == (pins is not None),
+                      "invalid readback stage")
+              s = scope
+              refs(get, s)
+              root = "actions/runs/" + str(s["runId"])
+              current = get(root)
+              n = 1 if stage == "first" else 2
+              latest = run_scope(current, s, n)
+              check_state(current, n, stage)
+              first, initial = load_attempt(get, s, 1, stage)
+              require(all(first <= when(initial[name], "started_at") for name in JOBS.values()), "first execution window")
+              executions = [("kept", 1, initial[JOBS["kept"]]), ("again", 1, initial[JOBS["again"]])]
+              if n == 2:
+                  boundary, jobs = load_attempt(get, s, 2, stage)
+                  require(latest == boundary and first < boundary and all(
+                      when(initial[name],"completed_at") < boundary for name in JOBS.values()), "attempt boundary")
+                  retained = jobs[JOBS["kept"]]
+                  require(all(retained[k] == initial[JOBS["kept"]][k] for k in
+                              ("name", "head_sha", "run_id", "started_at", "completed_at", "runner_id"))
+                          and boundary <= when(jobs[JOBS["again"]],"started_at"), "expected one retained and one repeated job")
+                  executions.append(("again", 2, jobs[JOBS["again"]]))
+              else:
+                  require(latest == first, "first attempt changed")
+              rows = pages(get, root + "/artifacts", "artifacts")
+              require(len(rows) == len(executions), "unexpected upload count")
+              result = []
+              lost = None
+              for role, number, job in executions:
+                  row = candidate(rows, s, job, role)
+                  ref = "actions/artifacts/" + str(row["id"])
+                  detail = get(ref)
+                  require(all(row[k] == detail[k] for k in ("id", "name", "size_in_bytes", "created_at", "updated_at",
+                         "expired", "expires_at", "workflow_run", "digest")), "artifact detail changed")
+                  raw = get(ref+"/zip", binary=True)
+                  expected = payload(s, role, number)
+                  verify_body(row, raw, expected)
+                  if role == "again" and number == 1:
+                      lost = row, raw
+                  else:
+                      if pins is not None:
+                          require(str(row["id"]) == pins[role], "wrong producer output")
+                      reject_substitutions(row, s, job, role, expected, lost)
+                  result.append(dict(role=role, attempt=number, job=job["id"], artifact=row["id"], digest=row["digest"]))
+              require(len({x["artifact"] for x in result}) == len(result), "one upload for multiple producers")
+              environment = review(get, root, s, stage)
+              after = get(root)
+              require(run_scope(after, s, n) == latest and current["status"] == after["status"]
+                      and current["conclusion"] == after["conclusion"], "attempt changed during observation")
+              refs(get, s)
+              return dict(scope=s, observed=result, environment=environment)
+          result = observe(api, "inside", hosted_scope(),
+                           {"kept": os.environ["KEPT"], "again": os.environ["AGAIN"]})
+          for selected in (result["observed"][0], result["observed"][2]):
+              print(*(selected[k] for k in ("role", "attempt", "job", "artifact")))
+          print("PASS retained original and repeated upload")
+          PYTHON
+
   storage-diagnostics:
     if: >-
       github.event.label.name == 'ci:storage-diagnostics' &&

@@ -15,6 +15,8 @@ class RuntimePreparationLocatorTest(unittest.TestCase):
         self.f = fixture.RuntimeAggregateUploadTest(methodName="runTest")
         self.addCleanup(self.f.doCleanups)
         self.f.setUp()
+        self.f.run["run_started_at"] = "2026-09-11T09:00:00Z"
+        self.f.jobs[0]["run_attempt"] = 2
         self.environment = {"GITHUB_RUN_ID": "71", "GITHUB_RUN_ATTEMPT": "2"}
         self.configure("linux-x64")
         self.requests = []

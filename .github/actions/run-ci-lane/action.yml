@@ -5,6 +5,9 @@ inputs:
     required: true
   plan-artifact:
     required: true
+  plan-id:
+    description: Exact plan upload for a Contract binary retry.
+    default: ""
   validation-commit:
     required: true
   validation-tree:
@@ -134,7 +137,9 @@ runs:
         fi
     - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
       with:
-        name: ${{ inputs.plan-artifact }}
+        name: ${{ inputs.plan-id == '' && inputs.plan-artifact || '' }}
+        artifact-ids: ${{ inputs.plan-id }}
+        merge-multiple: true
         path: build/ci
     - id: cache-policy
       env:
@@ -546,6 +551,17 @@ runs:
         stage=build/product-stage/contract/contract/binary
         test -f "$plan" && test ! -L "$plan"
         test -f "$producer" && test ! -L "$producer"
+        # Issue a fresh receipt under the actual runner, preserving the original plan bytes.
+        python3 -B - "$producer" "$RUNNER_TEMP/contract-binary-producer.json" <<'PYTHON'
+        import os, sys
+        from pathlib import Path
+        from ci import product_reuse as p
+        plan = p._validate_plan(Path("build/ci/impact-plan.json"), Path.cwd())
+        current = p._consumer(plan, os.environ)
+        p._same_run_state_consumer(current, p._canonical_control(Path(sys.argv[1]), "Original plan producer"))
+        p.write_canonical_json(Path(sys.argv[2]), current["producer"])
+        PYTHON
+        producer="$RUNNER_TEMP/contract-binary-producer.json"
         test -f "$stage/output-manifest.json" && test ! -L "$stage/output-manifest.json"
         IFS= read -r contract_version < gradle/release/versions/contract.txt
         case "$GITHUB_EVENT_NAME" in

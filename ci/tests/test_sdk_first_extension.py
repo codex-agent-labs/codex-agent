@@ -33,6 +33,23 @@ class FirstExtensionTest(unittest.TestCase):
         f = self.f = roots.CollectedRootTest()
         self.addCleanup(f.doCleanups)
         f.setUp()
+        self.request = deepcopy(f.controls[REQUEST])
+        self.rows = deepcopy(f.controls[RESULT]["phases"])
+        self.receipts = [f.original["receipt"]]
+        self.reads = []
+        self.contract = incremental.ordinary_spec()["contractFiles"]
+        raw = f.zipped({item["relativePath"]: b"{}" for item in self.contract})
+        pin = f.upload("codex-agent-contract-release-controls-" + f.producer["tree"], raw,
+            "product-validation / contract-validation / contract-attestation")
+        self.contract_source = dict(pin, jobId=pin["artifactId"], artifactBytes=len(raw),
+            producer=f.producer, workflowSha=f.workflow)
+
+    def qualify(self, source, selector):
+        # The producer has stopped. Re-read the two selectors before issuing either parent.
+        f = self.f
+        self.assertEqual("failure", f.api("/actions/runs/7/", TOKEN)["conclusion"])
+        for pin in (source, selector):
+            self.assertEqual(pin["artifactSha256"], digest(f.bodies[pin["artifactId"]]))
         frozen, self.parent_pin, self.parent_digest = f.native_proofs()
         self.runtime_pin = frozen
         cap, _ = native.fetch_completed_frozen(f.root/"native", consumer_commit=f.consumer,
@@ -42,10 +59,6 @@ class FirstExtensionTest(unittest.TestCase):
         self.assertEqual(len(cap.completed_phases()), 51)
         self.parent = dict(proof=json.loads((f.root/"sdk/completion.json").read_bytes()),
                            original=f.original, spec=f.spec)
-        self.request = deepcopy(f.controls[REQUEST])
-        self.rows = deepcopy(f.controls[RESULT]["phases"])
-        self.receipts = [f.original["receipt"]]
-        self.reads = []
 
         def api(url, token):
             if "/actions/runs/11/" in url:
@@ -71,12 +84,6 @@ class FirstExtensionTest(unittest.TestCase):
             side_effect=lambda spec, *a, **k: spec["source"]["inventoryCommit"]))
         self.enterContext(patch.object(native, "_sdk_parent_frozen_spec", return_value=f.frozen))
         self.enterContext(patch.object(c, "_contract_files"))
-        self.contract = incremental.ordinary_spec()["contractFiles"]
-        raw = f.zipped({item["relativePath"]: b"{}" for item in self.contract})
-        pin = f.upload("codex-agent-contract-release-controls-" + f.producer["tree"], raw,
-            "product-validation / contract-validation / contract-attestation")
-        self.contract_source = dict(pin, jobId=pin["artifactId"], artifactBytes=len(raw),
-            producer=f.producer, workflowSha=f.workflow)
 
     def shard(self, ident, producer):
         f = self.f
@@ -126,7 +133,7 @@ class FirstExtensionTest(unittest.TestCase):
             references=[dict(inventory[0],sourcePath=inventory[0]["relativePath"])])
         self.files = files
         raw = f.zipped({**files,"runtime-references.json":canon(refs)})
-        pin = f.upload(f"codex-agent-sdk-wave-{wave}-state-{producer['tree']}-attempt-1", raw,
+        pin = f.upload(f"codex-agent-sdk-wave-{wave}-state-{producer['tree']}-attempt-{producer['runAttempt']}", raw,
             job, run=producer["runId"], start="10:21",end="10:30")
         source = dict(pin, jobName=job, jobId=pin["artifactId"], producer=producer, artifactBytes=len(raw),
             referenceControlSha256=digest(canon(refs)), workflowSha=f.workflow, inventoryCommit=producer["commit"])
@@ -134,14 +141,42 @@ class FirstExtensionTest(unittest.TestCase):
         small = c.prepare_collector_controls(source, canon(refs), controls)
         selector = f.upload(c.collector_control_artifact_name(source), f.zipped(small), "transport",
             run=producer["runId"], start="10:22",end="10:30")
+        for row in (pin, selector):
+            f.jobs[row["artifactId"]]["run_attempt"] = producer["runAttempt"]
         return source, selector
 
     def test_from_cold_producer_to_core14(self):
+        self._through_core14(attempt=1)
+
+    def test_js1_collector_repeated_after_c5_c3_and_worker_success(self):
+        f = self.f
+        before = f.api
+        def attempts(url, token):
+            row = before(url,token)
+            if "/runs/7/attempts/2" in url:
+                row.update(run_attempt=2, run_started_at="2026-12-15T10:20:30Z")
+            return row
+        f.api = attempts
+        self.enterContext(patch.object(p, "api_json", side_effect=attempts))
+        listing = p.paginated_items
+        def pages(url,key,token):
+            rows = listing(url,key,token)
+            if key != "jobs" or "/runs/7/" not in url:
+                return rows
+            if "/attempts/1/" in url:
+                return [j for j in rows if j["run_attempt"] == 1]
+            return [j if j["run_attempt"] == 2 else dict(j,run_attempt=2,id=j["id"]+1000) for j in rows]
+        self.enterContext(patch.object(p,"paginated_items",side_effect=pages))
+        self._through_core14(attempt=2)
+
+    def _through_core14(self, *, attempt):
         f = self.f
         js, = [i for i in PHASE_INSTANCE_IDS if i.component == "javascript" and i.phase == "package"]
         first = self.shard(js, f.producer)
-        source, selector = self.collect(1, f.producer)
-        held = c.fetch_collector_controls(source,selector,f.root/"held", producer=f.producer,
+        origin = dict(f.producer,runAttempt=attempt)
+        source, selector = self.collect(1, origin)
+        self.qualify(source, selector)
+        held = c.fetch_collector_controls(source,selector,f.root/"held", producer=origin,
             job_name=source["jobName"],workflow_sha=f.workflow,token=TOKEN)
         policy = dict(parent=self.parent_pin,parentProofSha256=self.parent_digest,
             contractFiles=self.contract, contractControls=self.contract_source)

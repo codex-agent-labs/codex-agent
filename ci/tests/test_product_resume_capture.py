@@ -13,7 +13,7 @@ CI_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CI_ROOT))
 
 import product_reuse  # noqa: E402
-from products.inventory import load_canonical_json, sha256_bytes  # noqa: E402
+from products.inventory import canonical_json_bytes, load_canonical_json, sha256_bytes  # noqa: E402
 from ci.tests.test_ci import GitFixture
 
 
@@ -33,19 +33,33 @@ def archive(files: dict[str, bytes]) -> bytes:
 
 
 class ProductResumeCaptureTest(GitFixture):
+    def _projected(self, attempt):
+        jobs = ("product-validation / plan", "product-validation / contract-validation / contract-continuation",
+                "product-validation / contract-validation / contract-attestation")
+        return [{"run": {**self.observed[0]["run"], "run_attempt": attempt,
+                            "run_started_at": f"2026-10-12T0{attempt}:00:00Z"},
+                 "jobs": [{"id": attempt * 100 + execution, "name": job, "run_id": 91,
+                    "head_sha": "f" * 40, "run_attempt": attempt, "status": "completed", "conclusion": "success",
+                    "started_at": f"2026-10-12T0{execution}:01:00Z", "completed_at": f"2026-10-12T0{execution}:02:00Z"}
+                    for execution, job in enumerate(jobs, 1) if execution <= attempt]}]
+
+    def _observe_projection(self, sources, **_):
+        producer, = sources.values()
+        return self._projected(producer["runAttempt"])
+
     def test_native_controls_transfer_only_two_small_archives_and_keep_source_and_digest_gates(self):
         continuation = 'product-validation / contract-validation / contract-continuation'
         attestation = 'product-validation / contract-validation / contract-attestation'
-        observed = copy.deepcopy(self.observed)
-        observed[0]['jobs'] = [{'name': name, 'started_at': '2026-10-12T00:00:00Z',
-                               'completed_at': '2026-10-12T00:01:00Z'} for name in (continuation, attestation)]
+        observed = self._projected(3)
+        provenance = canonical_json_bytes({**self.producer, "runAttempt": 1})
         archives = {201: archive({'plan/impact-plan.json': self.plan_bytes,
+                                 'plan/product-reuse/producer.json': provenance, 'state/producer.json': provenance,
                                  'state/contract-reuse-result.json': b'{}\n'}),
                     202: archive({'contract-input/contract-manifest.json': b'{}\n'})}
-        artifacts, controls = {}, {}
+        artifacts, controls = {row["id"]: row for row in self.artifacts.values()}, {}
         for identity, name, prefix in ((201, 'state', 'contract-resume-controls'), (202, 'release', 'contract-release-controls')):
             artifacts[identity] = {**self.artifacts['state'], 'id': identity,
-                'name': f"codex-agent-{prefix}-{self.producer['tree']}", 'created_at': '2026-10-12T00:00:30Z',
+                'name': f"codex-agent-{prefix}-{self.producer['tree']}", 'created_at': self.artifacts[name]['created_at'],
                 'digest': sha256_bytes(archives[identity]), 'size_in_bytes': len(archives[identity]),
                 'archive_download_url': f'https://api.github.com/repos/codex-agent-labs/codex-agent/actions/artifacts/{identity}/zip'}
             controls[name] = {'artifactId': identity, 'artifactSha256': artifacts[identity]['digest']}
@@ -58,7 +72,8 @@ class ProductResumeCaptureTest(GitFixture):
                 metadata[202]['created_at'] = '2026-10-11T00:00:30Z'
             destination = self.root / ('controls-' + case)
             with mock.patch.object(product_reuse, '_observe_contract_producer_runs', return_value=observed), \
-                    mock.patch.object(product_reuse, '_observe_ci_producer_jobs', return_value=observed) as signing, \
+                    mock.patch.object(product_reuse, '_observe_ci_producer_jobs', side_effect=self._observe_projection) as signing, \
+                    mock.patch.object(product_reuse, 'paginated_items', return_value=list(metadata.values())), \
                     mock.patch.object(product_reuse, 'api_json', side_effect=lambda url, token: metadata[int(url.rsplit('/', 1)[-1])]), \
                     mock.patch.object(product_reuse, 'download_artifact', side_effect=lambda row, token: archives[row['id']]) as download:
                 def capture():
@@ -72,7 +87,9 @@ class ProductResumeCaptureTest(GitFixture):
                     self.assertEqual(self.uploads, result['originalUploads'])
                     self.assertEqual(self.plan_bytes, (destination / 'plan/impact-plan.json').read_bytes())
                     self.assertEqual([201, 202], [call.args[0]['id'] for call in download.call_args_list])
-                    self.assertEqual({'attestation': attestation}, signing.call_args.kwargs['jobs_by_phase'])
+                    self.assertIn({"source": attestation}, [x.kwargs["jobs_by_phase"] for x in signing.call_args_list])
+                    self.assertEqual([1, 2, 3], [result[key][0]["run"]["run_attempt"]
+                                                 for key in ("planObserved", "observed", "releaseObserved")])
                 else:
                     with self.assertRaises(ValueError):
                         capture()
@@ -94,8 +111,10 @@ class ProductResumeCaptureTest(GitFixture):
             "jobs": [{"id": 901, "name": "product-validation / contract-continuation"}],
         }]
         self.contents = {
-            "plan": {"impact-plan.json": self.plan_bytes},
-            "state": {"contract-reuse-result.json": b"state-bytes\n"},
+            "plan": {"impact-plan.json": self.plan_bytes,
+                     "product-reuse/producer.json": canonical_json_bytes(dict(self.producer, runAttempt=1))},
+            "state": {"contract-reuse-result.json": b"state-bytes\n",
+                      "producer.json": canonical_json_bytes(dict(self.producer, runAttempt=2))},
             "release": {"codex-agent-contract-0.2.0.zip": b"release-bytes\n"},
         }
         self.archives = {name: archive(contents) for name, contents in self.contents.items()}
@@ -106,6 +125,7 @@ class ProductResumeCaptureTest(GitFixture):
             url = f"https://api.github.com/repos/codex-agent-labs/codex-agent/actions/artifacts/{artifact_id}"
             artifact = {
                 "id": artifact_id,
+                "created_at": f"2026-10-12T0{artifact_id - 100}:01:30Z",
                 "name": f"codex-agent-{NAMES[name]}-{self.producer['tree']}",
                 "size_in_bytes": len(raw),
                 "digest": sha256_bytes(raw),
@@ -141,8 +161,11 @@ class ProductResumeCaptureTest(GitFixture):
             return selected_archives[selected]
 
         with mock.patch.object(
-            product_reuse, "_observe_contract_producer_runs", return_value=self.observed,
-        ) as observe, mock.patch.object(
+            product_reuse, "_observe_contract_producer_runs",
+            return_value=self._projected(3) if workflow_path else self.observed,
+        ) as observe, mock.patch.object(product_reuse, "_observe_ci_producer_jobs",
+            side_effect=self._observe_projection), mock.patch.object(product_reuse, "paginated_items",
+            return_value=list(by_id.values())), mock.patch.object(
             product_reuse, "api_json", side_effect=api_json,
         ) as query, mock.patch.object(
             product_reuse, "download_artifact", side_effect=download_artifact,
@@ -194,7 +217,17 @@ class ProductResumeCaptureTest(GitFixture):
         path = ".github/workflows/contract-validation.yml"
         job = "product-validation / contract-validation / contract-continuation"
         destination = self.root / "build/child-resume-capture"
-        _, observe, _, _ = self.capture(destination, workflow_path=path, continuation_job=job)
+        result, observe, _, _ = self.capture(destination, workflow_path=path, continuation_job=job)
+        self.assertEqual([1, 2, 3], [result[key][0]["run"]["run_attempt"]
+                                     for key in ("planObserved", "observed", "releaseObserved")])
+        for number, (role, changes) in enumerate((
+                ("plan", {"created_at": self.artifacts["state"]["created_at"]}),
+                ("state", {"updated_at": self.artifacts["release"]["created_at"]}),
+                ("release", {"created_at": self.artifacts["state"]["created_at"]}))):
+            artifacts = copy.deepcopy(self.artifacts)
+            artifacts[role].update(changes)
+            self.capture(self.root / f"bad-{number}", workflow_path=path, continuation_job=job,
+                         artifacts=artifacts, expected_error="job window")
         observe.assert_called_once_with(
             {"metadata": self.producer}, phases=("metadata",), token="not-a-real-token",
             trusted_workflows_by_phase={"metadata": {"path": path, "sha": "c" * 40}},

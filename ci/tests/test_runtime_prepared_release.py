@@ -218,6 +218,43 @@ class RuntimePreparedReleaseTest(unittest.TestCase):
         self.assertFalse(self.state_root.exists())
         self.assertEqual(self.plan_raw, self.plan.read_bytes())
 
+    def test_prepared_signer_repeat_preserves_election_and_receipts_binds_fresh_leaf_identity(self):
+        signer = dict(self.producer, runAttempt=3)
+        self.context.return_value = (self.trusted, signer, '2' * 40, {}, 'mocked context authority')
+        self.consumer.return_value = {'kind': 'ci', 'producer': signer}
+        self.reference = True
+        def aggregate(repository, destination, **kwargs):
+            selected = kwargs['selected_root']
+            self.assertNotEqual(selected, self.prepared_root / 'selected-inputs')
+            self.assertEqual(canonical_json_bytes(self.selection),
+                (self.prepared_root / 'selected-inputs/selection.json').read_bytes())
+            self.assertEqual(dict(self.selection, producer=signer), kwargs['selection'])
+            self.assertEqual(canonical_json_bytes(kwargs['selection']), (selected / 'selection.json').read_bytes())
+            self.assertEqual(b'original selected receipt\x00\xff', (selected / 'original-receipt.bin').read_bytes())
+            return self.sign(repository, destination, **kwargs)
+        self.sign_aggregate.side_effect = aggregate
+        for target in ('linux-x64', 'aggregate'):
+            self.output = self.root / ('result-' + target)
+            self.invoke(target=target, transport_producer=signer, environment={'GITHUB_RUN_ID': '71', 'GITHUB_RUN_ATTEMPT': '3'})
+            self.assertIs(True, self.state.call_args.kwargs['allow_earlier_attempt'])
+            self.assertEqual(signer, self.restore.call_args.kwargs['live_producer'])
+            self.assertEqual(self.producer, self.restore.call_args.kwargs['producer'])
+            self.assertEqual(self.producer, self.restore.call_args.kwargs['state_producer'])
+            verify, leaf = (self.aggregate, self.sign_aggregate) if target == 'aggregate' else (self.native, self.sign_native)
+            self.assertEqual(self.producer, verify.call_args.kwargs['producer'])
+            self.assertEqual(signer, leaf.call_args.kwargs['transport_producer'])
+
+    def test_preparation_cannot_come_from_future_or_other_run_or_precede_its_state(self):
+        for changed in (dict(runAttempt=3), dict(runAttempt=1), dict(runId=72), dict(commit='f' * 40)):
+            def capture(*args, **kwargs):
+                self.capture_preparation(*args, **kwargs)
+                return {'captureProducer': dict(self.producer, **changed)}
+            self.preparation.side_effect = capture
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                self.invoke()
+            self.sign_native.assert_not_called()
+            self.sign_aggregate.assert_not_called()
+
     def test_referenced_state_still_requires_independent_original_capture_in_every_wave(self):
         self.reference = True
         for number, wave in enumerate((0, 4, 5)):

@@ -263,6 +263,17 @@ class Core14Test(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "closed"):
             cap.completed_phases()
 
+    def test_controls_survive_preissuance_signer_outage(self):
+        # A long full replay can exhaust a worker budget. Preserve a new
+        # qualification route from collect-14, even if the signer is offline.
+        text = (ROOT / METADATA).read_text()
+        collect, after = text.split("\n  sdk-collect-14:\n", 1)[1].split("\n  sdk-checkpoint-14:\n", 1)
+        signer, result = after.split("\n  sdk-core-metadata-result:\n", 1)
+        self.assertIn("checkpoint-controls: ${{ inputs.sdkCheckpoints && 'true' || 'false' }}", collect)
+        self.assertIn("inputs.sdkCheckpoints && vars.SDK_CHECKPOINT_14_UNAVAILABLE != 'true'", signer)
+        self.assertIn("inputs.sdkCheckpoints && vars.SDK_CHECKPOINT_14_UNAVAILABLE != 'true'", result)
+        self.assertIn("needs.sdk-checkpoint-14.result == 'success'", result)
+
     def test_consumers(self):
         for job in PHASES:
             with self.subTest(job=job):

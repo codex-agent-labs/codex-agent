@@ -615,6 +615,18 @@ class SdkIosOriginalPackageTest(unittest.TestCase):
             self.assertEqual(sum(map(len, before.values())), clone.call_count)
         self.assertEqual(before, {path: regular_file_inventory(path, allow_empty=True) for path in before})
 
+    def test_private_input_precedes_package_but_must_match_its_own_job_window(self):
+        from ci.tests.test_sdk_inputs_upload import carried_private_input
+        self.prepare_retained()
+        path = self.retained_sdk / "capture-transport.json"
+        transport = carried_private_input(path, self.producer)
+        with self.retained_context() as value:
+            self.assertEqual(self.receipt_bytes, value["receiptBytes"])
+        transport["artifact"]["created_at"] = "2026-09-11T10:31:00Z"
+        write_canonical_json(path, transport)
+        with self.assertRaises(ValueError), self.retained_context():
+            self.fail("admitted an out-of-window SDK input")
+
     def test_retained_original_private_and_context_exit_mutation_reject(self):
         self.prepare_retained()
         for mutation in ("original-package", "original-sdk", "private-package", "private-sdk", "context-exit"):

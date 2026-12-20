@@ -40,6 +40,27 @@ class RelayTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     route.select(value, f.locator, {**live, **changed}, family='javascript')
 
+    def test_runtime_continuation_can_only_forward_a_complete_sdk_recovery_hint(self):
+        f = self.fixture(test_product_routing.ProductRoutingTest)
+        f.decisions['runtime'] = dict(aggregate_state='completed', aggregate_required='false',
+            aggregate_payload_complete='true', sdk_handoff_required='true',
+            sdk_input_selection=json.dumps({'source': 'current-runtime'}))
+        value = route.bind(f.decisions, f.locator, f.expected)
+        live = dict(f.expected, runAttempt=2)
+        with patch.dict(os.environ, GITHUB_RUN_ATTEMPT='2', GITHUB_RUN_ID='7', GITHUB_JOB='runtime-continuation',
+                        GITHUB_EVENT_NAME='pull_request', GITHUB_REF='refs/pull/31/merge',
+                        GITHUB_SHA=f.producer['commit'], GITHUB_REPOSITORY=native.REPOSITORY):
+            self.assertEqual(f.decisions['runtime'], route.select(value, f.locator, live, family='runtime'))
+            for field, member in (('aggregate_state', 'ready'), ('aggregate_required', 'true'),
+                                  ('aggregate_payload_complete', 'false'), ('sdk_handoff_required', 'false'),
+                                  ('sdk_input_selection', '{"source":"released-default"}')):
+                modified = deepcopy(value)
+                modified['decisions']['runtime'][field] = member
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    route.select(modified, f.locator, live, family='runtime')
+            with self.assertRaises(ValueError):
+                route.bind(f.decisions, f.locator, live)
+
     def test_projected_issuer_in_current_attempt(self):
         self.check_relay()
 

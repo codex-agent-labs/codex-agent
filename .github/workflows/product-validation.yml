@@ -1169,6 +1169,11 @@ jobs:
     needs: dispatch-authorization
     runs-on: ubuntu-24.04
     outputs:
+      cut_originals: ${{ steps.cut.outputs.selectors }}
+      cut_runtime: ${{ steps.cut.outputs.runtime }}
+      cut_release: ${{ steps.cut.outputs.release }}
+      cut_ios: ${{ steps.cut.outputs.ios }}
+      cut_js: ${{ steps.cut.outputs.js }}
       publisher_sha: ${{ steps.publication.outputs.publisher-sha }}
       source_sha: ${{ steps.publication.outputs.source-sha }}
       merge_ready: ${{ steps.impact.outputs.merge_ready }}
@@ -1378,10 +1383,36 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -B .github/actions/run-ci-lane/route_reasons.py same-pr-catalogs --plan build/ci/impact-plan.json
+      # Only a routing request. Each collector independently authenticates its
+      # original. The protected signer checks the reviewed selector digest.
+      - id: cut
+        if: steps.event-authorization.outputs.authorized == 'true' && steps.impact.outputs.remote_build_authorized == 'true' && steps.validation-reuse.outputs.reused != 'true'
+        env:
+          REQUEST: ${{ vars.SDK_FIRST_EXTENSION_ORIGINALS }}
+          OWNER: ${{ github.event_name == 'pull_request' && format('{0}@{1}', github.event.pull_request.number, github.event.pull_request.head.sha) || '' }}
+          EXPORT_SOURCE: ${{ vars.SDK_FIRST_EXTENSION_SOURCE }}
+          COLD: ${{ !inputs.sdkRecoveryOnly && !inputs.sdkCheckpoints && !inputs.runtimeRecoveryOnly && !inputs.fullReuseAcceptanceOnly }}
+        run: |
+          python3 -B - <<'PY'
+          import json, os
+          e = os.environ
+          raw = e['REQUEST']
+          rows = json.loads(raw) if raw else {}
+          if raw and (not rows or raw != json.dumps(rows, separators=(',', ':'), sort_keys=True)
+                      or not set(rows) <= {'runtime', 'ios', 'js'} or e['COLD'] != 'true'
+                      or not e['OWNER'] or e['OWNER'] != e['EXPORT_SOURCE']):
+              raise ValueError('First extension selectors require the exact cold export')
+          with open(e['GITHUB_OUTPUT'], 'a') as out:
+              print('selectors=' + raw, file=out)
+              print('release=' + str('release' in rows.get('runtime', {})).lower(), file=out)
+              for role in ('runtime', 'ios', 'js'):
+                  print(role + '=' + str(role in rows).lower(), file=out)
+          PY
       - id: product-reuse
         if: steps.event-authorization.outputs.authorized == 'true' && steps.impact.outputs.remote_build_authorized == 'true' && steps.validation-reuse.outputs.reused != 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CODEX_AGENT_CUT_ORIGINALS: ${{ steps.cut.outputs.selectors }}
           # Composed native resume may recover an unqualified original package here.
           CODEX_AGENT_COLD_APPLE_WORKSPACE: 'true'
           SDK_RECOVERY_ONLY: ${{ inputs.sdkRecoveryOnly || inputs.fullReuseAcceptanceOnly }}
@@ -2034,6 +2065,7 @@ jobs:
       planOutputs: ${{ toJSON(needs.plan.outputs) }}
       trustedWorkflowSha: ${{ needs.plan.outputs.publisher_sha }}
       phase10OutputArtifactId: ${{ needs.contract-phase10-maven.outputs.phase10OutputArtifactId }}
+      phase10OutputArtifactSha256: ${{ needs.contract-phase10-maven.outputs.phase10OutputArtifactSha256 }}
     secrets: inherit
 
   product-resume:
@@ -2158,6 +2190,7 @@ jobs:
         if: needs.plan.outputs.native_resume_ready != 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CODEX_AGENT_CUT_ORIGINALS: ${{ needs.plan.outputs.cut_originals }}
           # Used only before a cold Apple package capture; native warm reuse skips it.
           CODEX_AGENT_COLD_APPLE_WORKSPACE: 'true'
           SDK_VALIDATION_TOOLING: ${{ steps.tooling.outputs.tooling-policy }}
@@ -3896,6 +3929,7 @@ jobs:
     needs: [plan, runtime-continuation, runtime-native-attestation, contract-validation]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.cut_runtime == 'false' &&
       (!inputs.sdkRecoveryOnly || inputs.runtimeAggregateRequalification) &&
       always() &&
       needs.plan.outputs.event_authorized == 'true' &&
@@ -3988,12 +4022,18 @@ jobs:
           phase: metadata
           target: aggregate
           build-key: ${{ needs.runtime-continuation.outputs.aggregate_key }}
-      - if: needs.runtime-native-attestation.result == 'success'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: codex-agent-runtime-release-handoff-*-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
-          path: build/runtime-native-handoffs
-          merge-multiple: false
+      - name: Authenticate five exact native signer uploads before using their handoffs
+        if: needs.runtime-native-attestation.result == 'success'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TRUSTED_WORKFLOW_SHA: ${{ needs.plan.outputs.publisher_sha }}
+          PLAN: ${{ steps.captured.outputs.plan-path }}
+        run: |
+          set -euo pipefail
+          python3 -B ci/runtime_preparation_capture.py \
+            --candidate-root "$GITHUB_WORKSPACE" --plan "$PLAN" \
+            --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" \
+            --native-handoffs "$RUNNER_TEMP/runtime-native-handoffs"
       - if: needs.runtime-continuation.outputs.retained_native_artifact_id != ''
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -4002,7 +4042,6 @@ jobs:
           merge-multiple: true
       - name: Verify and project the five original detached native trust closures
         env:
-          TREE: ${{ needs.plan.outputs.validation_tree }}
           RETAINED_NATIVE_ID: ${{ needs.runtime-continuation.outputs.retained_native_artifact_id }}
         run: |
           set -euo pipefail
@@ -4011,7 +4050,7 @@ jobs:
             if [ -n "$RETAINED_NATIVE_ID" ]; then
               path="build/runtime-retained-native/$target/runtime-input"
             else
-              path="build/runtime-native-handoffs/codex-agent-runtime-release-handoff-$target-$TREE-attempt-$GITHUB_RUN_ATTEMPT/runtime-input"
+              path="$RUNNER_TEMP/runtime-native-handoffs/$target/runtime-input"
             fi
             handoffs+=(--variant-handoff "$target=$path")
           done
@@ -4107,6 +4146,8 @@ jobs:
       aggregate_key: ${{ steps.collect.outputs.aggregate-key }}
       aggregate_receipt_sha256: ${{ steps.collect.outputs.aggregate-receipt-sha256 }}
     env:
+      CODEX_AGENT_CUT_ORIGINALS: ${{ needs.plan.outputs.cut_originals }}
+      CODEX_AGENT_CUT_WORKER_RESULT: ${{ needs.runtime-aggregate.result }}
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
       - id: checkout-26
@@ -4374,6 +4415,7 @@ jobs:
           merge-multiple: true
       - uses: ./trusted-source/.github/actions/prepare-runtime-signing
         env:
+          CODEX_AGENT_CUT_ORIGINALS: ${{ needs.plan.outputs.cut_originals }}
           GITHUB_TOKEN: ${{ github.token }}
         with:
           source-sha: ${{ needs.plan.outputs.source_sha }}
@@ -4439,11 +4481,39 @@ jobs:
       actions: read
       contents: read
     outputs:
+      after_export: ${{ steps.extension.outputs.after_export }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       artifact_digest: sha256:${{ steps.upload.outputs.artifact-digest }}
       aggregate_key: ${{ needs.runtime-aggregate-continuation.outputs.aggregate_key }}
       aggregate_receipt_sha256: ${{ needs.runtime-aggregate-continuation.outputs.aggregate_receipt_sha256 }}
     steps:
+      - id: extension
+        name: Bind first extension boundary
+        env:
+          STOP: ${{ vars.SDK_FIRST_EXTENSION_STOP }}
+          ORIGINALS: ${{ needs.plan.outputs.cut_originals }}
+          EXPECTED: ${{ vars.SDK_FIRST_EXTENSION_ORIGINALS_SHA256 }}
+          EXPORT_SOURCE: ${{ vars.SDK_FIRST_EXTENSION_SOURCE }}
+          OWNER: ${{ github.event_name == 'pull_request' && format('{0}@{1}', github.event.pull_request.number, github.event.pull_request.head.sha) || '' }}
+          APPROVED: ${{ vars.CODEX_AGENT_PRODUCT_TRUSTED_SOURCE_SHA }}
+          REVIEWED: ${{ needs.plan.outputs.source_sha }}
+          COLD: ${{ !inputs.sdkRecoveryOnly && !inputs.sdkCheckpoints && !inputs.runtimeRecoveryOnly && !inputs.fullReuseAcceptanceOnly }}
+        run: |
+          set -euo pipefail
+          action=advance
+          if [[ -n "$ORIGINALS" || -n "$EXPECTED" ]]; then
+            [[ -n "$ORIGINALS" && -n "$STOP" && "$EXPECTED" == "sha256:$(printf '%s' "$ORIGINALS" | sha256sum | cut -d' ' -f1)" ]] || exit 1
+          fi
+          if [[ -n "$STOP" ]]; then
+            if [[ "$COLD" != true || ! "$STOP" =~ ^[1-9][0-9]*@[0-9a-f]{40}$ ||
+                  "$STOP" != "$OWNER" || "$STOP" != "$EXPORT_SOURCE" ||
+                  "${STOP#*@}" != "$REVIEWED" || "$REVIEWED" != "$APPROVED" ]]; then
+              echo 'First extension stop does not match the approved cold PR and export' >&2
+              exit 1
+            fi
+            action=stop
+          fi
+          echo "after_export=$action" >> "$GITHUB_OUTPUT"
       - id: checkout-30
         continue-on-error: true
         name: Check out reviewed signer code only
@@ -4501,12 +4571,17 @@ jobs:
           artifact-ids: ${{ needs.plan.outputs.plan_id }}
           path: ${{ runner.temp }}/runtime-aggregate-attestation-plan
           merge-multiple: true
-      - if: needs.runtime-native-attestation.result == 'success'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: codex-agent-runtime-release-handoff-*-${{ needs.plan.outputs.validation_tree }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/runtime-aggregate-native-handoffs
-          merge-multiple: false
+      - name: Authenticate five exact native signer uploads before using their handoffs
+        if: needs.runtime-native-attestation.result == 'success'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TRUSTED_WORKFLOW_SHA: ${{ needs.plan.outputs.publisher_sha }}
+        run: |
+          set -euo pipefail
+          python3 -B trusted-source/ci/runtime_preparation_capture.py \
+            --candidate-root "$GITHUB_WORKSPACE/candidate-source" --plan "$RUNNER_TEMP/runtime-aggregate-attestation-plan/impact-plan.json" \
+            --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" \
+            --native-handoffs "$RUNNER_TEMP/runtime-aggregate-native-handoffs"
       - if: needs.runtime-continuation.outputs.retained_native_artifact_id != ''
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -4535,6 +4610,7 @@ jobs:
           ARTIFACT_SHA256: ${{ needs.runtime-aggregate-continuation.outputs.artifact_digest }}
           STATE_WAVE: ${{ needs.runtime-aggregate-continuation.outputs.state_wave }}
           BUILD_KEY: ${{ needs.runtime-aggregate-continuation.outputs.aggregate_key }}
+          CUT_RELEASE: ${{ needs.plan.outputs.cut_release }}
           NATIVE_RESULT: ${{ needs.runtime-native-attestation.result }}
           RETAINED_NATIVE_ID: ${{ needs.runtime-continuation.outputs.retained_native_artifact_id }}
           VALIDATION_TREE: ${{ needs.plan.outputs.validation_tree }}
@@ -4543,14 +4619,17 @@ jobs:
         run: |
           set -euo pipefail
           set --
-          if [ -n "$RETAINED_NATIVE_ID" ]; then
+          if [[ "${CUT_RELEASE:-false}" == true ]]; then
+            # The verified release carrier must never be mixed with native handoffs.
+            [[ "$NATIVE_RESULT" == success || "$NATIVE_RESULT" == skipped ]] || exit 1
+          elif [ -n "$RETAINED_NATIVE_ID" ]; then
             test "$NATIVE_RESULT" = skipped
             for target in macos-arm64 macos-x64 linux-arm64 linux-x64 windows-x64; do
               set -- "$@" --variant-handoff "$target=$RUNNER_TEMP/runtime-aggregate-retained-native/$target/runtime-input"
             done
           elif [ "$NATIVE_RESULT" = success ]; then
             for target in macos-arm64 macos-x64 linux-arm64 linux-x64 windows-x64; do
-              set -- "$@" --variant-handoff "$target=$RUNNER_TEMP/runtime-aggregate-native-handoffs/codex-agent-runtime-release-handoff-$target-$VALIDATION_TREE-attempt-$GITHUB_RUN_ATTEMPT/runtime-input"
+              set -- "$@" --variant-handoff "$target=$RUNNER_TEMP/runtime-aggregate-native-handoffs/$target/runtime-input"
             done
           elif [ "$NATIVE_RESULT" != skipped ]; then
             echo 'Native attestation did not succeed or reuse its complete carrier.' >&2
@@ -4852,6 +4931,7 @@ jobs:
     needs: [workflow-lint, plan]
     runs-on: ubuntu-24.04
     outputs:
+      artifact_id: ${{ steps.lane.outputs.artifact_id }}
       artifact_name: ${{ needs.plan.outputs.retained_android == 'true' && format('codex-agent-ci-android-source-checks-{0}', needs.plan.outputs.validation_tree) || steps.lane.outputs.artifact_name }}
       reused: ${{ needs.plan.outputs.retained_android == 'true' && 'false' || steps.lane.outputs.reused }}
     steps:
@@ -4955,7 +5035,7 @@ jobs:
       candidateCommit: ${{ needs.plan.outputs.validation_commit }}
       ciRunId: ${{ github.run_id }}
       artifactName: ${{ inputs.sdkRecoveryOnly && needs.android-sdk-apk.outputs.artifact_name || needs.android.outputs.artifact_name }}
-      artifactId: ${{ needs.android-sdk-apk.outputs.artifact_id }}
+      artifactId: ${{ inputs.sdkRecoveryOnly && needs.android-sdk-apk.outputs.artifact_id || needs.android.outputs.artifact_id }}
       planArtifact: ${{ needs.plan.outputs.plan_artifact }}
       planArtifactId: ${{ needs.plan.outputs.plan_id }}
       apkConsumer: ${{ inputs.sdkRecoveryOnly }}
@@ -5159,6 +5239,7 @@ jobs:
     needs: [plan, product-resume, sdk-ios-binary-plan, apple, contract-validation]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.cut_ios == 'false' &&
       always() && (!inputs.runtimeRecoveryOnly || inputs.sdkRecoveryOnly) && needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-ios-binary-plan.result == 'success' && needs.apple.result == 'success' &&
       needs.apple.outputs.native_tests_artifact_id != '' && needs.apple.outputs.rust_device_artifact_id != '' &&
@@ -5252,6 +5333,8 @@ jobs:
       wave_failed: ${{ steps.collect.outputs.wave-failed }}
       full_reuse: ${{ steps.collect.outputs.full-reuse }}
     env:
+      CODEX_AGENT_CUT_ORIGINALS: ${{ needs.plan.outputs.cut_originals }}
+      CODEX_AGENT_CUT_WORKER_RESULT: ${{ needs.sdk-ios-binary.result }}
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
       - id: checkout-36
@@ -5348,6 +5431,7 @@ jobs:
       )
     runs-on: ubuntu-24.04
     outputs:
+      after_export: ${{ needs.runtime-aggregate-attestation.result == 'skipped' && 'advance' || needs.runtime-aggregate-attestation.outputs.after_export }}
       ios_validation_direct: ${{ steps.capture.outputs.ios-validation-direct }}
       artifact_id: ${{ steps.parent.outputs.artifact_id }}
       routing: ${{ steps.parent.outputs.routing }}
@@ -5737,6 +5821,7 @@ jobs:
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
       always() && !cancelled() &&
+      needs.plan.outputs.cut_js == 'false' &&
       needs.plan.result == 'success' &&
       needs.sdk-family-decision.result == 'success' &&
       needs.sdk-plan.result == 'success' &&
@@ -5821,6 +5906,8 @@ jobs:
       )
     runs-on: ubuntu-24.04
     outputs:
+      control_id: ${{ steps.collect.outputs.control-artifact-id }}
+      control_digest: ${{ steps.collect.outputs.control-artifact-sha256 }}
       artifact_id: ${{ steps.collect.outputs.artifact-id }}
       routing: ${{ steps.collect.outputs.routing }}
       artifact_digest: ${{ steps.collect.outputs.artifact-sha256 }}
@@ -5828,6 +5915,8 @@ jobs:
       sdk_workers_required: ${{ steps.collect.outputs.sdk-workers-required }}
       wave_failed: ${{ steps.collect.outputs.wave-failed }}
     env:
+      CODEX_AGENT_CUT_ORIGINALS: ${{ needs.plan.outputs.cut_originals }}
+      CODEX_AGENT_CUT_WORKER_RESULT: ${{ needs.sdk-workers-1.result }}
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps:
       - id: checkout-39
@@ -5895,6 +5984,7 @@ jobs:
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
       always() && !cancelled() &&
+      needs.sdk-plan.outputs.after_export == 'advance' &&
       needs.plan.result == 'success' &&
       needs.sdk-plan.result == 'success' &&
       needs.sdk-inputs.result == 'success' &&
@@ -5973,6 +6063,7 @@ jobs:
     needs: [plan, sdk-plan, sdk-collect-1, sdk-workers-2]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
+      needs.sdk-plan.outputs.after_export == 'advance' &&
       always() && needs.sdk-collect-1.result == 'success' &&
       needs.sdk-collect-1.outputs.wave_failed == 'false' &&
       needs.sdk-collect-1.outputs.sdk_workers_required == 'true'
@@ -6061,6 +6152,36 @@ jobs:
       state_wave: ${{ steps.summary.outputs.state_wave }}
       sdk_state_wave: ${{ steps.summary.outputs.sdk_state_wave }}
     steps:
+      - name: Verify first extension export
+        if: needs.sdk-plan.outputs.after_export == 'stop'
+        env:
+          FAMILY: ${{ needs.sdk-family-decision.outputs.mode }}
+          SDK_WAVE: ${{ needs.sdk-plan.outputs.sdk_state_wave }}
+          STATE_WAVE: ${{ needs.sdk-plan.outputs.state_wave }}
+          MATRIX: ${{ needs.sdk-plan.outputs.sdk_matrix }}
+          FIRST: ${{ needs.sdk-collect-1.result }}
+          FAILED: ${{ needs.sdk-collect-1.outputs.wave_failed }}
+          STATE: ${{ needs.sdk-collect-1.outputs.artifact_id }}
+          STATE_DIGEST: ${{ needs.sdk-collect-1.outputs.artifact_digest }}
+          CONTROLS: ${{ needs.sdk-collect-1.outputs.control_id }}
+          CONTROLS_DIGEST: ${{ needs.sdk-collect-1.outputs.control_digest }}
+          SECOND: ${{ needs.sdk-collect-2.result }}
+        run: |
+          set -euo pipefail
+          [[ "$FAMILY" == serial && "$SDK_WAVE" == 3 && "$STATE_WAVE" == 0 ]] || exit 1
+          [[ "$FIRST" == success && "$FAILED" == false && "$SECOND" == skipped ]] || exit 1
+          [[ "$STATE" =~ ^[1-9][0-9]*$ && "$CONTROLS" =~ ^[1-9][0-9]*$ && "$STATE" != "$CONTROLS" ]] || exit 1
+          [[ "$STATE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ && "$CONTROLS_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          python3 -c '
+          import json, os
+          row, = json.loads(os.environ["MATRIX"])["include"]
+          if [row[k] for k in ("product","component","phase","target")] != ["sdk","javascript","package","node"]:
+              raise SystemExit("Expected only the first JavaScript package")'
+      - name: FIRST_EXTENSION_EXPORTED
+        if: success() && needs.sdk-plan.outputs.after_export == 'stop'
+        run: |
+          echo 'FIRST_EXTENSION_EXPORTED. Verify the stopped run and issue the first extension. No merge credit.' >> "$GITHUB_STEP_SUMMARY"
+          exit 78
       - id: checkout-42
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -6437,6 +6558,7 @@ jobs:
     needs: [plan, sdk-family-decision, sdk-family-join, sdk-csharp-binary-early, sdk-plan, sdk-javascript-metadata-result, sdk-csharp-binary-plan, sdk-csharp-binary, sdk-collect-19]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
+      needs.sdk-plan.outputs.after_export != 'stop' &&
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
         needs.plan.outputs.native_resume_full_reuse == 'true') &&
       !inputs.runtimeRecoveryOnly &&
@@ -6811,6 +6933,7 @@ jobs:
   sdk-native-packages:
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
+      needs.sdk-plan.outputs.after_export != 'stop' &&
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
         needs.plan.outputs.native_resume_full_reuse == 'true') &&
       !inputs.runtimeRecoveryOnly &&
@@ -7227,6 +7350,7 @@ jobs:
   sdk-ios-packages:
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
+      needs.sdk-plan.outputs.after_export != 'stop' &&
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
         needs.plan.outputs.native_resume_full_reuse == 'true') &&
       !inputs.runtimeRecoveryOnly &&
@@ -7524,6 +7648,7 @@ jobs:
   sdk-javascript-metadata-result:
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
+      needs.sdk-plan.outputs.after_export != 'stop' &&
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
         needs.plan.outputs.native_resume_full_reuse == 'true') &&
       !inputs.runtimeRecoveryOnly &&
@@ -7979,6 +8104,7 @@ jobs:
   sdk-native-validation-result:
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
+      needs.sdk-plan.outputs.after_export != 'stop' &&
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
         needs.plan.outputs.native_resume_full_reuse == 'true') &&
       !inputs.runtimeRecoveryOnly &&
@@ -8269,6 +8395,7 @@ jobs:
   sdk-native-result:
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
+      needs.sdk-plan.outputs.after_export != 'stop' &&
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
         needs.plan.outputs.native_resume_full_reuse == 'true') &&
       !inputs.runtimeRecoveryOnly &&
@@ -8918,6 +9045,7 @@ jobs:
     needs: [plan, sdk-native-result, sdk-ios-validation, sdk-ios-validation-native, sdk-ios-validation-outcome, sdk-apple-signing-prepare, sdk-apple-validation-attestation, sdk-collect-9, sdk-ios-validation-retry-1, sdk-ios-validation-retry-2]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
+      needs.sdk-native-result.result != 'skipped' &&
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
         needs.plan.outputs.native_resume_full_reuse == 'true') &&
       !inputs.runtimeRecoveryOnly &&
@@ -9339,6 +9467,7 @@ jobs:
     needs: [plan, sdk-ios-validation-result, sdk-ios-metadata-plan, sdk-ios-metadata, sdk-collect-10, sdk-ios-metadata-retry-1, sdk-ios-metadata-retry-2]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
+      needs.sdk-ios-validation-result.result != 'skipped' &&
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
         needs.plan.outputs.native_resume_full_reuse == 'true') &&
       !inputs.runtimeRecoveryOnly &&
@@ -9988,6 +10117,7 @@ jobs:
     needs: [plan, contract-validation, product-resume, runtime-continuation, runtime-aggregate-continuation, sdk-ios-binary-plan, sdk-ios-binary, sdk-collect-3, sdk-plan, sdk-native-result, sdk-ios-validation-result, sdk-ios-metadata-result, sdk-core-binary-wave, sdk-core-package-wave, sdk-core-validation-wave, sdk-core-metadata-wave, sdk-android-binary-result, sdk-android-package-result, sdk-android-validation-result, sdk-android-metadata-result]
     if: >-
       !inputs.fullReuseAcceptanceOnly &&
+      needs.sdk-plan.outputs.after_export != 'stop' &&
       !inputs.runtimeRecoveryOnly &&
       always() && needs.plan.outputs.event_authorized == 'true' &&
       needs.plan.outputs.remote_build_authorized == 'true' &&

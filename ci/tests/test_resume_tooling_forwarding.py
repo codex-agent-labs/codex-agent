@@ -90,7 +90,8 @@ class ResumeToolingForwardingTest(unittest.TestCase):
                         repository_root=self.root, environ=self.environment, token="synthetic", **optional)
                     transport.assert_called_once_with(self.paths[0], destination,
                         artifact_id=7, artifact_sha256=fixture.KEY, trusted_workflow_sha="a" * 40,
-                        state_wave=4, repository_root=self.root, environ=self.environment, token="synthetic")
+                        state_wave=4, allow_earlier_attempt=True, repository_root=self.root,
+                        environ=self.environment, token="synthetic")
                     replay_args = (result["plan_path"], result["discovery_root"], result["state_root"], self.output)
                     replay_kwargs = {"repository_root": self.root, "environ": self.environment,
                         "sdk_original_workflow_sha": "a" * 40, **optional}
