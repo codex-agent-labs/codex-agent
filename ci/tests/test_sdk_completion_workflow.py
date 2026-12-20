@@ -715,7 +715,10 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
                    'product-resume', 'sdk-completion-full-reuse', 'sdk-parity', 'merge-gate'}
         jobs = re.findall(r'(?m)^  ([a-z][a-z0-9-]*):$', self.source.split('\njobs:\n', 1)[1])
         # 9.5.1 retired the product and desktop jobs; D70 added 3 workers x 2 repeats x (selector, worker).
-        self.assertEqual(126, len(jobs))
+        family_checks = {"sdk-family-" + part for part in ("decision", "javascript", "native", "ios", "core", "join")}
+        family_checks.update({"sdk-ios-package-early", "sdk-csharp-binary-early"})
+        self.assertTrue(family_checks <= set(jobs))
+        self.assertEqual(126 + len(family_checks), len(jobs))
         for name in jobs:
             condition = self.job(name).split('    if:', 1)[1].split('\n    ', 1)[0]
             # The leading conjunction short-circuits even an always() producer.

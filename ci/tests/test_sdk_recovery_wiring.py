@@ -17,6 +17,17 @@ ROOT = Path(__file__).resolve().parents[2]
 TOP = "product-validation"
 
 
+def load_documents(paths):
+    try:
+        import yaml
+    except ImportError:
+        # macOS ships Psych. Use the safe loader with anchor support.
+        raw = subprocess.check_output(["ruby", "-ryaml", "-rjson", "-e",
+            "puts JSON.generate(ARGV.map { |f| YAML.safe_load(File.read(f), aliases: true) })", *paths])
+        return json.loads(raw)
+    return [yaml.safe_load(p.read_text()) for p in paths]
+
+
 def documents():
     workflows = ROOT / ".github/workflows"
     paths = [workflows / (name + ".yml") for name in (
@@ -24,15 +35,7 @@ def documents():
     paths += list(workflows.glob("sdk-core-*.yml")) + list(workflows.glob("sdk-android-*.yml"))
     actions = ROOT / ".github/actions"
     paths += list(actions.rglob("action.yml"))
-    try:
-        import yaml
-    except ImportError:
-        # macOS ships Psych. Use the safe loader with anchor support.
-        raw = subprocess.check_output(["ruby", "-ryaml", "-rjson", "-e",
-            "puts JSON.generate(ARGV.map { |f| YAML.safe_load(File.read(f), aliases: true) })", *paths])
-        values = json.loads(raw)
-    else:
-        values = [yaml.safe_load(p.read_text()) for p in paths]
+    values = load_documents(paths)
     docs = {}
     for path, value in zip(paths, values, strict=True):
         if path.parent == workflows:

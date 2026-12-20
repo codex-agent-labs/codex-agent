@@ -217,7 +217,10 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
                           source, re.MULTILINE | re.DOTALL)
         # Native validation election now runs in sdk-ios-packages.
         # D70 added 3 workers x 2 repeats x (selector, worker).
-        self.assertEqual(81, len(jobs))
+        family_checks = {"sdk-family-" + part for part in ("decision", "javascript", "native", "ios", "core", "join")}
+        family_checks.update({"sdk-ios-package-early", "sdk-csharp-binary-early"})
+        self.assertTrue(family_checks <= {name for name, _ in jobs})
+        self.assertEqual(81 + len(family_checks), len(jobs))
         self.assertTrue({"sdk-checkpoint-4", "sdk-checkpoint-6", "sdk-checkpoint-7",
                          "sdk-checkpoint-8", "sdk-checkpoint-9", "sdk-checkpoint-10"}
                         <= {name for name, _ in jobs})

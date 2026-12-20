@@ -91,16 +91,56 @@ class PrepareSdkCompletionTest(unittest.TestCase):
             'inventory': inventory, 'references': [{**inventory[0], 'sourcePath': inventory[0]['relativePath']}]}
         self.source['referenceControlSha256'] = sha256_bytes(canonical_json_bytes(self.references))
 
-    def run_prepare(self):
+    def run_prepare(self, **options):
         with ExitStack() as stack:
             stack.enter_context(patch.object(completed, '_base', return_value=self.base))
             stack.enter_context(patch.object(completed, '_inventory_revision', return_value=self.producer['commit']))
             current = stack.enter_context(patch.object(completed, 'validate_current'))
             stack.enter_context(patch.object(completed, 'issue_extension', side_effect=AssertionError('must not issue')))
             values = prepare.prepare_collected_extension(self.policy, self.source, self.references,
-                self.controls, self.originals, root=Path.cwd(), frozen={}, parent_sdk=self.parent_sdk, previous_sdk=self.previous)
+                self.controls, self.originals, root=Path.cwd(), frozen={}, parent_sdk=self.parent_sdk,
+                previous_sdk=self.previous, **options)
             current.assert_called_once()
             return values
+
+    def first_policy(self):
+        del self.policy['reuseCompletion'], self.policy['reuseCompletionProofSha256']
+        self.previous = None
+
+    def test_first_extension_from_collector_requires_every_original_again(self):
+        # The same collector can be selected before any extension has been issued.
+        expected, expected_controls, _ = self.run_prepare()
+        del expected['reuseCompletion'], expected['reuseCompletionProofSha256']
+        self.first_policy()
+        with patch.object(completed, '_qualified_members', side_effect=AssertionError('no inheritance')), \
+                patch.object(completed, '_inherited_receipt_objects', side_effect=AssertionError('no descriptors')):
+            recipe, controls, report = self.run_prepare(first_extension=True)
+        self.assertEqual(canonical_json_bytes(expected), canonical_json_bytes(recipe))
+        self.assertEqual(expected_controls, controls)
+        self.assertEqual(0, report['inheritedSdkObjects'])
+        self.assertEqual(2, report['newSdkObjectsRequiringQualification'])
+        self.assertEqual(sha256_bytes(canonical_json_bytes(recipe)), report['recipeSha256'])
+        self.assertFalse(report['qualificationIssued'])
+
+    def test_first_extension_forbids_implicit_selection_and_sparse_or_mixed_sources(self):
+        for case in ('implicit', 'flag', 'pin', 'previous', 'checkpoint', 'sparse', 'parent', 'receipt', 'role'):
+            with self.subTest(case=case):
+                self.setUp()
+                if case == 'sparse':
+                    self.sparse_inherited_receipt()
+                policy, previous = deepcopy(self.policy), self.previous
+                self.first_policy()
+                options = {'first_extension': True}
+                if case == 'implicit': options.clear()
+                if case == 'flag': options['first_extension'] = 'true'
+                if case == 'pin': self.policy = policy
+                if case == 'previous': self.previous = previous
+                if case == 'checkpoint': options['_checkpoint'] = object()
+                if case == 'parent': self.policy['parentProofSha256'] = sha256_bytes(b'wrong')
+                if case == 'receipt': self.controls[self.old_path]['result'] = 'failure'
+                if case == 'role': self.source['jobName'] = 'product-validation / sdk-collect-3'
+                with self.assertRaises(ValueError):
+                    self.run_prepare(**options)
 
     def test_new_result_inherits_old_object_and_derives_bounded_receipt_hints(self):
         before = canonical_json_bytes([self.policy, self.source, self.references, self.controls, self.originals])

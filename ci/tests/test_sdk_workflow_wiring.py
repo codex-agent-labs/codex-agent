@@ -115,8 +115,10 @@ class SdkWorkflowWiringTest(unittest.TestCase):
                     self.assertRegex(text, r"(?s)    secrets:\n      authority_read_token:\n.*?required: false\n")
         # Includes the deployed Core/Android collectors and retained-input readers,
         # plus the merge-gate installed-consumer authority restore (e37f84ce).
-        self.assertEqual(66, restored)
-        self.assertEqual(66, len(restored_jobs))
+        early = {("product-validation.yml", name) for name in ("sdk-csharp-binary-early", "sdk-ios-package-early")}
+        self.assertTrue(early <= restored_jobs)
+        self.assertEqual(66 + len(early), restored)
+        self.assertEqual(66 + len(early), len(restored_jobs))
         self.assertIn(("product-validation.yml", "merge-gate"), restored_jobs)
         parent = (ROOT / ".github/workflows/product-validation.yml").read_text()
         for name in child_names:

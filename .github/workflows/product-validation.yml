@@ -5444,13 +5444,301 @@ jobs:
           validation-commit: ${{ needs.plan.outputs.validation_commit }}
           validation-tree: ${{ needs.plan.outputs.validation_tree }}
 
+  # Freeze the mode before starting any shared-frontier worker. A retry
+  # inherits a successful decision. The two early workers use sdk-plan.
+  # Their original collectors independently elect again on cumulative state.
+  sdk-family-decision:
+    needs: [plan, sdk-plan]
+    if: >-
+      !inputs.fullReuseAcceptanceOnly && (
+      always() && !cancelled() && !inputs.runtimeRecoveryOnly && needs.plan.result == 'success' &&
+      needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' &&
+      needs.sdk-plan.result == 'success' && needs.sdk-plan.outputs.artifact_id != ''
+      )
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      mode: ${{ steps.choose.outputs.mode }}
+    steps:
+      - id: choose
+        env:
+          ENABLED: ${{ vars.SDK_PARALLEL_FAMILIES_ENABLED }}
+          UNAVAILABLE: ${{ vars.SDK_PARALLEL_FAMILIES_UNAVAILABLE }}
+          RECOVERY: ${{ inputs.sdkRecoveryOnly && inputs.sdkCheckpoints && github.event_name == 'pull_request' && needs.sdk-plan.outputs.ios_validation_direct == 'false' && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          mode=serial
+          if [[ "$UNAVAILABLE" != true ]]; then
+            [[ -z "$UNAVAILABLE" || "$UNAVAILABLE" == false ]]
+            case "$ENABLED" in
+              ''|false) ;;
+              true) if [[ "$RECOVERY" == true ]]; then mode=parallel; fi ;;
+              *) echo 'Unknown SDK parallel flag' >&2; exit 1 ;;
+            esac
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "SDK family elections $mode on attempt $GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+
+  sdk-family-javascript:
+    needs: [plan, sdk-plan, sdk-family-decision]
+    if: >-
+      !inputs.fullReuseAcceptanceOnly && (
+      always() && !cancelled() && needs.sdk-family-decision.result == 'success' &&
+      needs.sdk-family-decision.outputs.mode == 'parallel'
+      )
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      digest: ${{ steps.project.outputs.digest }}
+    steps:
+      - id: checkout-93
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-93.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-93 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-93-retry
+        if: ${{ !cancelled() && steps.checkout-93.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - id: project
+        env:
+          PLAN_ID: ${{ needs.plan.outputs.plan_id }}
+          VALIDATION_COMMIT: ${{ needs.plan.outputs.validation_commit }}
+          VALIDATION_TREE: ${{ needs.plan.outputs.validation_tree }}
+          TRUSTED_WORKFLOW_SHA: ${{ needs.plan.outputs.publisher_sha }}
+          SDK_PARENT: ${{ toJSON(needs.sdk-plan.outputs) }}
+        run: |
+          python3 -B - <<'PY'
+          import os
+          from ci.sdk_completion_state import run_family_projection
+          run_family_projection("javascript", os.environ)
+          PY
+
+  sdk-family-native:
+    needs: [plan, sdk-plan, sdk-family-decision]
+    if: >-
+      !inputs.fullReuseAcceptanceOnly && (
+      always() && !cancelled() && needs.sdk-family-decision.result == 'success' &&
+      needs.sdk-family-decision.outputs.mode == 'parallel'
+      )
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      digest: ${{ steps.project.outputs.digest }}
+    steps:
+      - id: checkout-94
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-94.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-94 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-94-retry
+        if: ${{ !cancelled() && steps.checkout-94.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - id: project
+        env:
+          PLAN_ID: ${{ needs.plan.outputs.plan_id }}
+          VALIDATION_COMMIT: ${{ needs.plan.outputs.validation_commit }}
+          VALIDATION_TREE: ${{ needs.plan.outputs.validation_tree }}
+          TRUSTED_WORKFLOW_SHA: ${{ needs.plan.outputs.publisher_sha }}
+          SDK_PARENT: ${{ toJSON(needs.sdk-plan.outputs) }}
+        run: |
+          python3 -B - <<'PY'
+          import os
+          from ci.sdk_completion_state import run_family_projection
+          run_family_projection("native", os.environ)
+          PY
+
+  sdk-family-ios:
+    needs: [plan, sdk-plan, sdk-family-decision]
+    if: >-
+      !inputs.fullReuseAcceptanceOnly && (
+      always() && !cancelled() && needs.sdk-family-decision.result == 'success' &&
+      needs.sdk-family-decision.outputs.mode == 'parallel'
+      )
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      digest: ${{ steps.project.outputs.digest }}
+    steps:
+      - id: checkout-95
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-95.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-95 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-95-retry
+        if: ${{ !cancelled() && steps.checkout-95.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - id: project
+        env:
+          PLAN_ID: ${{ needs.plan.outputs.plan_id }}
+          VALIDATION_COMMIT: ${{ needs.plan.outputs.validation_commit }}
+          VALIDATION_TREE: ${{ needs.plan.outputs.validation_tree }}
+          TRUSTED_WORKFLOW_SHA: ${{ needs.plan.outputs.publisher_sha }}
+          SDK_PARENT: ${{ toJSON(needs.sdk-plan.outputs) }}
+        run: |
+          python3 -B - <<'PY'
+          import os
+          from ci.sdk_completion_state import run_family_projection
+          run_family_projection("ios", os.environ)
+          PY
+
+  sdk-family-core:
+    needs: [plan, sdk-plan, sdk-family-decision]
+    if: >-
+      !inputs.fullReuseAcceptanceOnly && (
+      always() && !cancelled() && needs.sdk-family-decision.result == 'success' &&
+      needs.sdk-family-decision.outputs.mode == 'parallel'
+      )
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      digest: ${{ steps.project.outputs.digest }}
+    steps:
+      - id: checkout-96
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-96.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-96 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-96-retry
+        if: ${{ !cancelled() && steps.checkout-96.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - id: project
+        env:
+          PLAN_ID: ${{ needs.plan.outputs.plan_id }}
+          VALIDATION_COMMIT: ${{ needs.plan.outputs.validation_commit }}
+          VALIDATION_TREE: ${{ needs.plan.outputs.validation_tree }}
+          TRUSTED_WORKFLOW_SHA: ${{ needs.plan.outputs.publisher_sha }}
+          SDK_PARENT: ${{ toJSON(needs.sdk-plan.outputs) }}
+        run: |
+          python3 -B - <<'PY'
+          import os
+          from ci.sdk_completion_state import run_family_projection
+          run_family_projection("core", os.environ)
+          PY
+
+  sdk-family-join:
+    needs: [plan, sdk-plan, sdk-family-decision, sdk-family-javascript, sdk-family-native, sdk-family-ios, sdk-family-core]
+    if: >-
+      !inputs.fullReuseAcceptanceOnly && (
+      always() && !cancelled() && needs.sdk-family-decision.result == 'success' &&
+      needs.sdk-family-decision.outputs.mode == 'parallel'
+      )
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      ios_required: ${{ steps.project.outputs.ios_required }}
+      ios_matrix: ${{ steps.project.outputs.ios_matrix }}
+      native_required: ${{ steps.project.outputs.native_required }}
+      native_matrix: ${{ steps.project.outputs.native_matrix }}
+    steps:
+      - id: checkout-97
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-97.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-97 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-97-retry
+        if: ${{ !cancelled() && steps.checkout-97.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - id: project
+        env:
+          PLAN_ID: ${{ needs.plan.outputs.plan_id }}
+          VALIDATION_COMMIT: ${{ needs.plan.outputs.validation_commit }}
+          VALIDATION_TREE: ${{ needs.plan.outputs.validation_tree }}
+          TRUSTED_WORKFLOW_SHA: ${{ needs.plan.outputs.publisher_sha }}
+          SDK_PARENT: ${{ toJSON(needs.sdk-plan.outputs) }}
+          JAVASCRIPT_STATUS: ${{ needs.sdk-family-javascript.result }}
+          JAVASCRIPT_DIGEST: ${{ needs.sdk-family-javascript.outputs.digest }}
+          NATIVE_STATUS: ${{ needs.sdk-family-native.result }}
+          NATIVE_DIGEST: ${{ needs.sdk-family-native.outputs.digest }}
+          IOS_STATUS: ${{ needs.sdk-family-ios.result }}
+          IOS_DIGEST: ${{ needs.sdk-family-ios.outputs.digest }}
+          CORE_STATUS: ${{ needs.sdk-family-core.result }}
+          CORE_DIGEST: ${{ needs.sdk-family-core.outputs.digest }}
+        run: |
+          python3 -B - <<'PY'
+          import os
+          from ci.sdk_completion_state import run_family_projection
+          run_family_projection("join", os.environ)
+          PY
+
   sdk-workers-1:
     name: sdk-javascript-${{ matrix.phase }}-node
-    needs: [plan, sdk-plan, sdk-inputs]
+    needs: [plan, sdk-family-decision, sdk-plan, sdk-inputs]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
       always() && !cancelled() &&
       needs.plan.result == 'success' &&
+      needs.sdk-family-decision.result == 'success' &&
       needs.sdk-plan.result == 'success' &&
       needs.sdk-inputs.result == 'success' &&
       needs.plan.outputs.event_authorized == 'true' &&
@@ -5524,10 +5812,11 @@ jobs:
 
   sdk-collect-1:
     name: sdk-collect-1
-    needs: [plan, sdk-plan, sdk-workers-1]
+    needs: [plan, sdk-family-decision, sdk-plan, sdk-workers-1]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.sdk-plan.result == 'success' &&
+      always() && needs.sdk-family-decision.result == 'success' &&
+      needs.sdk-plan.result == 'success' &&
       needs.sdk-plan.outputs.sdk_workers_required == 'true'
       )
     runs-on: ubuntu-24.04
@@ -5587,6 +5876,8 @@ jobs:
         with:
           plan-directory: ${{ steps.tooling.outputs.plan-directory }}
           product: sdk
+          # Publish discovery controls only after the fresh iOS binary handoff. No checkpoint is issued here.
+          checkpoint-controls: ${{ github.event_name == 'pull_request' && vars.SDK_FIRST_EXTENSION_SOURCE == format('{0}@{1}', github.event.pull_request.number, github.event.pull_request.head.sha) && !inputs.sdkCheckpoints && needs.sdk-plan.outputs.sdk_state_wave == '3' && needs.sdk-plan.outputs.state_wave == '0' && 'true' || 'false' }}
           sdk-validation-tooling: ${{ steps.tooling.outputs.tooling-policy }}
           sdk-apple-validation-policy: ${{ steps.tooling.outputs.apple-policy }}
           plan-id: ${{ needs.plan.outputs.plan_id }}
@@ -5756,11 +6047,12 @@ jobs:
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
       !inputs.runtimeRecoveryOnly &&
-      always() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.event_authorized == 'true' &&
+      always() && (needs.sdk-plan.result != 'success' || needs.sdk-family-decision.result == 'success') &&
+      needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.event_authorized == 'true' &&
       needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.runtime-continuation.result == 'success'
       )
-    needs: [plan, runtime-continuation, sdk-plan, sdk-collect-1, sdk-collect-2]
+    needs: [plan, sdk-family-decision, runtime-continuation, sdk-plan, sdk-collect-1, sdk-collect-2]
     runs-on: ubuntu-24.04
     outputs:
       artifact_id: ${{ steps.summary.outputs.artifact_id }}
@@ -5843,10 +6135,13 @@ jobs:
 
   sdk-csharp-binary-plan:
     name: sdk-csharp-binary-plan
-    needs: [plan, sdk-plan, sdk-javascript-metadata-result]
+    needs: [plan, sdk-family-decision, sdk-family-join, sdk-plan, sdk-javascript-metadata-result]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.event_authorized == 'true' &&
+      always() && needs.sdk-family-decision.result == 'success' &&
+      (needs.sdk-family-decision.outputs.mode == 'serial' ||
+       needs.sdk-family-decision.outputs.mode == 'parallel' && needs.sdk-family-join.result == 'success') &&
+      needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.event_authorized == 'true' &&
       needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-javascript-metadata-result.result == 'success' &&
       needs.sdk-javascript-metadata-result.outputs.artifact_id != '' &&
@@ -5890,19 +6185,113 @@ jobs:
           trusted-workflow-sha: ${{ needs.plan.outputs.publisher_sha }}
           validation-commit: ${{ needs.plan.outputs.validation_commit }}
           validation-tree: ${{ needs.plan.outputs.validation_tree }}
+      - name: Require the same election on the cumulative parent
+        if: needs.sdk-family-decision.outputs.mode == 'parallel'
+        env:
+          EARLY_MATRIX: ${{ needs.sdk-family-join.outputs.native_matrix }}
+          EARLY_REQUIRED: ${{ needs.sdk-family-join.outputs.native_required }}
+          CURRENT_MATRIX: ${{ steps.capture.outputs.sdk-matrix }}
+          CURRENT_REQUIRED: ${{ steps.capture.outputs.sdk-workers-required }}
+        run: |
+          set -euo pipefail
+          test -n "$EARLY_MATRIX"
+          test "$EARLY_MATRIX" = "$CURRENT_MATRIX"
+          test "$EARLY_REQUIRED" = "$CURRENT_REQUIRED"
 
-  sdk-csharp-binary:
-    name: sdk-csharp-binary-desktop
-    needs: [plan, sdk-plan, sdk-javascript-metadata-result, sdk-csharp-binary-plan, sdk-inputs]
+  sdk-csharp-binary-early:
+    name: sdk-csharp-binary-${{ matrix.target }}
+    needs: [plan, sdk-plan, sdk-inputs, sdk-family-decision, sdk-family-join]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
+      always() && !cancelled() && needs.plan.result == 'success' &&
+      needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' &&
+      needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
+      needs.sdk-family-decision.result == 'success' && needs.sdk-family-decision.outputs.mode == 'parallel' &&
+      needs.sdk-family-join.result == 'success' && needs.sdk-family-join.outputs.native_required == 'true'
+      )
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.sdk-family-join.outputs.native_matrix || '{"include":[]}') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
+    steps:
+      - id: checkout-44
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-44.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-44 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-44-retry
+        if: ${{ !cancelled() && steps.checkout-44.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - uses: codex-agent-labs/codex-agent/.github/actions/restore-reuse-qualification@reuse-authority
+        with:
+          authority-read-token: ${{ secrets.REUSE_AUTHORITY_READ_TOKEN }}
+      - name: Select installed caller Java for SDK tooling
+        if: needs.plan.outputs.tooling_required == 'true'
+        shell: bash
+        run: |
+          test -f "$JAVA_HOME_17_X64/bin/java"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+      - id: tooling
+        if: needs.plan.outputs.tooling_required == 'true'
+        uses: ./.github/actions/capture-sdk-tooling
+        with:
+          plan-id: ${{ needs.plan.outputs.plan_id }}
+          artifact-id: ${{ needs.sdk-plan.outputs.tooling_artifact_id }}
+          artifact-sha256: ${{ needs.sdk-plan.outputs.tooling_artifact_sha256 }}
+          transport-producer: ${{ needs.sdk-plan.outputs.tooling_transport_producer }}
+          trusted-workflow-sha: ${{ needs.plan.outputs.publisher_sha }}
+          trusted-workflow-path: .github/workflows/contract-validation.yml
+          trusted-job-name: product-validation / contract-validation / tooling-attestation
+          policy-revision: ${{ needs.plan.outputs.validation_commit }}
+      - uses: ./.github/actions/sdk-csharp-binary-worker
+        with:
+          sdk-validation-tooling: ${{ steps.tooling.outputs.tooling-policy }}
+          sdk-apple-validation-policy: ${{ steps.tooling.outputs.apple-policy }}
+          plan-id: ${{ needs.plan.outputs.plan_id }}
+          artifact-id: ${{ needs.sdk-plan.outputs.artifact_id }}
+          artifact-sha256: ${{ needs.sdk-plan.outputs.artifact_digest }}
+          state-wave: ${{ needs.sdk-plan.outputs.state_wave }}
+          sdk-state-wave: ${{ needs.sdk-plan.outputs.sdk_state_wave }}
+          trusted-workflow-sha: ${{ needs.plan.outputs.publisher_sha }}
+          sdk-inputs-id: ${{ needs.sdk-inputs.outputs.artifact_id }}
+          sdk-inputs-sha256: ${{ needs.sdk-inputs.outputs.artifact_digest }}
+          tree: ${{ needs.plan.outputs.validation_tree }}
+          build-key: ${{ matrix.buildKey }}
+
+  sdk-csharp-binary:
+    name: sdk-csharp-binary-${{ matrix.target }}
+    needs: [plan, sdk-family-decision, sdk-plan, sdk-javascript-metadata-result, sdk-csharp-binary-plan, sdk-inputs]
+    if: >-
+      !inputs.fullReuseAcceptanceOnly && (
+      always() && needs.sdk-family-decision.result == 'success' && needs.sdk-family-decision.outputs.mode == 'serial' &&
+      needs.plan.outputs.event_authorized == 'true' &&
       needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-csharp-binary-plan.result == 'success' &&
       needs.sdk-csharp-binary-plan.outputs.sdk_workers_required == 'true' &&
       needs.sdk-inputs.result == 'success' &&
       !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
       )
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.sdk-csharp-binary-plan.outputs.sdk_matrix || '{"include":[]}') }}
@@ -5969,7 +6358,7 @@ jobs:
 
   sdk-collect-19:
     name: sdk-collect-19
-    needs: [plan, sdk-plan, sdk-javascript-metadata-result, sdk-csharp-binary-plan, sdk-csharp-binary]
+    needs: [plan, sdk-family-decision, sdk-csharp-binary-early, sdk-plan, sdk-javascript-metadata-result, sdk-csharp-binary-plan, sdk-csharp-binary]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
       always() && needs.plan.outputs.remote_build_authorized == 'true' &&
@@ -6045,7 +6434,7 @@ jobs:
 
   sdk-csharp-binary-result:
     name: sdk-csharp-binary-result
-    needs: [plan, sdk-plan, sdk-javascript-metadata-result, sdk-csharp-binary-plan, sdk-csharp-binary, sdk-collect-19]
+    needs: [plan, sdk-family-decision, sdk-family-join, sdk-csharp-binary-early, sdk-plan, sdk-javascript-metadata-result, sdk-csharp-binary-plan, sdk-csharp-binary, sdk-collect-19]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
@@ -6472,10 +6861,13 @@ jobs:
           PY
 
   sdk-ios-package-plan:
-    needs: [plan, sdk-plan, sdk-native-packages]
+    needs: [plan, sdk-family-decision, sdk-family-join, sdk-plan, sdk-native-packages]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.event_authorized == 'true' &&
+      always() && needs.sdk-family-decision.result == 'success' &&
+      (needs.sdk-family-decision.outputs.mode == 'serial' ||
+       needs.sdk-family-decision.outputs.mode == 'parallel' && needs.sdk-family-join.result == 'success') &&
+      needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.event_authorized == 'true' &&
       needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-native-packages.result == 'success' &&
       needs.sdk-native-packages.outputs.artifact_id != '' &&
@@ -6519,18 +6911,117 @@ jobs:
           trusted-workflow-sha: ${{ needs.plan.outputs.publisher_sha }}
           validation-commit: ${{ needs.plan.outputs.validation_commit }}
           validation-tree: ${{ needs.plan.outputs.validation_tree }}
+      - name: Require the same election on the cumulative parent
+        if: needs.sdk-family-decision.outputs.mode == 'parallel'
+        env:
+          EARLY_MATRIX: ${{ needs.sdk-family-join.outputs.ios_matrix }}
+          EARLY_REQUIRED: ${{ needs.sdk-family-join.outputs.ios_required }}
+          CURRENT_MATRIX: ${{ steps.capture.outputs.sdk-matrix }}
+          CURRENT_REQUIRED: ${{ steps.capture.outputs.sdk-workers-required }}
+        run: |
+          set -euo pipefail
+          test -n "$EARLY_MATRIX"
+          test "$EARLY_MATRIX" = "$CURRENT_MATRIX"
+          test "$EARLY_REQUIRED" = "$CURRENT_REQUIRED"
 
-  sdk-ios-package:
-    name: sdk-sdk-ios-package-ios
-    needs: [plan, sdk-plan, sdk-native-packages, sdk-ios-package-plan, sdk-inputs]
+  sdk-ios-package-early:
+    name: sdk-sdk-ios-package-${{ matrix.target }}
+    needs: [plan, sdk-plan, sdk-inputs, sdk-family-decision, sdk-family-join]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
+      always() && !cancelled() && needs.plan.result == 'success' &&
+      needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' &&
+      needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
+      needs.sdk-family-decision.result == 'success' && needs.sdk-family-decision.outputs.mode == 'parallel' &&
+      needs.sdk-family-join.result == 'success' && needs.sdk-family-join.outputs.ios_required == 'true'
+      )
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.sdk-family-join.outputs.ios_matrix || '{"include":[]}') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
+    steps:
+      - id: checkout-53
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - name: Wait before retrying a checkout lost to the runner network
+        if: ${{ !cancelled() && steps.checkout-53.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo 'checkout-retry: checkout-53 failed; retrying in 120s'
+          sleep 120
+      - id: checkout-53-retry
+        if: ${{ !cancelled() && steps.checkout-53.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.validation_commit }}
+      - uses: codex-agent-labs/codex-agent/.github/actions/restore-reuse-qualification@reuse-authority
+        with:
+          authority-read-token: ${{ secrets.REUSE_AUTHORITY_READ_TOKEN }}
+      - name: Select installed caller Java for SDK tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          source ci/select_caller_java.sh
+          java_binary=java
+          if [ "$RUNNER_OS" = Windows ]; then java_binary=java.exe; fi
+          test -f "$selected_java_home/bin/$java_binary"
+          echo "JAVA_HOME=$selected_java_home" >> "$GITHUB_ENV"
+      - id: tooling
+        uses: ./.github/actions/capture-sdk-tooling
+        with:
+          plan-id: ${{ needs.plan.outputs.plan_id }}
+          artifact-id: ${{ needs.sdk-plan.outputs.tooling_artifact_id }}
+          artifact-sha256: ${{ needs.sdk-plan.outputs.tooling_artifact_sha256 }}
+          transport-producer: ${{ needs.sdk-plan.outputs.tooling_transport_producer }}
+          trusted-workflow-sha: ${{ needs.plan.outputs.publisher_sha }}
+          trusted-workflow-path: .github/workflows/contract-validation.yml
+          trusted-job-name: product-validation / contract-validation / tooling-attestation
+          policy-revision: ${{ needs.plan.outputs.validation_commit }}
+      - uses: ./.github/actions/sdk-ios-package-worker
+        with:
+          component: ${{ matrix.component }}
+          developer-directory: /Applications/Xcode_26.6.app/Contents/Developer
+          policy-revision: ${{ needs.plan.outputs.validation_commit }}
+          plan-id: ${{ needs.plan.outputs.plan_id }}
+          artifact-id: ${{ needs.sdk-plan.outputs.artifact_id }}
+          artifact-sha256: ${{ needs.sdk-plan.outputs.artifact_digest }}
+          state-wave: ${{ needs.sdk-plan.outputs.state_wave }}
+          sdk-state-wave: ${{ needs.sdk-plan.outputs.sdk_state_wave }}
+          sdk-validation-tooling: ${{ steps.tooling.outputs.tooling-policy }}
+          sdk-apple-validation-policy: ${{ steps.tooling.outputs.apple-policy }}
+          trusted-workflow-sha: ${{ needs.plan.outputs.publisher_sha }}
+          build-key: ${{ matrix.buildKey }}
+          tree: ${{ needs.plan.outputs.validation_tree }}
+          sdk-inputs-id: ${{ needs.sdk-inputs.outputs.artifact_id }}
+          sdk-inputs-sha256: ${{ needs.sdk-inputs.outputs.artifact_digest }}
+
+  sdk-ios-package:
+    name: sdk-sdk-ios-package-${{ matrix.target }}
+    needs: [plan, sdk-family-decision, sdk-plan, sdk-native-packages, sdk-ios-package-plan, sdk-inputs]
+    if: >-
+      !inputs.fullReuseAcceptanceOnly && (
+      always() && needs.sdk-family-decision.result == 'success' && needs.sdk-family-decision.outputs.mode == 'serial' &&
+      needs.plan.outputs.event_authorized == 'true' &&
       needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-ios-package-plan.result == 'success' &&
       needs.sdk-ios-package-plan.outputs.sdk_workers_required == 'true' &&
       !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
       )
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.sdk-ios-package-plan.outputs.sdk_matrix || '{"include":[]}') }}
@@ -6602,7 +7093,7 @@ jobs:
 
   sdk-collect-5:
     name: sdk-collect-5
-    needs: [plan, sdk-plan, sdk-native-packages, sdk-ios-package-plan, sdk-ios-package]
+    needs: [plan, sdk-family-decision, sdk-ios-package-early, sdk-plan, sdk-native-packages, sdk-ios-package-plan, sdk-ios-package]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
       always() && needs.plan.outputs.event_authorized == 'true' &&
@@ -6640,14 +7131,14 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           ref: ${{ needs.plan.outputs.validation_commit }}
-      - if: needs.sdk-ios-package.result != 'success'
+      - if: needs.sdk-ios-package.result != 'success' && needs.sdk-ios-package-early.result != 'success'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           artifact-ids: ${{ needs.plan.outputs.plan_control_id }}
           path: build/failure-plan
           merge-multiple: true
       - id: failed
-        if: needs.sdk-ios-package.result != 'success'
+        if: needs.sdk-ios-package.result != 'success' && needs.sdk-ios-package-early.result != 'success'
         env:
           SDK_MATRIX: ${{ needs.sdk-ios-package-plan.outputs.sdk_matrix }}
           TRUSTED_WORKFLOW_SHA: ${{ needs.plan.outputs.publisher_sha }}
@@ -6742,7 +7233,7 @@ jobs:
       always() && !cancelled() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' &&
       needs.plan.outputs.remote_build_authorized == 'true'
       )
-    needs: [plan, sdk-plan, sdk-native-packages, sdk-ios-package-plan, sdk-ios-package, sdk-collect-5]
+    needs: [plan, sdk-family-decision, sdk-family-join, sdk-ios-package-early, sdk-plan, sdk-native-packages, sdk-ios-package-plan, sdk-ios-package, sdk-collect-5]
     runs-on: ubuntu-24.04
     outputs:
       sdk_matrix: ${{ steps.capture.outputs.sdk-matrix }}

@@ -112,7 +112,7 @@ class SdkIosPackageWorkflowWiringTest(unittest.TestCase):
         self.assertNotIn("capture-sdk-tooling", planned)
 
         worker = self.job("sdk-ios-package")
-        self.assertIn("name: sdk-sdk-ios-package-ios", worker)
+        self.assertIn("name: sdk-sdk-ios-package-${{ matrix.target }}", worker)
         self.assertIn("fail-fast: false", worker)
         self.assertIn("runs-on: ${{ matrix.runner }}", worker)
         self.assertIn("uses: ./.github/actions/sdk-ios-package-worker", worker)

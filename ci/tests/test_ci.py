@@ -508,7 +508,7 @@ class RunLaneContractTest(unittest.TestCase):
         self.assertIn('ref: ${{ inputs.validationCommit }}', workflow)
         self.assertIn('persist-credentials: false', workflow)
         self.assertIn('fetch-depth: 0', workflow)
-        self.assertIn('python-version: "3.11"', workflow)
+        self.assertIn('python-version: "3.11.17"', workflow)
         self.assertLess(workflow.index('pip install build==1.3.0 setuptools==80.9.0 wheel==0.45.1'),
                         workflow.index('discover -s codex-agent-bindings/python/tests'))
         self.assertLess(workflow.index('command -v cmake'), workflow.index('discover -s codex-agent-bindings/cpp/tools/tests'))

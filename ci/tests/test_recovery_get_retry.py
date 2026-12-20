@@ -203,6 +203,31 @@ class RecoveryGetRetryTest(unittest.TestCase):
         self.assertEqual(3, log.count('github-api-rate-limit: waiting'))
         self.assertIn('(wait 3/3, reset not advanced)', log)
 
+    def test_primary_429_at_cap_does_not_restart_as_a_secondary_limit(self):
+        def limit():
+            error = self.exhausted(1120)
+            error.code = 429
+            return error
+        result, calls, sleeps, _ = self.clocked([limit() for _ in range(4)] + ["unexpected"])
+        self.assertIsInstance(result, urllib.error.HTTPError)
+        self.assertEqual((4, [125, 20, 20]), (calls.call_count, sleeps))
+
+    def test_repeated_reset_does_not_undercut_retry_after(self):
+        result, _, sleeps, _ = self.clocked([self.exhausted(1120),
+            self.exhausted(1120, **{'retry-after': '90'}), "ok"])
+        self.assertEqual("ok", result)
+        self.assertEqual([125, 90], sleeps)
+
+    def test_total_rate_limit_wait_per_call_is_bounded(self):
+        # D22: a full window wait (3600 s) is admitted; another full window after it is refused.
+        result, operation, sleeps, log = self.clocked(
+            [self.exhausted(4600), self.exhausted(8200), {'id': 1}], jitter=0.0)
+        self.assertIsInstance(result, urllib.error.HTTPError)
+        self.assertEqual(2, operation.call_count)
+        self.assertEqual([3605.0], sleeps)
+        self.assertEqual(1, log.count('github-api-rate-limit: waiting'))
+        self.assertLessEqual(sum(sleeps), recovery._RATE_LIMIT_TOTAL_WAIT)
+
     def test_non_rate_limit_403_still_raises_immediately_even_after_a_wait(self):
         denied = urllib.error.HTTPError('https://api.github.com/repos/a/b/actions/runs/1', 403, 'denied',
                                         {'x-ratelimit-remaining': '4000'}, None)
@@ -251,7 +276,8 @@ class RecoveryGetRetryTest(unittest.TestCase):
                                       dict(headers, **{'retry-after': '200'}), None)
         self.addCleanup(error.close)
         with mock.patch.object(recovery.time, 'time', return_value=1000):
-            self.assertEqual(202, recovery._primary_rate_limit_delay(error))
+            with mock.patch.object(recovery, '_uniform', return_value=0):
+                self.assertEqual(205, recovery._RateLimitBudget().delay(error))
 
     def test_failed_original_transfer_reports_identity_without_retry_or_admission(self):
         digest = "sha256:" + "a" * 64

@@ -546,6 +546,48 @@ class StrictOnlineSeedTest(unittest.TestCase):
                 error = raised
         return calls, scripts, [call.args[0] for call in sleep.call_args_list], error, stderr.getvalue(), destination
 
+    def test_seed_log_replacement_is_terminal_before_read_or_rotation(self):
+        for offline in (False, True):
+            with self.subTest(offline=offline), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp).resolve()
+                other = folder / 'other'
+                other.write_text('FAILURE: Build failed\nNo cached version of a:b:1 available for offline mode.')
+                def swap(argv, *, stdout, **kwargs):
+                    log = Path(stdout.name)
+                    log.unlink()
+                    log.symlink_to(other)
+                    return subprocess.CompletedProcess(argv, 1)
+                with patch.object(bootstrap.subprocess, 'run', side_effect=swap) as run, \
+                        patch.object(bootstrap.time, 'sleep') as sleep, \
+                        patch.object(bootstrap.os, 'link') as link, self.assertRaisesRegex(ValueError, 'seed log'):
+                    bootstrap.run_strict_online_seed(['gradlew', 'resolveSdkBuildDependencies',
+                        '--dependency-verification=strict'], cwd=folder, destination=folder,
+                        environment={'CODEX_SDK_MODULE_CACHE_RESTORED': str(offline).lower()}, failure='seed')
+                sleep.assert_not_called()
+                link.assert_not_called()
+                run.assert_called_once()
+
+    def test_rotation_rechecks_the_log_after_retry_sleep(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            other = folder / 'other'
+            other.write_bytes(b'untouched')
+
+            def replace_during_sleep(delay):
+                path = folder / 'gradle.log'
+                path.unlink()
+                path.symlink_to(other)
+
+            with patch.object(bootstrap.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)) as run, \
+                    patch.object(bootstrap.time, 'sleep', side_effect=replace_during_sleep) as sleep, \
+                    self.assertRaisesRegex(ValueError, 'seed log'):
+                bootstrap.run_strict_online_seed(['gradlew', '--dependency-verification=strict'],
+                    cwd=folder, destination=folder, environment={}, failure='seed')
+            run.assert_called_once()
+            sleep.assert_called_once()
+            self.assertEqual(b'untouched', other.read_bytes())
+            self.assertFalse((folder / 'gradle-attempt-1.log').exists())
+
     def test_seed_reads_the_offline_products_repositories_never_a_mirror(self):
         calls, scripts, delays, error, _, _ = self.run_seed(['ok'])
         self.assertIsNone(error)

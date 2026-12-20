@@ -1246,16 +1246,21 @@ def issue_extension(spec, work, *, root, revision, frozen, token, _checkpoint=No
 
 
 def prepare_collected_extension(policy, source, references, controls, originals, *,
-                                root, frozen, parent_sdk, previous_sdk, _checkpoint=None):
+                                root, frozen, parent_sdk, previous_sdk, _checkpoint=None, first_extension=False):
     """Derive selected/context/receipt inventories without fixed phase counts.
 
     Policy and original locators are explicit review inputs, never inferred trust.
     No source discovery, artifact download, proof signing or policy update occurs.
+    A first extension has only the schema-one parent. It cannot inherit any
+    incremental qualification or receipt hint from another completion.
     """
     from products.restore import object_relative_path
     from runtime_reference_transport import validate_references
+    if type(first_extension) is not bool or first_extension and (previous_sdk is not None or _checkpoint is not None):
+        raise ValueError("First extension requires an explicit request without an incremental predecessor")
+    reuse = _checkpoint is None and not first_extension
     require_exact_keys(policy, {"parent", "parentProofSha256", "contractControls", "contractFiles"}
-        | ({"reuseCompletion", "reuseCompletionProofSha256"} if _checkpoint is None else set()),
+        | ({"reuseCompletion", "reuseCompletionProofSha256"} if reuse else set()),
         "Recipe preparation policy")
     if (parent_sdk["spec"].get("schemaVersion") != 1
             or sha256_bytes(canonical_json_bytes(parent_sdk["proof"])) != policy["parentProofSha256"]):
@@ -1302,7 +1307,7 @@ def prepare_collected_extension(policy, source, references, controls, originals,
             receipt = matches[0][1]
             obj = prefix + "original-objects/" + object_relative_path(phase["buildKey"], phase["receiptSha256"])
             declaration = inventory.get(obj)
-            if declaration is None:
+            if declaration is None and not first_extension:
                 if previous_objects is None:
                     previous_objects = _inherited_receipt_objects({**policy, "source": source}, previous_sdk,
                         _checkpoint=_checkpoint)
@@ -1332,7 +1337,8 @@ def prepare_collected_extension(policy, source, references, controls, originals,
     request, admitted, receipts = validate_controls(spec, retained, base)
     revision = _inventory_revision(spec, root)
     validate_current(request, admitted, receipts, root=root, revision=revision, original_revision=revision)
-    qualified = _qualified_members(spec, previous_sdk, admitted, receipts, root=root, _checkpoint=_checkpoint)
+    qualified = {} if first_extension else _qualified_members(
+        spec, previous_sdk, admitted, receipts, root=root, _checkpoint=_checkpoint)
     if not inherited_receipts <= set(qualified):
         raise ValueError("Inherited receipt lacks exact native object qualification")
     # Detach review outputs from caller-owned dictionaries; no live capability is returned.

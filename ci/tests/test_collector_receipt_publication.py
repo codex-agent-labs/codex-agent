@@ -136,6 +136,48 @@ class CollectorReceiptPublicationTest(unittest.TestCase):
 
 
 class CollectorAdvancePublicationTest(unittest.TestCase):
+    def test_first_extension_publishes_only_on_opted_in_fresh_javascript_wave(self):
+        import subprocess
+        from ci.tests.test_sdk_recovery_wiring import EXPRESSION, ROOT, evaluate, load_documents
+        top, action = load_documents([ROOT / '.github/workflows/product-validation.yml',
+                                      ROOT / '.github/actions/collect-runtime-wave/action.yml'])
+        job = top['jobs']['sdk-collect-1']
+        call = next(step['with'] for step in job['steps'] if step.get('id') == 'collect')
+        self.assertIn('checkpoint-controls', call)
+        choice = EXPRESSION.fullmatch(call['checkpoint-controls']).group(1)
+        steps = {step.get('id'): step for step in action['runs']['steps']}
+        head = "b" * 40
+        source = "40@" + head
+        for pin, event, checkpoints, sdk_wave, state, expected in (
+                ("", "pull_request", False, "3", "0", "false"),
+                (source, "pull_request", False, "3", "0", "true"),
+                ("41@" + head, "pull_request", False, "3", "0", "false"),
+                ("40@" + "a" * 40, "pull_request", False, "3", "0", "false"),
+                (source, "merge_group", False, "3", "0", "false"),
+                (source, "pull_request", True, "3", "0", "false"),
+                (source, "pull_request", False, "", "0", "false"),
+                (source, "pull_request", False, "3", "5", "false")):
+            actual = evaluate(choice, {
+                "vars": {"SDK_FIRST_EXTENSION_SOURCE": pin, "SDK_FIRST_EXTENSION_ENABLED": "true"},
+                "github": {"event_name": event, "event": {"pull_request": {"number": 40, "head": {"sha": head}}}},
+                "inputs": {"sdkCheckpoints": checkpoints},
+                "needs": {"sdk-plan": {"outputs": {"sdk_state_wave": sdk_wave, "state_wave": state}}}})
+            self.assertEqual(expected, actual)
+        for wave, controls, success in ((call['wave'], 'true', True), ('1', 'false', True), ('2', 'true', False)):
+            active = success and controls == 'true'
+            for failed in ('true', 'false'):
+                self.assertEqual(active and failed == 'false', evaluate(steps['controls']['if'], {
+                    'inputs': {'checkpoint-controls': controls, 'product': call['product'],
+                               'sdk-family': call.get('sdk-family', ''), 'wave': wave},
+                    'steps': {'collect': {'outputs': {'wave_failed': failed}}}}))
+            env = dict(WAVE=wave, PRODUCT=call['product'], SDK_FAMILY='', CHECKPOINT_CONTROLS=controls,
+                       COLLECT_INPUT_ROOT='/tmp/input', TRUSTED_WORKFLOW_SHA='a' * 40,
+                       GITHUB_OUTPUT=os.devnull, GITHUB_JOB='sdk-collect-1', SDK_STATE_WAVE='3', STATE_WAVE='0')
+            script = 'python3() { echo "$@"; }\n' + steps['collect']['with']['script']
+            result = subprocess.run(['bash', '-c', script], env=env, capture_output=True, text=True)
+            self.assertEqual(success, result.returncode == 0, result.stderr)
+            self.assertEqual(active, '--checkpoint-controls' in result.stdout.split())
+
     def test_cli_choice_reaches_the_shared_advancer(self):
         import sdk_workflow as workflow
         import tempfile

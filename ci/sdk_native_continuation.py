@@ -260,18 +260,52 @@ def _after_lost_runners(needs, name, workers):
     return workers
 
 
-def select_native_state(needs, *, stage):
+# Only these serial edges cross otherwise independent SDK families. The parallel
+# caller must join and verify all families before completion. Serial is the default.
+_PARALLEL_PARENT = {
+    "csharp-binary": "sdk-plan", "ios-package": "sdk-plan", "core-binary": "sdk-plan",
+    "validation": "sdk-native-packages", "ios-validation": "sdk-ios-packages",
+}
+
+
+def select_native_state(needs, *, stage, parallel=False):
     """Return a collected locator or the exact unchanged parent after final gates.
 
     Preparation is independent of package misses. Its original locator tuple is
     forwarded separately by the workflow and is never reconstructed here.
     """
-    if type(stage) is not str or stage not in _STAGES:
+    if type(parallel) is not bool or type(stage) is not str or stage not in _STAGES:
         raise ValueError("Unknown native continuation stage")
     require_object(needs, "Native continuation needs")
     parent_name, election_name, workers_name, collector_name, wave = _STAGES[stage]
+    if parallel and stage in _PARALLEL_PARENT:
+        if parent_name == election_name:
+            election_name = _PARALLEL_PARENT[stage]
+        parent_name = _PARALLEL_PARENT[stage]
     parent, election, workers, collector = (_job(needs, name) for name in
         (parent_name, election_name, workers_name, collector_name))
+    if stage in ("csharp-binary", "ios-package") and (
+            "sdk-family-decision" in needs or workers_name + "-early" in needs or "sdk-family-join" in needs):
+        decision = _job(needs, "sdk-family-decision")
+        joined = _job(needs, "sdk-family-join")
+        early = _job(needs, workers_name + "-early")
+        mode = decision["outputs"].get("mode")
+        if decision["result"] == "skipped" and not mode and not _locator(parent["outputs"])["artifact_id"]:
+            # No SDK handoff. The ordinary empty-parent check below still
+            # requires every election, worker and collector to be skipped.
+            mode = "serial"
+        elif decision["result"] != "success" or mode not in ("serial", "parallel"):
+            raise ValueError("Missing SDK family decision")
+        if mode == "parallel":
+            prefix = "native" if stage == "csharp-binary" else "ios"
+            if (joined["result"] != "success" or workers["result"] != "skipped"
+                    or not election["outputs"].get("sdk_matrix")
+                    or election["outputs"]["sdk_matrix"] != joined["outputs"].get(prefix + "_matrix")
+                    or election["outputs"].get("sdk_workers_required") != joined["outputs"].get(prefix + "_required")):
+                raise ValueError("SDK family result differs from the original early election")
+            workers = early
+        elif early["result"] != "skipped" or joined["result"] != "skipped":
+            raise ValueError("Unexpected SDK family result during serial execution")
     if parent["result"] != "success":
         raise ValueError("Native predecessor gate failed")
     state = _locator(parent["outputs"])

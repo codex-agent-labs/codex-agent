@@ -157,9 +157,13 @@ class ReferenceDownloadTest(unittest.TestCase):
                     raise urllib.error.HTTPError(request.full_url, 403, 'limited',
                         headers, io.BytesIO(b'private body secret'))
                 return opener.open(request, timeout)
+            import product_reuse
+            def uniform(low, high):
+                return 7.0 if (low, high) == product_reuse._RATE_LIMIT_JITTER else 15.0
             with mock.patch.object(transport.urllib.request, 'build_opener') as factory, \
-                    mock.patch.object(transport.time, 'time', return_value=1000), \
+                    mock.patch.object(transport.time, 'time', side_effect=[1000, 1132, 1147, 1162]), \
                     mock.patch.object(transport.time, 'sleep') as sleep, \
+                    mock.patch.object(product_reuse, '_uniform', side_effect=uniform), \
                     mock.patch.object(sys, 'stderr', new_callable=io.StringIO) as log:
                 factory.return_value.open.side_effect = open_range
                 stream = transport._Archive(artifact, 'secret')
@@ -169,17 +173,46 @@ class ReferenceDownloadTest(unittest.TestCase):
                     self.assertEqual(0, stream.tell())
                 else:
                     self.assertEqual(raw, stream.read(len(raw)))
-                self.assertEqual(2, len(requests))
-                self.assertEqual(requests[0].full_url, requests[1].full_url)
-                self.assertEqual(requests[0].headers, requests[1].headers)
-                sleep.assert_called_once_with(122)
+                # D20: the shared budget. Reset + margin + jitter, then the stale-reset backoff, at most
+                # _RATE_LIMIT_WAITS waits per range. Every retry is the same authenticated range.
+                waits = product_reuse._RATE_LIMIT_WAITS if repeated else 1
+                self.assertEqual(waits + 1, len(requests))
+                self.assertTrue(all(request.full_url == requests[0].full_url for request in requests))
+                self.assertTrue(all(request.headers == requests[0].headers for request in requests))
+                self.assertEqual([mock.call(132.0)] + [mock.call(15.0)] * (waits - 1), sleep.call_args_list)
                 self.assertNotIn('secret', log.getvalue())
                 self.assertNotIn('private body', log.getvalue())
                 self.assertNotIn(artifact['archive_download_url'], log.getvalue())
                 diagnostics = [json.loads(line.removeprefix('github-api-error '))
-                               for line in log.getvalue().splitlines()]
+                               for line in log.getvalue().splitlines() if line.startswith('github-api-error ')]
                 self.assertEqual([{'status': 403, 'messageKind': 'unclassified',
-                    'rateLimit': {name: int(value) for name, value in headers.items()}}], diagnostics)
+                    'rateLimit': {name: int(value) for name, value in headers.items()}}] * waits, diagnostics)
+
+    def test_network_failure_does_not_spend_quota_budget_or_change_range(self):
+        from ci.tests.test_runtime_reference_transport import RangeOpener
+        from products.inventory import sha256_bytes
+        import product_reuse
+        raw = b'original'
+        url = 'https://api.github.com/repos/codex-agent-labs/codex-agent/actions/artifacts/1/zip'
+        artifact = dict(id=1, size_in_bytes=len(raw), digest=sha256_bytes(raw), archive_download_url=url)
+        headers = {'x-ratelimit-limit': '1', 'x-ratelimit-remaining': '0',
+                   'x-ratelimit-used': '1', 'x-ratelimit-reset': '1120'}
+        sequence = [403, 503, 403, 429, 502]
+        requests = []
+        def read(request, timeout):
+            requests.append((request.full_url, request.headers))
+            if sequence:
+                code = sequence.pop(0)
+                raise urllib.error.HTTPError(url, code, 'limited', headers if code == 403 else {}, io.BytesIO())
+            return RangeOpener({1: raw}).open(request, timeout)
+        with mock.patch.object(transport.urllib.request, 'build_opener') as factory, \
+                mock.patch.object(transport.time, 'time', side_effect=[1000, 1126]), \
+                mock.patch.object(transport.time, 'sleep') as sleep, \
+                mock.patch.object(product_reuse, '_uniform', side_effect=lambda lo, hi: lo):
+            factory.return_value.open.side_effect = read
+            self.assertEqual(raw, transport._Archive(artifact, 'token').read(len(raw)))
+        self.assertEqual([mock.call(s) for s in (125, 1, 15, 60, 2)], sleep.call_args_list)
+        self.assertEqual([requests[0]] * 6, requests)
 
     def test_secondary_limit_backs_off_on_the_same_range_and_is_bounded(self):
         # S50: a 429 on an archive range (API or signed transport host) raised at once.

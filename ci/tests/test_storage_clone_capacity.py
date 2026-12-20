@@ -573,7 +573,7 @@ class HeadroomTest(unittest.TestCase):
 
     def test_hosted_macos_reclaim_is_staged_and_keeps_android_and_the_pinned_and_default_xcode(self):
         hosted = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "macOS", "RUNNER_ENVIRONMENT": "github-hosted"}
-        ios_jobs = {"sdk-ios-package", "sdk-ios-validation", "sdk-ios-metadata",
+        ios_jobs = {"sdk-ios-package", "sdk-ios-package-early", "sdk-ios-validation", "sdk-ios-metadata",
                     "sdk-ios-validation-retry-1", "sdk-ios-validation-retry-2",
                     "sdk-ios-metadata-retry-1", "sdk-ios-metadata-retry-2"}
         self.assertEqual(ios_jobs, set(transport._MACOS_IOS_JOBS))
