@@ -131,7 +131,8 @@ class NativeMergeTest(unittest.TestCase):
         if change=='window':artifact['created_at']='2026-11-01T09:59:00Z'
         if change=='size':artifact['size_in_bytes']=1024*1024+1
         job='product-validation / retained-native-source / retained-native-linux-x64'
-        observed=dict(run=dict(id=21,head_sha='9'*40,status='in_progress'),jobs=[dict(id=5,name=job,
+        observed=dict(run=dict(id=21,head_sha='9'*40,status='in_progress',run_attempt=2,
+            run_started_at='2026-11-01T09:00:00Z'),jobs=[dict(id=5,name=job,run_id=21,run_attempt=2,head_sha='9'*40,
             status='completed',conclusion='success',started_at='2026-11-01T10:00:00Z',completed_at='2026-11-01T10:05:00Z')])
         @contextmanager
         def authority(args):

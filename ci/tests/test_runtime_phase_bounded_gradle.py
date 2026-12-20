@@ -378,6 +378,16 @@ A problem occurred configuring project ':build-logic'.
         for kind in ("files", "dependencies", "artifacts"):
             self.assertIn(f"Could not resolve all {kind} for configuration", reuse._TRANSIENT_RESOLUTION_MARKERS)
 
+    def test_windows_mirror_passes_the_init_script_to_gradle_after_the_wrapper_jar(self):
+        command = reuse._runtime_worker_command(Path("gradlew.bat"), {},
+            {"JAVA_HOME": r"C:\Java", "CODEX_AGENT_VERIFIED_DEPENDENCY_FETCH": "true"},
+            init_script="native.init.gradle", platform_name="nt")
+        with tempfile.TemporaryDirectory() as temporary:
+            mirrored = reuse._with_maven_central_mirror(command, temporary)
+            self.assertEqual(command[:6], mirrored[:6])
+            self.assertEqual(["-I", str(Path(temporary) / "maven-central-mirror.init.gradle")], mirrored[6:8])
+            self.assertEqual(command[6:], mirrored[8:])
+
     def test_the_mirror_init_redirects_only_maven_central_and_only_for_a_strictly_verified_fetch(self):
         command = ["gradlew", "--dependency-verification=strict", "--no-daemon", "-p", "runtime", "ciProductPhase"]
         with tempfile.TemporaryDirectory() as temporary:

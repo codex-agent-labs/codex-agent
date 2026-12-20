@@ -12,10 +12,10 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 
 if __package__:
-    import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import product_reuse
@@ -289,6 +289,9 @@ def _run_retained_installed_consumer(state, *, lane, plan_path, repository_root,
         if not legacy_android_projection:
             script, template_unchanged = _installed_template(root, private, task, state.expected_fixed["versions"])
             command.extend(["--offline", "--init-script", str(script)])
+        else:
+            command[:0] = [sys.executable, "-B", str(root / ".github/actions/run-ci-lane/gradle_retry.py"),
+                           "--prefetch-on-refusal"]
         command.append("-PcodexAgent.mavenRepositoryDirectory=" + str(maven))
         environment = {key: value for key, value in environ.items()
                        if key not in {"GITHUB_TOKEN", "GH_TOKEN", "REUSE_AUTHORITY_READ_TOKEN",

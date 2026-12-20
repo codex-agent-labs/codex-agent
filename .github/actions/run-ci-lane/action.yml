@@ -411,7 +411,7 @@ runs:
         mode=production
         [ "$FULL_REUSED" != true ] || mode=full
         evidence="$GITHUB_WORKSPACE/build/ci/reuse/$mode/payload/codex-agent-runtime-ios/build/apple-slice-exports"
-        python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew --stacktrace -PcodexAgent.candidateCommit="$VALIDATION_COMMIT" \
+        python3 -B .github/actions/run-ci-lane/gradle_retry.py --prefetch-on-refusal ./gradlew --stacktrace -PcodexAgent.candidateCommit="$VALIDATION_COMMIT" \
           "-P$property=$evidence" ":codex-agent-runtime-ios:$task"
     - id: upload-artifact-1
       name: Transport selected production reuse to downstream jobs

@@ -171,7 +171,7 @@ class RuntimeMutationPreflightTest(unittest.TestCase):
         import products.toolchain_capture_bootstrap
         import runtime_native_phase
         command_builder = product_reuse._runtime_worker_command
-        for mode in ('profile-mismatch', 'process-failure', 'input-mutation', 'success'):
+        for mode in ('profile-mismatch', 'process-failure', 'input-mutation', 'success', 'refusal', 'started'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
                 destination = Path(temporary).resolve() / 'worker'
                 context = dict(sourceCommit='a'*40, sourceTree='b'*40, workflowEventCommit='c'*40,
@@ -207,6 +207,19 @@ class RuntimeMutationPreflightTest(unittest.TestCase):
                     if mode == 'profile-mismatch':
                         raise ValueError('actual tool mismatch')
                 def process(command, **kwargs):
+                    if mode in ('refusal', 'started') and 'refused' not in calls:
+                        calls.append('refused')
+                        if mode == 'started':
+                            kwargs['stdout'].write(b'> Task :ciProductPhase\n')
+                        kwargs['stdout'].write(b"FAILURE: Build failed\nCould not resolve all files for configuration.\n"
+                            b"Could not GET 'https://repo.maven.apache.org/maven2/a'. Received status code 429")
+                        return SimpleNamespace(returncode=1)
+                    if '--dry-run' in command:
+                        self.assertEqual('refusal', mode)
+                        self.assertIn('--dependency-verification=strict', command)
+                        self.assertIn('-Dhttps.proxyHost=127.0.0.1', command)
+                        calls.append('prefetch')
+                        return SimpleNamespace(returncode=0)
                     calls.append('execute')
                     self.assertEqual('C:\\Java17\\bin\\java.exe', command[0])
                     self.assertIn('ciProductPhase', command)
@@ -229,7 +242,7 @@ class RuntimeMutationPreflightTest(unittest.TestCase):
                 stack.enter_context(patch.object(fixture,'prepare_windows_source',side_effect=source))
                 capture = stack.enter_context(patch.object(fixture,'prepare_windows_binary',side_effect=binary))
                 stack.enter_context(patch.object(fixture,'_runtime_worker_environment',return_value=(
-                    dict(JAVA_HOME='C:\\Java17',GH_TOKEN='ambient',GITHUB_TOKEN='ambient',
+                    dict(CODEX_AGENT_VERIFIED_DEPENDENCY_FETCH='true',JAVA_HOME='C:\\Java17',GH_TOKEN='ambient',GITHUB_TOKEN='ambient',
                          GITHUB_ACTIONS='true'),Path('C:/fixture/gradlew.bat'))))
                 stack.enter_context(patch.dict(os.environ, GITHUB_ACTIONS='true'))
                 stack.enter_context(patch.object(fixture,'_provision_runtime_native_toolchain',side_effect=provision))
@@ -246,9 +259,16 @@ class RuntimeMutationPreflightTest(unittest.TestCase):
                     side_effect=lambda url,path,digest,unused:path.write_bytes(b'zip')))
                 execute = stack.enter_context(patch.object(fixture.subprocess,'run',side_effect=process))
                 writer = stack.enter_context(patch.object(products.receipt,'write_phase_receipt',side_effect=receipt))
-                if mode == 'success':
+                from contextlib import nullcontext
+                stack.enter_context(patch('products.gradle_bootstrap._seed_route',
+                    return_value=nullcontext(['-Dhttps.proxyHost=127.0.0.1'])))
+                if mode in ('success', 'refusal'):
                     fixture.hosted_windows_binary(destination, Path(temporary))
-                    self.assertEqual(['profile','contract','execute','receipt'],calls)
+                    preparation = ['refused', 'prefetch'] if mode == 'refusal' else []
+                    self.assertEqual(['profile','contract', *preparation, 'execute','receipt'],calls)
+                    elected = json.loads((destination / 'binary-election.json').read_bytes())['command']
+                    self.assertEqual(elected, json.loads((destination / 'binary-execution.json').read_bytes())['command'])
+                    self.assertNotIn('--dry-run', elected)
                     result = json.loads((destination/'result.json').read_bytes())
                     self.assertEqual(fixture.WINDOWS_SOURCE,result['producer']['commit'])
                     self.assertEqual(context,result['hostedContext'])
@@ -258,6 +278,8 @@ class RuntimeMutationPreflightTest(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, 'mismatch|failed|changed'):
                         fixture.hosted_windows_binary(destination,Path(temporary))
+                    if mode == 'started':
+                        self.assertEqual(['profile', 'contract', 'refused'], calls)
                     writer.assert_not_called()
                     self.assertFalse((destination/'binary-receipt').exists())
                     if mode == 'profile-mismatch':

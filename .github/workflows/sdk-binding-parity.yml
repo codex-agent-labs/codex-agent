@@ -244,7 +244,7 @@ jobs:
               cp "$artifact_root/lane-receipt.json" "$host/$classifier-lane-receipt.json"
             done
           done
-          python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew \
+          python3 -B .github/actions/run-ci-lane/gradle_retry.py --prefetch-on-refusal ./gradlew \
             :codex-agent-sdk:verifyPythonBindingParity \
             :codex-agent-sdk:verifyCSharpBindingParity \
             :codex-agent-sdk:verifyRustBindingParity \
@@ -318,7 +318,7 @@ jobs:
           cp "$m11_receipts"/*.json "$binding_root/m11/"
           cp "$m11_audit" "$binding_root/m11/"
           test "$(find "$binding_root/m11" -maxdepth 1 -type f | wc -l | tr -d ' ')" -eq 14
-          python3 -B .github/actions/run-ci-lane/gradle_retry.py ./gradlew verifySdkBindingParity \
+          python3 -B .github/actions/run-ci-lane/gradle_retry.py --prefetch-on-refusal ./gradlew verifySdkBindingParity \
             -PcodexAgent.sdkBindingEvidenceDirectory="$PWD/$binding_root/m11" \
             -PcodexAgent.sdkCanonicalApiReport="$PWD/$api_report" \
             -PcodexAgent.sdkCanonicalCoverageReceipt="$PWD/$coverage_receipt" \

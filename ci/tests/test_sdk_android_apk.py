@@ -15,6 +15,12 @@ from ci.products import sdk_android_observation as observation
 from ci.tests import test_ci as fixtures
 
 
+def _current_observation(jobs):
+    return dict(run=dict(id=21, head_sha='9'*40, status='in_progress', run_attempt=2,
+                         run_started_at='2026-11-01T09:00:00Z'),
+                jobs=[dict(job, run_id=21, head_sha='9'*40, run_attempt=2) for job in jobs])
+
+
 class AndroidApkTest(unittest.TestCase):
     def setUp(self):
         self.f = fixtures.ReceiptTest(methodName="runTest")
@@ -63,8 +69,14 @@ class AndroidApkTest(unittest.TestCase):
             'commit':receipt['validationCommit'],'tree':receipt['validationTree']}
         real_run,real_output=subprocess.run,subprocess.check_output
         def execute(command,**kwargs):
-            if command[0] != str(self.f.root.resolve()/'gradlew'):return real_run(command,**kwargs)
-            self.assertEqual(apk._check_tasks(self.value),command[1:1+len(apk._check_tasks(self.value))])
+            launcher = ["bash", ".github/actions/run-ci-lane/strict-root-build.sh"]
+            if command[:2] != launcher:
+                return real_run(command, **kwargs)
+            self.assertEqual([*apk._check_tasks(self.value), "--build-cache", "--parallel", "--stacktrace",
+                "-PcodexAgent.candidateCommit=" + producer["commit"],
+                "-PcodexAgent.candidateTree=" + producer["tree"]], command[2:])
+            if failure == "central":
+                real_run(command, **kwargs)
             self.assertFalse(any('assemble' in x or 'ciProductPhase' in x for x in command))
             if failure == 'log':
                 kwargs['stdout'].write(b"old-output" + b"x"*70000 + b"\n::error::HTTP 429\r##[error]rejected\xff")
@@ -86,6 +98,48 @@ class AndroidApkTest(unittest.TestCase):
                 patch.dict(os.environ,{'JAVA_HOME':'/fixture/java','RUNNER_OS':'Linux','RUNNER_ARCH':'X64'}):
             apk.source_checks(self.f.root,self.plan,destination)
         return producer
+
+    def test_retained_android_uses_reviewed_pins_for_both_selected_tasks_under_central_refusal(self):
+        # Run the actual shell launcher and Python retry driver. Only the Gradle process is a fixture.
+        import shutil, tempfile
+        root = self.f.root.resolve()
+        scripts = Path(".github/actions/run-ci-lane")
+        (root / scripts).mkdir(parents=True, exist_ok=True)
+        # Let the driver find the real ci modules, not the receipt fixture's stub ci/impact.py.
+        (root / scripts / "gradle_retry.py").symlink_to(
+            Path(__file__).resolve().parents[2] / scripts / "gradle_retry.py")
+        source = Path(__file__).resolve().parents[2]
+        shutil.copyfile(source / scripts / "strict-root-build.sh", root / scripts / "strict-root-build.sh")
+        pins = Path("gradle/verification-metadata.xml")
+        tracked = (source / pins).is_file()
+        policy = pins if tracked else scripts / "root-configuration-verification-metadata.xml"
+        (root / "gradle").mkdir(exist_ok=True)
+        shutil.copyfile(source / policy, root / policy)
+        shutil.copyfile(source / policy, root / "expected-pins")
+        wrapper = root / "gradlew"
+        wrapper.write_text("""#!/bin/bash
+set -eu
+printf '%s\\n' "$@" >> actual-arguments
+if [ "$1" != -I ]; then
+  echo 'FAILURE: Build failed with an exception.'
+  echo 'Could not resolve com.squareup.okio:okio:3.16.2.'
+  echo "Could not GET 'https://repo.maven.apache.org/maven2/com/squareup/okio/okio/3.16.2/okio-3.16.2.pom'. Received status code 429"
+  exit 1
+fi
+grep -q maven-central.storage-download.googleapis.com "$2"
+test "$3" = --dependency-verification=strict
+cmp gradle/verification-metadata.xml expected-pins
+""")
+        wrapper.chmod(0o755)
+        self.assertEqual([":codex-agent-runtime-android:testDebugUnitTest",
+                          ":codex-agent-runtime-android:lintRelease"], apk._check_tasks(self.value))
+        with tempfile.TemporaryDirectory() as temp:
+            checks = Path(temp).resolve() / "checks"
+            self.retained_source_checks(checks, "central")
+            self.assertEqual(apk._check_tasks(self.value), json.loads((checks / "source-checks.json").read_bytes())["tasks"])
+        self.assertEqual(1, (root / "actual-arguments").read_text().splitlines().count("-I"))
+        self.assertEqual(tracked, (root / pins).exists())
+        self.assertEqual((source / policy).read_bytes(), (root / policy).read_bytes())
 
     def test_retained_source_failure_keeps_the_exit_code_and_only_prints_an_inert_tail(self):
         import io, tempfile
@@ -112,9 +166,12 @@ class AndroidApkTest(unittest.TestCase):
             self.assertTrue(all(row['kind']=='android-source-check' for row in receipt['evidence']))
             contribution={'consumer':producer,'kind':'mocked observed original boundary'}
             args=dict(repository_root=self.f.root,trusted_workflow_sha='a'*40,artifact_id=12,
-                artifact_sha256='sha256:'+'b'*64,contribution_sha256='sha256:'+'c'*64,environ={},android=True)
+                artifact_sha256='sha256:'+'b'*64,contribution_sha256='sha256:'+'c'*64,android=True,
+                environ=dict(GITHUB_RUN_ID=str(producer['runId']),GITHUB_RUN_ATTEMPT=str(producer['runAttempt']),
+                             GITHUB_TOKEN='fixture'))
             before=self.plan.read_bytes()
-            with patch.object(apk,'observed_validation_contributions',return_value=(contribution,None)) as observe:
+            with patch.object(apk,'observed_validation_contributions',return_value=(contribution,None)) as observe, \
+                    patch.object(apk,'_android_source_origin',return_value=producer):
                 value=apk.aggregate_retained_validation(self.plan,checks.parent,root/'accepted',**args)
                 observe.assert_called_once()
                 self.assertEqual('current-validation-contributions',value['kind'])
@@ -227,6 +284,37 @@ class AndroidApkTest(unittest.TestCase):
             json.loads((diagnostics / "apk-execution.json").read_bytes())["repositoryPolicySha256"])
         self.assertFalse(destination.exists())
         self.assertFalse((diagnostics / "lane-receipt.json").exists())
+
+    def test_apk_and_parity_do_not_overwrite_an_early_verification_failure(self):
+        from products.gradle_bootstrap import run_unverified_root_build
+        from ci.tests.test_gradle_retry import REFUSED_CENTRAL
+        def refuse(argv, **kwargs):
+            kwargs["stdout"].write(b"Dependency verification failed\n" + b"x" * 2000000 + REFUSED_CENTRAL.encode())
+            return subprocess.CompletedProcess(argv, 9)
+        with (self.f.root / "build.log").open("xb") as log, patch.object(subprocess, "run", side_effect=refuse) as run:
+            code, _ = run_unverified_root_build(["./gradlew", "assemble"], cwd=self.f.root, environment={}, log=log)
+        self.assertEqual(9, code)
+        run.assert_called_once()
+
+    def test_fatal_prefetch_reports_the_actual_command_and_cannot_resume_online(self):
+        from products.gradle_bootstrap import run_unverified_root_build
+        from ci.tests.test_gradle_retry import REFUSED_CENTRAL
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv)
+            if len(calls) == 1:
+                kwargs["stdout"].write(REFUSED_CENTRAL.encode())
+                return subprocess.CompletedProcess(argv, 1)
+            self.assertEqual(2, len(calls))
+            kwargs["stdout"].write(b"Dependency verification failed")
+            return subprocess.CompletedProcess(argv, 17)
+
+        with (self.f.root / "build.log").open("xb") as log, patch.object(subprocess, "run", side_effect=run):
+            code, executed = run_unverified_root_build(["./gradlew", "assemble"], cwd=self.f.root, environment={}, log=log)
+        self.assertEqual(17, code)
+        self.assertEqual(calls[1], executed)
+        self.assertTrue(executed[1].endswith("root-dependency-prefetch.sh"))
 
     def test_refused_consumer_is_rebuilt_offline_from_the_strict_prefetch(self):
         from products.gradle_bootstrap import run_unverified_root_build
@@ -452,7 +540,7 @@ class RetainedAndroidContributionTest(unittest.TestCase):
         raw=apk.canonical_json_bytes(value)
         options=dict(repository_root=self.root,trusted_workflow_sha='4'*40,artifact_id=22,
             artifact_sha256='',contribution_sha256=apk.sha256_bytes(raw),environ=self.env,android=True)
-        observation=dict(run=dict(id=21,head_sha='9'*40,status='in_progress'),jobs=[dict(
+        observation=_current_observation([dict(
             id=5,name='product-validation / sdk-completion',status='completed',conclusion='success',
             started_at='2026-11-01T10:00:00Z',completed_at='2026-11-01T10:05:00Z')])
         for change in ('none','source','window','digest','extra','plan','owner-exit'):
@@ -683,6 +771,7 @@ class SharedCanonicalContributionTest(unittest.TestCase):
             directory=receipts/name;directory.mkdir(exist_ok=True)
             row=dict(lane=name,**{key:self.current[key] for key in ('repository','workflowPath','event','runId','runAttempt','pullRequest')},
                 validationCommit=self.current['commit'],validationTree=self.current['tree'],
+                artifactName='codex-agent-ci-android-source-checks-'+self.current['tree'],
                 toolchain={VALIDATION_ACTIONS_KEY:'metadata,test', 'evidenceScope':apk.SOURCE_CHECK_SCOPE},evidence=[])
             (directory/'lane-receipt.json').write_bytes(apk.canonical_json_bytes(row))
         lane('android');lane('portable')
@@ -695,6 +784,7 @@ class SharedCanonicalContributionTest(unittest.TestCase):
                     patch('receipt.required_lanes',return_value=['android','node-js','portable']), \
                     patch.object(apk,'observed_validation_contributions',return_value=(value,{'result':'passed'})) as observe, \
                     patch.object(apk,'validate_receipt',side_effect=lambda path,*a,**k:apk.load_json_bytes(path.read_bytes())) as validate, \
+                    patch.object(apk,'_android_source_origin',return_value=self.current), \
                     patch.object(apk,'_check_source_checks'):
                 if change=='extra-node':lane('node-js')
                 if change=='missing-android':(receipts/'android/lane-receipt.json').unlink()
@@ -782,9 +872,11 @@ class SharedCanonicalContributionTest(unittest.TestCase):
         raw=apk.canonical_json_bytes(value);stream=io.BytesIO()
         with zipfile.ZipFile(stream,'w') as archive:archive.writestr(apk._VALIDATION_FILE,raw)
         uploaded=stream.getvalue();digest=apk.sha256_bytes(uploaded)
-        observation=dict(run=dict(id=21,head_sha='9'*40,status='in_progress'),jobs=[dict(
+        observation=_current_observation([dict(
             id=5,name='product-validation / sdk-completion',status='completed',conclusion='success',
             started_at='2026-11-01T10:00:00Z',completed_at='2026-11-01T10:05:00Z')])
+        observation['jobs'].append(dict(observation['jobs'][0], id=6,
+                                        name='product-validation / sdk-parity / sdk-parity'))
         artifact=dict(id=22,name=f"codex-agent-sdk-validation-contributions-{self.current['tree']}-attempt-2",
             digest=digest,size_in_bytes=len(uploaded),expired=False,workflow_run=dict(id=21,head_sha='9'*40),
             created_at='2026-11-01T10:03:00Z',archive_download_url='https://api.github.com/repos/codex-agent-labs/codex-agent/actions/artifacts/22/zip')
@@ -938,7 +1030,7 @@ class InstalledConsumerContributionTest(unittest.TestCase):
         for identity,lane in enumerate(sorted(apk._INSTALLED),23):
             add(identity,f"codex-agent-installed-consumer-{lane}-{self.current['tree']}-attempt-2",
                 'product-validation / retained-consumers / '+lane,archive(self.controls(value,lane)[0]))
-        observation=dict(run=dict(id=21,head_sha='9'*40,status='in_progress'),jobs=jobs)
+        observation=_current_observation(jobs)
         with self.node_scopes(),patch.object(apk.products,'_git_value',side_effect=lambda r,c,v:self.current['tree' if 'tree' in v else 'commit']), \
                 patch.object(apk.products,'_observe_ci_producer_jobs',return_value=[observation]) as observe, \
                 patch.object(apk.products,'_versions',return_value=self.versions), \
@@ -963,6 +1055,70 @@ class InstalledConsumerContributionTest(unittest.TestCase):
                     listing.return_value=rows
                     with self.assertRaises(ValueError):apk.observed_validation_contributions(self.plan,**options)
                     artifacts[23].clear();artifacts[23].update(original)
+
+    def test_projected_consumer_requires_its_execution_and_exact_original_upload(self):
+        import io, zipfile
+        from copy import deepcopy
+        with self.node_scopes():
+            value = self.installed()
+        lane = 'consumer-android'
+        def stamp(hour):
+            return f'2026-12-20T{hour:02d}:00:00Z'
+        job = 'product-validation / retained-consumers / ' + lane
+        executed = dict(id=156068239136, name=job, run_id=21, head_sha='9'*40, run_attempt=1,
+                        status='completed', conclusion='success', started_at=stamp(4), completed_at=stamp(5))
+        prior = dict(run=dict(id=21, head_sha='9'*40, run_attempt=1, run_started_at=stamp(3)), jobs=[executed])
+        live = dict(run=dict(id=21, head_sha='9'*40, run_attempt=2, run_started_at=stamp(6)),
+                    jobs=[dict(executed, id=156079889948, run_attempt=2)])
+        members, _ = self.controls(value, lane)
+        original = dict(self.current, runAttempt=1)
+        record = apk.load_json_bytes(members['installed-consumer.json'])
+        record['producer'] = original
+        members['installed-consumer.json'] = apk.canonical_json_bytes(record)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w') as archive:
+            for name, raw in members.items():
+                archive.writestr(name, raw)
+        body = buf.getvalue()
+        artifact = dict(id=23, name=f"codex-agent-installed-consumer-{lane}-{self.current['tree']}-attempt-1",
+            digest=apk.sha256_bytes(body), workflow_run=dict(id=21, head_sha='9'*40), expired=False,
+            created_at='2026-12-20T04:14:21Z', size_in_bytes=len(body),
+            archive_download_url='https://api.github.com/repos/codex-agent-labs/codex-agent/actions/artifacts/23/zip')
+        for change in ('unchanged', 'later failure', 'later success', 'failed original', 'window', 'duplicate',
+                       'other run', 'other head', 'different execution', 'wrong attempt', 'missing boundary'):
+            with self.subTest(change=change):
+                first, second, upload = deepcopy((prior, live, artifact))
+                current_job = second['jobs'][0]
+                if change == 'later failure': current_job['conclusion'] = 'failure'
+                if change == 'later success': current_job.update(started_at=stamp(7), completed_at=stamp(8))
+                if change == 'failed original': first['jobs'][0]['conclusion'] = 'failure'
+                if change == 'window': upload['created_at'] = stamp(6)
+                if change == 'other run': first['jobs'][0]['run_id'] += 1
+                if change == 'other head': first['jobs'][0]['head_sha'] = '3'*40
+                if change == 'different execution': current_job['started_at'] = stamp(3)
+                if change == 'wrong attempt': first['jobs'][0]['run_attempt'] = 2
+                if change == 'missing boundary': del second['run']['run_started_at']
+                def observe(producers, **kw):
+                    self.assertEqual({'relay': original}, producers)
+                    self.assertEqual({'relay': job}, kw['jobs_by_phase'])
+                    self.assertEqual({'relay': dict(path='.github/workflows/sdk-consumer-validation.yml',
+                                                     sha='4'*40)}, kw['trusted_workflows_by_phase'])
+                    return [first]
+                def check():
+                    return apk._observed_installed_consumers(self.current, second, value, self.plan_value,
+                        self.root, 'fixture', trusted_workflow_sha='4'*40,
+                        artifact_listing=[upload] * (2 if change == 'duplicate' else 1))
+                with patch.object(apk, '_installed_lanes', return_value=(lane,)), \
+                        patch.object(apk.products, '_observe_ci_producer_jobs', side_effect=observe), \
+                        patch.object(apk.products, '_versions', return_value=self.versions), \
+                        patch.object(apk.products, 'api_json', return_value=upload), \
+                        patch.object(apk.products, '_reuse_contract_ci_upload',
+                                     side_effect=lambda *a, **k: k['destination'].write_bytes(body)):
+                    if change == 'unchanged':
+                        self.assertEqual(record, check()[lane]['original'])
+                    else:
+                        with self.assertRaises(ValueError):
+                            check()
 
     def test_installed_union_removes_only_selected_consumers_and_keeps_false_route(self):
         with self.node_scopes():value=self.installed()
@@ -1094,8 +1250,10 @@ class InstalledConsumerContributionTest(unittest.TestCase):
                         size_in_bytes=len(payloads[identity]),expired=False,workflow_run=dict(id=owner['runId'],head_sha='9'*40),
                         created_at='2026-11-01T10:03:00Z',archive_download_url=f'https://api.github.com/repos/codex-agent-labs/codex-agent/actions/artifacts/{identity}/zip')
                     observation=observations.setdefault(owner['runId'],dict(run=dict(id=owner['runId'],run_attempt=owner['runAttempt'],
+                        run_started_at='2026-11-01T09:00:00Z',
                         head_sha='9'*40,status='in_progress' if owner==self.current else 'completed'),jobs=[]))
                     observation['jobs'].append(dict(id=identity,name=job,status='completed',conclusion='success',
+                        head_sha='9'*40,run_id=owner['runId'],run_attempt=owner['runAttempt'],
                         started_at='2026-11-01T10:00:00Z',completed_at='2026-11-01T10:05:00Z'))
                 add(22,f"codex-agent-sdk-validation-contributions-{self.current['tree']}-attempt-2",
                     'product-validation / sdk-completion',self.current,{apk._VALIDATION_FILE:raw})
@@ -1309,7 +1467,7 @@ class OrdinaryAppleContributionTest(unittest.TestCase):
         import io, zipfile
         with self.node_scopes(): value = self.contribution()
         self.env['GITHUB_JOB'] = 'merge-gate'
-        observation = dict(run=dict(id=21, head_sha='9'*40, status='in_progress'), jobs=[dict(
+        observation = _current_observation([dict(
             id=5, name='product-validation / sdk-completion', status='completed', conclusion='success',
             started_at='2026-11-01T10:00:00Z', completed_at='2026-11-01T10:05:00Z')])
         raw = apk.canonical_json_bytes(value)

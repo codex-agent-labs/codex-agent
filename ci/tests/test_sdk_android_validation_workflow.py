@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -614,7 +615,8 @@ class RetainedAndroidConsumerTest(unittest.TestCase):
 
     def test_exact_three_originals_fixed_command_and_private_lifetime(self):
         def execute(command, **kwargs):
-            self.assertEqual([str(self.root / "gradlew"), "verifyStagedKmpConsumerAndroid",
+            self.assertEqual([sys.executable, "-B", str(self.root / ".github/actions/run-ci-lane/gradle_retry.py"),
+                              "--prefetch-on-refusal", str(self.root / "gradlew"), "verifyStagedKmpConsumerAndroid",
                               "--build-cache", "--parallel", "--stacktrace",
                               "-PcodexAgent.candidateCommit=" + "a" * 40,
                               "-PcodexAgent.candidateTree=" + "b" * 40], command[:-1])

@@ -150,7 +150,7 @@ def execute_supervisor(
     from native_wrappers import host_classifier
     from product_reuse import (
         _prepare_destination, _runtime_worker_checkout,
-        _runtime_worker_command, _runtime_worker_environment,
+        _run_runtime_control_gradle, _runtime_worker_command, _runtime_worker_environment,
     )
 
     root = Path(repository_root).resolve()
@@ -229,9 +229,9 @@ def execute_supervisor(
     if output_directory.exists() or output_directory.is_symlink() or toolchain_file.exists() or toolchain_file.is_symlink():
         raise ValueError("Supervisor output appeared before execution")
     started = time.monotonic_ns()
-    with (diagnostics / "gradle.log").open("xb") as log:
-        completed = subprocess.run(command, cwd=root, env=environment, stdout=log,
-                                   stderr=subprocess.STDOUT, check=False)
+    with (diagnostics / "gradle.log").open("x+b") as log:
+        command, completed = _run_runtime_control_gradle(
+            command, root, environment, log, (output_directory, toolchain_file))
     elapsed = time.monotonic_ns() - started
     write_canonical_json(diagnostics / "process.json", {
         "schemaVersion": 1, "producer": original, "buildKey": phase_plan["buildKey"],

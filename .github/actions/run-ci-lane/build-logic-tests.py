@@ -547,6 +547,7 @@ def _transient_resolution_failure(text: str) -> bool:
 def _run_once(command: list[str], cwd: Path) -> tuple[int, str]:
     """Run Gradle, streaming its output live and keeping a bounded tail to classify a failure."""
     tail = bytearray()
+    verdict = False
     watchdog = _WATCHDOG
     with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           stdin=subprocess.DEVNULL) as process:
@@ -557,9 +558,10 @@ def _run_once(command: list[str], cwd: Path) -> tuple[int, str]:
                 watchdog.line(line)
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
+            verdict = verdict or _GRADLE_RETRY._failed_check(line.decode("utf-8", "replace"))
             tail += line
             del tail[:-_OUTPUT_TAIL_BYTES]
-        return process.wait(), tail.decode("utf-8", "replace")
+        return process.wait(), "" if verdict else tail.decode("utf-8", "replace")
 
 
 def _run_with_resolution_retry(command: list[str], cwd: Path, *, sleep=time.sleep, clock=time.monotonic,

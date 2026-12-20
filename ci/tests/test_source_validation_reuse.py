@@ -267,7 +267,7 @@ class SourceValidationReuseTest(unittest.TestCase):
                 patch.object(gate.products,'paginated_items',side_effect=AssertionError('originals require no listing')):
             result=gate._observed_source_validations(object(),lanes=lanes,native_reader=native_reader,
                 swift_reader=swift_reader,plan_sha256='sha256:'+'9'*64,root=self.root,consumer=current_consumer,
-                observations={(40,1):observed},token='fixture',listing=[],reused=reused,policy_sha256=gate.sha256_bytes(self.raw))
+                trusted_workflow_sha='4'*40,observations={(40,1):observed},token='fixture',listing=[],reused=reused,policy_sha256=gate.sha256_bytes(self.raw))
         self.assertEqual(4,len(downloads));self.assertEqual(8,len(calls))
         self.assertTrue(all(r['original']['producer']==self.original for r in result.values()))
         self.assertTrue(all(r['original']['planSha256']=='sha256:'+'5'*64 for r in result.values()))
