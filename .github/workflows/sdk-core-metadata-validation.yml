@@ -29,6 +29,8 @@ on:
         description: Forward only to the protected product-read checkpoint issuer
         required: false
     outputs:
+      android_route:
+        value: ${{ jobs.sdk-core-metadata-result.outputs.android_route }}
       checkpoint:
         value: ${{ jobs.sdk-core-metadata-result.outputs.checkpoint }}
       artifact_id:
@@ -355,7 +357,7 @@ jobs:
           sdk-apple-validation-policy: ${{ steps.tooling.outputs.apple-policy }}
           trusted-workflow-sha: ${{ inputs.trustedWorkflowSha }}
           # Keep independently verifiable recovery inputs even if issuance is unavailable.
-          checkpoint-controls: ${{ inputs.sdkCheckpoints && 'true' || 'false' }}
+          checkpoint-controls: ${{ (inputs.sdkCheckpoints || github.head_ref == 'phase95/6-products') && 'true' || 'false' }}
           wave: '14'
           tree: ${{ fromJSON(inputs.planOutputs).validation_tree }}
           sdk-worker-workflow-path: .github/workflows/sdk-core-metadata-validation.yml
@@ -391,6 +393,14 @@ jobs:
       fromJSON(inputs.sdkPlan).result == 'success' && fromJSON(inputs.validationWave).result == 'success'
     runs-on: ubuntu-24.04
     outputs:
+      # Route only. No credit until the successor issuer verifies every original.
+      android_route: >-
+          ${{ needs.sdk-checkpoint-14.result == 'skipped' && needs.sdk-collect-14.result == 'skipped' &&
+              needs.sdk-core-metadata.result == 'skipped' &&
+              needs.sdk-core-metadata-plan.result == 'success' && needs.sdk-core-metadata-plan.outputs.sdk_workers_required == 'false' && 'retained' ||
+              needs.sdk-core-metadata-plan.result == 'success' && needs.sdk-core-metadata-plan.outputs.sdk_workers_required == 'true' &&
+              needs.sdk-core-metadata.result == 'success' && needs.sdk-collect-14.result == 'success' && needs.sdk-collect-14.outputs.wave_failed == 'false' &&
+              needs.sdk-collect-14.outputs.checkpoint_inputs != '' && needs.sdk-checkpoint-14.result == 'skipped' && 'exported' || 'blocked' }}
       checkpoint: ${{ steps.result.outputs.checkpoint }}
       artifact_id: ${{ steps.result.outputs.artifact_id }}
       routing: ${{ steps.result.outputs.routing }}

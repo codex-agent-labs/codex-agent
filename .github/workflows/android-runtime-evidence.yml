@@ -252,6 +252,21 @@ jobs:
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
         with:
           project_id: ${{ env.GOOGLE_CLOUD_PROJECT }}
+      - name: Check Firebase permissions before any claim or submission
+        id: firebase-access
+        env:
+          APK_CONSUMER: ${{ inputs.apkConsumer }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+          WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GOOGLE_WORKLOAD_IDENTITY_PROVIDER }}
+          GOOGLE_SERVICE_ACCOUNT: ${{ vars.GOOGLE_SERVICE_ACCOUNT }}
+          FIREBASE_PROOFS: ${{ vars.FIREBASE_PROOFS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          create=$(python3 -I -B .github/actions/run-ci-lane/firebase_reconcile.py readback)
+          [[ "$create" = true || "$create" = false ]]
+          echo "create=$create" >> "$GITHUB_OUTPUT"
+          echo "Firebase project and bucket permission check passed. Matrix creation permission = $create"
       # The ordinary attach replaces its lane name. Keep the unmodified lane by immutable ID
       # so even a runner lost after deletion can repeat attach from the original receipt.
       - id: upload-artifact-3
@@ -297,6 +312,7 @@ jobs:
           GOOGLE_SERVICE_ACCOUNT: ${{ vars.GOOGLE_SERVICE_ACCOUNT }}
           FIREBASE_PROOFS: ${{ vars.FIREBASE_PROOFS }}
           GH_TOKEN: ${{ github.token }}
+          FIREBASE_CAN_CREATE: ${{ steps.firebase-access.outputs.create }}
           FIREBASE_SUBMISSION_ENABLED: ${{ vars.FIREBASE_SUBMISSION_ENABLED }}
           FIREBASE_CANARY_PROOF: ${{ vars.FIREBASE_CANARY_PROOF }}
         shell: bash

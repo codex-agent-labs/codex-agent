@@ -9654,7 +9654,7 @@ jobs:
       attestations: write
     uses: ./.github/workflows/sdk-core-metadata-validation.yml
     with:
-      sdkCheckpoints: ${{ inputs.sdkCheckpoints && vars.SDK_CHECKPOINT_14_ENABLED == 'true' }}
+      sdkCheckpoints: ${{ inputs.sdkCheckpoints && github.head_ref != 'phase95/6-products' && vars.SDK_CHECKPOINT_14_ENABLED == 'true' }}
       planOutputs: ${{ toJSON(needs.plan.outputs) }}
       sdkPlan: ${{ toJSON(needs.sdk-plan) }}
       sdkInputs: ${{ toJSON(needs.sdk-inputs) }}
@@ -9674,6 +9674,7 @@ jobs:
       needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
       (needs.sdk-core-validation-wave.result == 'success' || needs.sdk-core-validation-wave.result == 'cancelled' && needs.sdk-core-validation-wave.outputs.artifact_id != '') &&
       needs.sdk-core-metadata-wave.result == 'success' &&
+      (github.head_ref != 'phase95/6-products' || needs.sdk-core-metadata-wave.outputs.android_route == 'retained') &&
       needs.sdk-core-metadata-wave.outputs.artifact_id != ''
       )
     uses: ./.github/workflows/sdk-android-binary-validation.yml
@@ -10138,6 +10139,9 @@ jobs:
       validation_contribution_artifact_id: ${{ steps.validation-contributions-upload.outputs.artifact-id }}
       validation_contribution_artifact_sha256: ${{ steps.validation-contributions-upload.outputs.artifact-digest && format('sha256:{0}', steps.validation-contributions-upload.outputs.artifact-digest) || '' }}
     env:
+      CORE_ROUTE: >-
+        ${{ github.head_ref == 'phase95/6-products' && needs.sdk-core-metadata-wave.result == 'success' &&
+            (needs.sdk-core-metadata-wave.outputs.android_route || 'blocked') || 'other' }}
       FULL_REUSE_COMPLETION: 'false'
       SDK_CHECKPOINT: ${{ needs.sdk-android-metadata-result.outputs.checkpoint }}
       PRODUCT_RESUME: ${{ toJSON(needs.product-resume) }}
@@ -10161,6 +10165,15 @@ jobs:
       SDK_ANDROID_METADATA_RESULT: ${{ toJSON(needs.sdk-android-metadata-result) }}
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     steps: &sdk_completion_steps
+      # No merge credit and no device request on the fresh 108 boundary.
+      - id: export108
+        name: Stop after Core export for independent 108 issuance
+        if: env.CORE_ROUTE != 'other' && env.CORE_ROUTE != 'retained'
+        shell: bash
+        run: |
+          test "$CORE_ROUTE" = exported || exit 1
+          echo 'CORE_108_EXPORTED'
+          exit 78
       - id: checkout-83
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -10398,6 +10411,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs: *sdk_completion_outputs
     env:
+      CORE_ROUTE: other
       FULL_REUSE_COMPLETION: 'true'
       SDK_CHECKPOINT: ''
       PRODUCT_RESUME: ${{ toJSON(needs.product-resume) }}
