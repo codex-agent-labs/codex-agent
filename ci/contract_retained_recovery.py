@@ -347,10 +347,16 @@ def capture_forwarded_handoff(
     observed = transport._observe_ci_producer_jobs(
         {"forward": producer}, jobs_by_phase={"forward": CONTINUATION}, token=token,
         trusted_workflows_by_phase={"forward": {"path": WORKFLOW, "sha": trusted_workflow_sha}})
+    producer, observation = transport._contract_origin(producer, CONTINUATION, WORKFLOW,
+        trusted_workflow_sha, token, observed[0])
+    name = f"codex-agent-contract-forwarded-handoff-{producer['tree']}"
+    listed = transport._contract_listed_upload(producer, observation, CONTINUATION, name, token,
+                                               pinned=(artifact_id, artifact_sha256))
     artifact, raw = transport._download_contract_ci_upload(
-        artifact_id, artifact_sha256, f"codex-agent-contract-forwarded-handoff-{producer['tree']}",
-        producer, observed[0]["run"], token)
-    transport._require_artifact_job_window(observed[0], CONTINUATION, artifact)
+        artifact_id, artifact_sha256, name, producer, observation["run"], token)
+    if artifact != listed:
+        raise ValueError("Forwarded Contract changed during capture")
+    transport._require_artifact_job_window(observation, CONTINUATION, artifact)
     destination = Path(destination)
     if destination.exists() or destination.is_symlink():
         raise ValueError("Forwarded Contract destination already exists")

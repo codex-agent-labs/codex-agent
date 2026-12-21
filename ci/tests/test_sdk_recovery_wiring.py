@@ -178,6 +178,7 @@ BINARY = "binary-artifact-id binary-artifact-sha256 binary-contract-evidence bin
 CAPTURE = "sdk_matrix sdk_workers_required state_root discovery_root plan_path input_root"
 LEAVES = {
     ("firebase-arm64-runtime", "authority"): "policy",
+    ("firebase-arm64-runtime", "claim"): "matrix-id",
     ("resolve-product-publication", "resolve"): "publication-sha256 publisher-sha source-sha",
     ("prepare-sdk-apple-policy", "policy"): "policy_path",
     ("collect-runtime-wave", "controls"): "artifact_name source",
@@ -389,6 +390,7 @@ class Route:
                        secrets=fields("authority_read_token PRODUCT_READ_APP_PRIVATE_KEY REUSE_AUTHORITY_READ_TOKEN"),
                        vars=fields("PRODUCT_READ_APP_ID PRODUCT_READ_INSTALLATION_ID GOOGLE_SERVICE_ACCOUNT "
                                    "GOOGLE_CLOUD_PROJECT GOOGLE_WORKLOAD_IDENTITY_PROVIDER "
+                                   "FIREBASE_PROOFS FIREBASE_SUBMISSION_ENABLED FIREBASE_CANARY_PROOF "
                                    "CODEX_AGENT_SDK_RUNTIME_VALIDATION_AUTHORIZATION"))
             if self.enabled14:
                 ctx["vars"]["SDK_CHECKPOINT_14_ENABLED"] = "true"
@@ -492,8 +494,6 @@ def optional(job, owner, step, slot, expr, target, *, pinned10=False, no14=False
     if owner in ("sdk-android-core14-caller", "sdk-android-maven-worker"):
         return expr.startswith(("inputs.reused-", "inputs.core14-reused-")) or (
             owner == "sdk-android-core14-caller" and expr == "inputs.android-runtime-archive")
-    if owner in ("firebase-arm64-runtime", "attach-evidence"):
-        return slot == "with.name" and expr.startswith(("!inputs.planArtifactId ", "!inputs.artifactId "))
     if owner == "android-sdk-apk":
         return slot == "with.path" and expr.startswith("steps.upload.outcome != 'success'")
     return expr in ("inputs.cache-encryption-key", "inputs.reuseQualification")
@@ -540,7 +540,9 @@ class RecoveryWiringTest(unittest.TestCase):
                     self.assertEqual("" if route.pinned10 and wave == 11 else str(wave - 1), collect["SDK_STATE_WAVE"])
                     deferred = {12, 18} | (set() if route.pinned10 else {11}) | (set() if route.no14 else {15, 16, 17})
                     if wave == 14:
-                        self.assertEqual(scalar(not route.no14), collect["CHECKPOINT_CONTROLS"])
+                        # Issuance may be unavailable after opting in. The independently
+                        # verifiable collector controls must survive in that case.
+                        self.assertEqual(scalar(route.enabled14), collect["CHECKPOINT_CONTROLS"])
                     if 15 <= wave <= 17:
                         self.assertEqual("" if route.no14 else "fixture", collect["CODEX_AGENT_SDK_CHECKPOINT"])
                     self.assertEqual(wave in deferred,
@@ -601,6 +603,9 @@ class RecoveryWiringTest(unittest.TestCase):
         route = Route(self.docs, enabled14=False)
         route.run()
         self.assertNotIn("sdk-checkpoint-14", route.active)
+        controls = [env["CHECKPOINT_CONTROLS"] for where, env, *_ in route.steps
+                    if where == ("sdk-collect-14", "collect-runtime-wave", "collect")]
+        self.assertEqual(["false"], controls)
         steps = {where for where, *_ in route.steps}
         for family in ("binary", "package"):
             worker = "sdk-android-" + family

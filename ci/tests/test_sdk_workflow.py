@@ -1248,6 +1248,42 @@ class SdkWorkflowTest(unittest.TestCase):
                 self.stage(**upload, routing_state=(value, {**fixture.locator, field: 'changed'}, '41'))
         self.fresh.assert_called_once()
 
+    def test_repeated_sdk_inputs_route_only_to_the_live_authenticated_current_runtime_bridge(self):
+        from ci.tests.test_product_routing import ProductRoutingTest
+        from ci import sdk_native_continuation as routing
+        f = ProductRoutingTest()
+        f.setUp()
+        f.decisions['runtime'] = dict(sdk_handoff_required='true', sdk_input_selection=json.dumps(self.selection),
+            aggregate_state='ready', aggregate_payload_complete='false')
+        value = routing.bind(f.decisions, f.locator, f.expected)
+        self.validate.return_value = dict(repository=f.producer['repository'], event='pull_request',
+            pullRequest=31, validationCommit=f.producer['commit'], validationTree=f.producer['tree'])
+        live = dict(GITHUB_REPOSITORY=f.producer['repository'], GITHUB_EVENT_NAME='pull_request',
+            GITHUB_SHA=f.producer['commit'], GITHUB_REF='refs/pull/31/merge', GITHUB_JOB='sdk-inputs',
+            GITHUB_RUN_ID='7', GITHUB_RUN_ATTEMPT='3')
+        upload = {**self.upload, 'trusted_workflow_sha': f.expected['workflowSha']}
+        route = (value, f.locator, f.expected['planId'])
+        self.arguments['environ'] = live
+        with patch.dict(os.environ, live, clear=True):
+            for bad in (dict(GITHUB_REF='refs/pull/32/merge'), dict(GITHUB_JOB='runtime-continuation'),
+                        dict(GITHUB_JOB='plan'), dict(GITHUB_RUN_ID='8'), dict(GITHUB_RUN_ATTEMPT='2'),
+                        dict(GITHUB_SHA='3' * 40), dict(GITHUB_EVENT_NAME='merge_group')):
+                with self.subTest(bad=bad), patch.dict(os.environ, bad), self.assertRaises(ValueError):
+                    self.stage(**upload, routing_state=route)
+            for bad in (dict(workflowPath='.github/workflows/other.yml'), dict(pullRequest=32),
+                        dict(tree='3' * 40), dict(runAttempt=4)):
+                changed = deepcopy(value)
+                changed['decisions']['producer'].update(bad)
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    self.stage(**upload, routing_state=(changed, f.locator, f.expected['planId']))
+            self.fresh.assert_not_called()
+            self.assertEqual({'synthetic': 'fresh result'}, self.stage(**upload, routing_state=route))
+        self.fresh.assert_called_once()
+        self.assertEqual(live, self.fresh.call_args.kwargs['environ'])
+        self.assertNotIn('original_producer', self.fresh.call_args.kwargs)
+        for key in ('expected_build_key', 'expected_metadata_receipt_sha256', 'artifact_id', 'artifact_sha256'):
+            self.assertEqual(upload[key], self.fresh.call_args.kwargs[key])
+
     def test_current_runtime_forwards_replayed_policy_contract_digest_and_exact_upload(self):
         before = deepcopy(self.selection)
         self.assertEqual({"synthetic": "fresh result"}, self.stage(**self.upload))

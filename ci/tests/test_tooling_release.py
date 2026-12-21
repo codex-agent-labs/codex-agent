@@ -119,6 +119,7 @@ class ToolingReleaseTest(unittest.TestCase):
         })
         self.run = {
             "id": self.producer["runId"], "run_attempt": self.producer["runAttempt"],
+            "run_started_at": "2026-09-13T07:50:00Z",
             "path": self.producer["workflowPath"], "event": self.producer["event"],
             "status": "completed", "conclusion": "success", "head_sha": head,
             "repository": {"full_name": REPOSITORY, "fork": False},
@@ -134,6 +135,7 @@ class ToolingReleaseTest(unittest.TestCase):
                        "parents": [{"sha": self.plan["baseCommit"]}, {"sha": head}]}
         self.jobs = [{
             "id": 801, "name": "product-validation / product-contracts",
+            "run_attempt": self.producer["runAttempt"],
             "run_id": self.producer["runId"], "head_sha": head,
             "status": "completed", "conclusion": "success",
             "started_at": "2026-09-13T08:00:00Z", "completed_at": "2026-09-13T08:30:00Z",
@@ -237,6 +239,20 @@ class ToolingReleaseTest(unittest.TestCase):
                     self.attest(trusted_workflow_path=path, trusted_job_name=job)
                 self.assertTrue((self.destination / "tooling-evidence").is_dir())
                 shutil.rmtree(self.destination)
+
+    def test_repeat_without_attempt_boundary_cannot_select_unsuffixed_tooling(self):
+        # Even when the upload creation time matches this projected job,
+        # missing attempt metadata cannot authenticate the execution attempt.
+        run = dict(self.run)
+        run.pop("run_started_at")
+        jobs = [dict(self.jobs[0])]
+        jobs[0].pop("run_attempt")
+        self.environment.forbid_secret = True
+        with mock.patch("reuse.api_request", side_effect=self.api(run=run, jobs=jobs)), \
+                self.assertRaisesRegex(ValueError, "Contract relay requires the actual attempt boundary"):
+            self.attest()
+        self.assertEqual(0, self.environment.secret_reads)
+        self.assertFalse(self.destination.exists())
 
     def test_partial_child_workflow_pin_fails_before_secret_access(self):
         with self.assertRaisesRegex(ValueError, "pinned together"):

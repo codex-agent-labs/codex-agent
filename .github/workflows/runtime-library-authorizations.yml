@@ -109,6 +109,9 @@ jobs:
           if sys.argv[4] == "true":
               names -= {"sidecarArtifactId", "sidecarArtifactSha256", "sidecarWorkflowSha", "pgpKeySha256"}
               names.add("kind")
+              # Only the approved first extension carries this discriminator.
+              if value.get("extensionBoundary") == "FIRST_EXTENSION_EXPORTED":
+                  names.add("extensionBoundary")
               if value.get("kind") != "sdk-runtime-library-validation":
                   raise ValueError("Runtime validation control purpose differs")
           if set(value) != names or type(value["schemaVersion"]) is not int or value["schemaVersion"] != 1:
@@ -309,6 +312,11 @@ jobs:
       - name: Download, hash, and safely extract independently pinned original plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CUT: ${{ inputs.validation-only && fromJSON(inputs.attestationJson).extensionBoundary == 'FIRST_EXTENSION_EXPORTED' }}
+          CUT_HEAD: ${{ needs.delegate.outputs.source_sha }}
+          CUT_WORKFLOW: ${{ needs.delegate.outputs.workflow_sha }}
+          CUT_AGGREGATE_ID: ${{ needs.delegate.outputs.aggregate_id }}
+          CUT_AGGREGATE_SHA256: ${{ needs.delegate.outputs.aggregate_sha256 }}
           PLAN_ID: ${{ needs.delegate.outputs.plan_id }}
           PLAN_SHA256: ${{ needs.delegate.outputs.plan_sha256 }}
           ORIGINAL_RUN_ID: ${{ needs.delegate.outputs.original_run_id }}
@@ -338,6 +346,17 @@ jobs:
               token=os.environ['GITHUB_TOKEN'], expected_commit=os.environ['VALIDATION_COMMIT'],
               expected_tree=os.environ['VALIDATION_TREE'],
               pull_request=requests[0]['number'] if len(requests) == 1 else None)
+          fixed = None
+          if os.environ.get('CUT') == 'true':
+              if len(requests) != 1:
+                  raise ValueError('Cold release lacks its exact PR')
+              producer, run, fixed = products._cut_validation_sources(dict(producer,
+                  workflowPath='.github/workflows/ci.yml', commit=os.environ['VALIDATION_COMMIT'],
+                  tree=os.environ['VALIDATION_TREE'], event='pull_request', pullRequest=requests[0]['number']),
+                  head=os.environ['CUT_HEAD'], workflow=os.environ['CUT_WORKFLOW'],
+                  plan_pin=(int(os.environ['PLAN_ID']), os.environ['PLAN_SHA256']),
+                  aggregate_pin=(int(os.environ['CUT_AGGREGATE_ID']), os.environ['CUT_AGGREGATE_SHA256']),
+                  token=os.environ['GITHUB_TOKEN'])
           # PR transport records the triggering head, not the tested merge SHA.
           # Bind both using the existing source verifier, never invent run metadata.
           artifact, archive = products._download_contract_ci_upload(
@@ -347,6 +366,8 @@ jobs:
               producer, run,
               os.environ['GITHUB_TOKEN'], destination=Path(sys.argv[1]),
               max_bytes=128 * 1024 * 1024)
+          if fixed is not None and artifact != fixed:
+              raise ValueError('Validation plan upload changed during acquisition')
           files, _, _ = verified_zip_contents(
               archive, require_sorted=False, allow_empty_members=True,
               max_archive_bytes=128 * 1024 * 1024,

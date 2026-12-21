@@ -17,6 +17,7 @@ if __package__:
 from product_release_context import verify_product_release_context
 from product_reuse import (
     _CATALOG_ZIP_LIMITS, _download_contract_ci_upload, _observe_ci_producer_jobs,
+    _contract_origin, _contract_listed_upload,
     _release_trust, _require_artifact_job_window, paginated_items, safe_extract,
     verified_zip_contents,
 )
@@ -140,15 +141,17 @@ No executable or product bytes are built, executed or repacked here.
         else:
             observed = _observe_ci_producer_jobs({"tooling": producer}, jobs_by_phase={"tooling": job},
                 token=token, **workflow_policy)
-            tooling_observed = observed[0]
+            producer, tooling_observed = _contract_origin(producer, job,
+                trusted_workflow_path or ".github/workflows/product-validation.yml", trusted_workflow_sha,
+                token, observed[0])
+            observed = [tooling_observed]
             artifacts = paginated_items(
                 f"https://api.github.com/repos/{producer['repository']}/actions/runs/{producer['runId']}/artifacts",
                 "artifacts", token)
             unsigned_prefix = "codex-agent-ci-contracts-runtime-package" if purpose == "runtime-package" else "codex-agent-ci-contracts"
-            selected = [item for item in artifacts if type(item) is dict and item.get("name") == f"{unsigned_prefix}-{producer['tree']}"]
-            if len(selected) != 1:
-                raise ValueError("Original tooling upload is missing or ambiguous")
-            selected_id, selected_digest = selected[0].get("id"), selected[0].get("digest")
+            selected = _contract_listed_upload(producer, tooling_observed, job,
+                f"{unsigned_prefix}-{producer['tree']}", token, listed=artifacts)
+            selected_id, selected_digest = selected["id"], selected["digest"]
         plan_bytes = read_regular_file_bytes(plan_path, max_bytes=16 * 1024 * 1024, reject_symlink_parents=True)
         plan = load_json_bytes(plan_bytes)
         if type(plan) is not dict or any(plan.get(field) != producer[name] for field, name in (
@@ -162,6 +165,8 @@ No executable or product bytes are built, executed or repacked here.
         artifact, raw = _download_contract_ci_upload(selected_id, selected_digest,
             name, producer, tooling_observed["run"], token)
         _require_artifact_job_window(tooling_observed, job, artifact)
+        if original_tooling is None and selected != artifact:
+            raise ValueError("Contract tooling upload changed during acquisition")
         if original_tooling is not None and len(raw) != original_tooling["artifactBytes"]:
             raise ValueError("Original tooling upload length differs")
         archive = transport / "original-ci.zip"

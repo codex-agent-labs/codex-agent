@@ -148,6 +148,12 @@ class NestedSdkPlannerReplayTest(unittest.TestCase):
         return stack
 
     def test_nested_upload_replays_real_state_before_partial_catalog(self):
+        self._partial_catalog(carried=False)
+
+    def test_carried_nested_upload_replays_real_state_before_partial_catalog(self):
+        self._partial_catalog(carried=True)
+
+    def _partial_catalog(self, *, carried):
         adapter = contract_fixture.adapter
         resumed = self.resume()
         ready = load_canonical_json(resumed / "phase-plans/sdk-sdk-core-binary-common.json")
@@ -226,6 +232,17 @@ class NestedSdkPlannerReplayTest(unittest.TestCase):
             source_api + "/actions/runs/7/attempts/2": run,
             source_api + "/git/commits/" + self.producer["commit"]: commit,
         }
+        job["run_attempt"] = 2
+        run["run_started_at"] = "2026-09-13T09:00:00Z"
+        run["referenced_workflows"].append({
+            "path": f"{repository}/.github/workflows/product-validation.yml@{pin}", "sha": pin})
+        resume_job = {**job, "id": 899, "name": "product-validation / product-resume"}
+        if carried:
+            run.update(status="completed", conclusion="failure")
+            observed[source_api + "/actions/runs/7/attempts/3"] = {
+                **run, "status": "in_progress", "conclusion": None, "run_attempt": 3,
+                "run_started_at": "2026-09-13T11:00:00Z"}
+            environment["GITHUB_RUN_ATTEMPT"] = "3"
         detail = artifact
         def official(url, token):
             self.assertEqual("synthetic-token", token)
@@ -233,7 +250,8 @@ class NestedSdkPlannerReplayTest(unittest.TestCase):
         def pages(url, field, token):
             self.assertEqual("synthetic-token", token)
             return {
-                (source_api + "/actions/runs/7/attempts/2/jobs", "jobs"): [job],
+                (source_api + "/actions/runs/7/attempts/2/jobs", "jobs"): [job, resume_job],
+                (source_api + "/actions/runs/7/attempts/3/jobs", "jobs"): [{**job, "id": 902, "run_attempt": 3}],
                 (source_api + "/actions/runs/7/artifacts", "artifacts"): [artifact],
             }[(url, field)]
         # This Contract fixture has a synthetic impact plan (lanes={}); its
@@ -263,15 +281,19 @@ class NestedSdkPlannerReplayTest(unittest.TestCase):
             transport = adapter.capture_runtime_resume_upload(self.plan_path, captured,
                 artifact_id=int(selected["artifact_id"]), artifact_sha256=selected["artifact_digest"],
                 trusted_workflow_sha=pin, repository_root=self.repository,
-                environ=self.environment, token="synthetic-token",
+                environ=environment, token="synthetic-token", allow_earlier_attempt=True,
                 sdk_state_wave=int(selected["sdk_state_wave"]))
-        self.assertEqual("in_progress", transport["observed"][0]["run"]["status"])
+        self.assertEqual("completed" if carried else "in_progress", transport["observed"][0]["run"]["status"])
+        self.assertEqual(self.producer, transport["captureProducer"])
+        self.assertEqual([job, resume_job], transport["observed"][0]["jobs"])
         original = captured / "original"
-        with self.control_seams():
+        with self.control_seams(), \
+                patch.object(adapter, "api_json", side_effect=official), \
+                patch.object(adapter, "paginated_items", side_effect=pages):
             state = adapter._verified_product_state(
                 original / "product-resume-inputs/plan/impact-plan.json",
                 original / "product-resume-state", original / "runtime-state",
-                self.repository, self.environment, None, sdk_original_workflow_sha=pin)
+                self.repository, environment, None, sdk_original_workflow_sha=pin)
         self.assertEqual("retained", state.prior_by_instance[self.sdk]["state"])
         destination = self.scratch / "partial-catalog"
         summary = stage_partial_sdk_catalog(state, destination)

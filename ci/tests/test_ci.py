@@ -336,10 +336,16 @@ class RunLaneContractTest(unittest.TestCase):
         self.assertIn('--execution-archive "$originals/binary/stage/outputs/execution/contract-execution.zip"', job)
         self.assertIn("build/contract-attestation-inputs/phases/metadata/stage", job)
         self.assertIn("build/contract-attestation-inputs/execution-closure", job)
-        self.assertIn(
-            "codex-agent-product-phase-contract-contract-binary-common-${{ fromJSON(inputs.planOutputs).validation_tree }}",
-            job,
-        )
+        self.assertIn('artifact-ids: ${{ fromJSON(inputs.planOutputs).plan_id }}', job)
+        self.assertIn('TRUSTED_WORKFLOW_SHA: ${{ inputs.trustedWorkflowSha }}', job)
+        self.assertIn('--capture-binary-publisher "$TRUSTED_WORKFLOW_SHA"', job)
+        self.assertIn('--phase-shard build/product-phase/contract-contract-binary-common', job)
+        self.assertNotIn('name: codex-agent-product-phase-contract-contract-binary-common-', job)
+        reader = (CI_ROOT / "product_reuse.py").read_text(encoding="utf-8")
+        reader = reader.split("def _capture_contract_binary(", 1)[1].split("\ndef ", 1)[0]
+        self.assertIn('codex-agent-product-phase-contract-contract-binary-common-{producer[\'tree\']}', reader)
+        self.assertIn('product-validation / contract-validation / product-contracts', reader)
+        self.assertIn('_contract_listed_upload(producer, observed, job, name, token)', reader)
         for phase in ("package", "validation", "metadata"):
             self.assertIn(
                 f"codex-agent-product-phase-contract-contract-{phase}-common-${{{{ fromJSON(inputs.planOutputs).validation_tree }}}}",

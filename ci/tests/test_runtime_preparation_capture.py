@@ -23,6 +23,8 @@ class RuntimePreparationCaptureTest(unittest.TestCase):
         self.fixture = fixtures.RuntimeAggregateUploadTest(methodName='runTest')
         self.addCleanup(self.fixture.doCleanups)
         self.fixture.setUp()
+        self.fixture.run["run_started_at"] = "2026-09-11T09:00:00Z"
+        self.fixture.jobs[0]["run_attempt"] = 2
         self.configure('linux-x64')
 
     def configure(self, target, *, retained=False):
@@ -42,13 +44,17 @@ class RuntimePreparationCaptureTest(unittest.TestCase):
 
     def call(self, **changes):
         f = self.fixture
+        def api(url, token):
+            if "/actions/runs/71/artifacts?" in url:
+                return json.dumps({"artifacts": [f.artifact]}).encode()
+            return f.api(url, token)
         def stream(artifact, token, destination, *, max_bytes):
             self.assertEqual(f.artifact, artifact)
             self.assertEqual('synthetic-token', token)
             self.assertEqual(capture.products._CATALOG_LIMIT, max_bytes)
             Path(destination).write_bytes(f.raw)
         with patch.object(capture.products, '_validate_plan', return_value=f.plan), \
-                patch('reuse.api_request', side_effect=f.api), \
+                patch('reuse.api_request', side_effect=api), \
                 patch.object(capture.products, 'download_artifact_to_file', side_effect=stream):
             return capture.capture_runtime_signing_preparation(f.plan_path, f.output, **{
                 'target': self.target, 'artifact_id': 701, 'artifact_sha256': f.artifact['digest'],

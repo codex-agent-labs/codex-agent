@@ -70,7 +70,7 @@ class RuntimeResumeCaptureTest(unittest.TestCase):
         def jobs(url, *args):
             # GitHub also projects this old window into the later attempt,
             # changing the job ID without executing the successful job again.
-            return [dict(original_job, id=999)] if "/attempts/4/" in url else [original_job]
+            return [dict(original_job, id=999, run_attempt=4)] if "/attempts/4/" in url else [dict(original_job, run_attempt=3)]
         def query(url, *args):
             if "/artifacts/" in url: return artifact
             if url in self.association: return self.association[url]
@@ -79,6 +79,8 @@ class RuntimeResumeCaptureTest(unittest.TestCase):
             return {**self.run, "run_attempt": attempt, "run_started_at":
                     "2026-01-01T12:00:00Z" if attempt == 4 else "2026-01-01T09:59:00Z"}
         def selected_jobs(url, *args):
+            if url.endswith("/artifacts"):
+                return [artifact]
             return jobs(url, *args) if any(f"/attempts/{i}/" in url for i in (3, 4)) else []
         with mock.patch.object(product_reuse, "api_json", side_effect=query), \
                 mock.patch.object(product_reuse, "paginated_items", side_effect=selected_jobs), \
@@ -90,6 +92,95 @@ class RuntimeResumeCaptureTest(unittest.TestCase):
                 repository_root=self.root, environ=environment, token="synthetic", allow_earlier_attempt=True)
         self.assertEqual(self.producer, result["captureProducer"])
         self.assertEqual("4", environment["GITHUB_RUN_ATTEMPT"])
+
+    def test_wave_four_relay_requires_the_single_actual_execution(self):
+        # Reuse the same validated plan and the same small ZIP for every arm.
+        raw = archive({**self.contents, "runtime-state/value": b"unchanged"})
+        prefix = f"codex-agent-runtime-wave-4-state-{self.producer['tree']}-attempt-"
+        env = self.environment
+        def stamp(hour):
+            return f"2026-01-01T{hour:02d}:00:00Z"
+
+        def capture(tag, current, executed, *, relay=True, fault=None):
+            directory = self.root / "build" / tag
+            artifact = dict(self.artifact, name=prefix + str(executed), digest=sha256_bytes(raw),
+                            size_in_bytes=len(raw), created_at=stamp(10), updated_at=stamp(10))
+            listed = [artifact]
+            if fault == "duplicate":
+                listed.append(dict(artifact, id=102))
+            elif fault == "window":
+                artifact["created_at"] = stamp(8)
+            elif fault == "update":
+                artifact["updated_at"] = stamp(12)
+            elif fault == "head":
+                artifact["workflow_run"] = dict(artifact["workflow_run"], head_sha="0" * 40)
+            elif fault == "digest":
+                artifact["digest"] = "sha256:" + "0" * 64
+            elif fault == "id":
+                artifact["id"] = 102
+            elif fault == "name":
+                artifact["name"] = prefix + "3"
+            elif fault == "run":
+                artifact["workflow_run"] = dict(artifact["workflow_run"], id=92)
+
+            def get(url, *args):
+                if "/artifacts/" in url:
+                    return artifact
+                if url in self.association:
+                    return self.association[url]
+                if "/commits/" in url:
+                    return self.commit
+                attempt = int(url.rsplit("/", 1)[1])
+                run = dict(self.run, run_attempt=attempt, run_started_at=stamp(8 if attempt == 1 else 12))
+                if fault == f"workflow-{attempt}":
+                    run["referenced_workflows"] = [dict(run["referenced_workflows"][0], sha="0" * 40)]
+                return run
+
+            def page(url, *args):
+                if url.endswith("/artifacts"):
+                    return listed
+                attempt = int(url.split("/attempts/")[1].split("/")[0])
+                job = dict(self.job, name="product-validation / runtime-collect-4",
+                           id=900 + attempt, run_attempt=attempt, started_at=stamp(9), completed_at=stamp(11))
+                if attempt == 2 and (executed == 2 or fault in ("superseded", "failed")):
+                    job.update(started_at=stamp(13), completed_at=stamp(15))
+                    if fault == "failed":
+                        job["conclusion"] = "failure"
+                if fault == "job-head":
+                    job["head_sha"] = "1" * 40
+                return [job]
+
+            if executed == 2 and fault is None:
+                artifact.update(created_at=stamp(14), updated_at=stamp(14))
+            with mock.patch.object(product_reuse, "api_json", side_effect=get), \
+                    mock.patch.object(product_reuse, "paginated_items", side_effect=page), \
+                    mock.patch.object(product_reuse, "download_artifact_to_file",
+                        side_effect=lambda a, t, destination, **kw: Path(destination).write_bytes(raw)):
+                result = product_reuse.capture_runtime_resume_upload(
+                    self.plan_path, directory, artifact_id=101, artifact_sha256=sha256_bytes(raw),
+                    trusted_workflow_sha=self.pin, repository_root=self.root, state_wave=4,
+                    environ=dict(env, GITHUB_RUN_ATTEMPT=str(current)), token="synthetic",
+                    allow_earlier_attempt=relay)
+            self.assertEqual(executed, result["captureProducer"]["runAttempt"])
+            self.assertEqual(900 + executed, result["observed"][0]["jobs"][0]["id"])
+            self.assertEqual(b"unchanged", (directory / "original/runtime-state/value").read_bytes())
+            return result
+
+        for attempt in (1, 2):
+            # For a fresh execution the exact transport record is unchanged.
+            self.assertEqual(capture(f"direct-{attempt}", attempt, attempt, relay=False),
+                             capture(f"relay-{attempt}", attempt, attempt))
+        capture("carried", 2, 1)
+        for fault in ("superseded", "failed", "duplicate", "workflow-1", "workflow-2", "head",
+                      "job-head", "window", "update", "digest", "id", "name", "run"):
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                capture(fault, 2, 1, fault=fault)
+            self.assertFalse((self.root / "build" / fault).exists())
+        for fault in ("workflow-1", "head", "job-head", "window", "update", "digest", "id", "name", "run"):
+            with self.subTest(first=fault), self.assertRaises(ValueError):
+                capture("first-" + fault, 1, 1, fault=fault)
+        with self.assertRaises(ValueError):
+            capture("future", 1, 2)
 
     def capture_members(self, destination, members):
         raw = archive(members)

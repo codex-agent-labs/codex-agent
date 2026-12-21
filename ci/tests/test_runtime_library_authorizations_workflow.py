@@ -85,6 +85,9 @@ class RuntimeLibraryAuthorizationsWorkflowTest(unittest.TestCase):
                      (False, validation, False), (True, {**validation, "extra": 1}, False),
                      (True, {**validation, "kind": "runtime-library-authorizations"}, False),
                      (True, {**validation, "originalRunId": True}, False)]
+            cases.extend([(True, dict(validation, extensionBoundary="FIRST_EXTENSION_EXPORTED"), True),
+                          (True, dict(validation, extensionBoundary="other"), False),
+                          (False, dict(legacy, extensionBoundary="FIRST_EXTENSION_EXPORTED"), False)])
             for mode, value, accepted in cases:
                 raw = canonical_json_bytes(value)
                 env = {**environment, "VALIDATION_ONLY": str(mode).lower(),

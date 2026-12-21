@@ -1874,6 +1874,85 @@ def _verify_contract_ci_capture(root: Path, contract_version: str, *, with_trans
         raise ValueError("Contract uploaded metadata stage differs from its original receipt")
 
 
+def _contract_origin(current, job, workflow, sha, token, observed=None):
+    """Separate the protected caller from the job that executed its prerequisite."""
+    from sdk_apple_upload_locator import resolve_job_origin
+    if observed is None:
+        observed = _observe_ci_producer_jobs({"source": current}, jobs_by_phase={"source": job},
+            trusted_workflows_by_phase={"source": {"path": workflow, "sha": sha}}, token=token)[0]
+    # A legacy observation can only identify an unsuffixed original when
+    # no earlier attempt could have produced it.
+    if current["runAttempt"] > 1 and "run_started_at" not in observed["run"]:
+        raise ValueError("Contract relay requires the actual attempt boundary")
+    return resolve_job_origin(current, observed, job=job, trusted_workflow_sha=sha,
+                              workflow_path=workflow, token=token)
+
+
+def _contract_job_upload(listed, name, job, observation):
+    """Contract uploads predate attempt suffixes. Discard only other execution windows."""
+    matches = _matching_ci_jobs(observation["jobs"], job)
+    if len(matches) != 1:
+        raise ValueError("Original Contract job is missing or ambiguous")
+    def utc(value):
+        stamp = datetime.fromisoformat(require_string(value, "Contract upload timestamp").replace("Z", "+00:00"))
+        if stamp.utcoffset() != timedelta(0):
+            raise ValueError("Original Contract timestamps must be UTC")
+        return stamp
+    start, end = utc(matches[0].get("started_at")), utc(matches[0].get("completed_at"))
+    selected = [row for row in listed if isinstance(row, dict) and row.get("name") == name
+                and start <= utc(row.get("created_at")) <= end]
+    if len(selected) != 1:
+        raise ValueError("Original Contract upload is missing or ambiguous in its job window")
+    row, = selected
+    if "updated_at" in row and not utc(row["created_at"]) <= utc(row["updated_at"]) <= end:
+        raise ValueError("Original Contract upload changed outside its job window")
+    return row
+
+
+def _contract_listed_upload(producer, observed, job, name, token, *, pinned=None, listed=None):
+    if listed is None:
+        listed = paginated_items(
+            f"https://api.github.com/repos/{producer['repository']}/actions/runs/{producer['runId']}/artifacts",
+            "artifacts", token)
+    candidate = _contract_job_upload(listed, name, job, observed)
+    if pinned is not None and (candidate.get("id"), candidate.get("digest")) != pinned:
+        raise ValueError("Original Contract upload differs from the caller pin")
+    detail = _contract_ci_upload_metadata(candidate.get("id"), candidate.get("digest"), name,
+                                         producer, observed["run"], token)
+    if any(detail.get(key) != candidate.get(key) for key in
+           ("id", "name", "digest", "size_in_bytes", "created_at", "updated_at", "expired", "workflow_run")):
+        raise ValueError("Original Contract upload differs from its listing")
+    _require_artifact_job_window(observed, job, detail)
+    return detail
+
+
+def _capture_contract_binary(plan_path, destination, *, workflow_sha, token, root, environment):
+    """Fetch the exact successful matrix job, including after a continuation-only retry."""
+    plan = _validate_plan(plan_path, root)
+    if plan["remoteBuildAuthorized"] is not True or plan["event"] not in ("pull_request", "merge_group"):
+        raise ValueError("Contract binary capture requires an authorized PR or merge-group plan")
+    current = _consumer(plan, environment)["producer"]
+    job = "product-validation / contract-validation / product-contracts"
+    producer, observed = _contract_origin(current, job, ".github/workflows/contract-validation.yml",
+                                           workflow_sha, token)
+    name = f"codex-agent-product-phase-contract-contract-binary-common-{producer['tree']}"
+    listed = _contract_listed_upload(producer, observed, job, name, token)
+    with tempfile.TemporaryDirectory(prefix="contract-binary-") as work:
+        archive = Path(work).resolve() / "binary.zip"
+        detail, _ = _download_contract_ci_upload(listed["id"], listed["digest"], name, producer,
+                                                 observed["run"], token, destination=archive)
+        if detail != listed:
+            raise ValueError("Contract binary changed during capture")
+        inventory, _, _ = verified_zip_contents(archive, retained_paths=(), **_CATALOG_ZIP_LIMITS)
+        shard = archive.parent / "shard"
+        safe_extract(archive, shard)
+        verified = verify_phase_shard(shard, PhaseInstanceId("contract", "contract", "binary", "common"))
+        if verified["receipt"]["producer"] != producer:
+            raise ValueError("Contract binary differs from its successful original")
+        publish_regular_tree(shard, destination, expected_inventory=inventory)
+    return producer
+
+
 def capture_contract_ci_artifact(
     destination: Path, *, artifact_id: int, artifact_sha256: str,
     transport_producer: Mapping[str, Any], trusted_workflow_sha: str,
@@ -1902,10 +1981,19 @@ def capture_contract_ci_artifact(
     observed = _observe_contract_producer_runs(
         {"metadata": transport_producer}, phases=("metadata",),
         token=token, **policy)
+    if trusted_workflow_path is not None:
+        transport_producer, actual = _contract_origin(transport_producer, selected_job, trusted_workflow_path,
+            trusted_workflow_sha, token, observed[0])
+        observed = [actual]
+        pinned = _contract_listed_upload(transport_producer, actual, selected_job,
+            f"codex-agent-contract-attestation-inputs-{transport_producer['tree']}", token,
+            pinned=(artifact_id, artifact_sha256))
     artifact, raw = _download_contract_ci_upload(
         artifact_id, artifact_sha256,
         f"codex-agent-contract-attestation-inputs-{transport_producer['tree']}",
         transport_producer, observed[0]["run"], token)
+    if trusted_workflow_path is not None and artifact != pinned:
+        raise ValueError("Contract inputs changed during capture")
     _require_artifact_job_window(observed[0], selected_job, artifact)
     with tempfile.TemporaryDirectory(prefix="contract-ci-capture-") as temporary:
         root = Path(temporary).resolve()
@@ -1939,6 +2027,7 @@ def capture_contract_original_ci_phases(
     keys_directory: Path | None = None,
     trusted_workflows_by_phase: Mapping[str, Any] | None = None,
     jobs_by_phase: Mapping[str, str] | None = None,
+    current_caller=None,
 ) -> dict[str, Any]:
     """Bind original CI or release-attested receipts; never authorize new signing."""
     require_semver(contract_version, "Original Contract version")
@@ -2040,6 +2129,7 @@ def capture_contract_original_ci_phases(
             token=token, **policy)
         attempts = {(value["run"]["id"], value["run"]["run_attempt"]): value for value in observed}
         inventories, artifacts, shard_files = {}, {}, {}
+        current_origins = {}
         for phase in ci_phases:
             producer = producers[phase]
             run_id = producer["runId"]
@@ -2047,17 +2137,31 @@ def capture_contract_original_ci_phases(
                 inventories[run_id] = paginated_items(
                     f"https://api.github.com/repos/codex-agent-labs/codex-agent/actions/runs/{run_id}/artifacts", "artifacts", token)
             name = f"codex-agent-product-phase-contract-contract-{phase}-common-{producer['tree']}"
-            candidates = [value for value in inventories[run_id] if isinstance(value, dict) and value.get("name") == name]
-            if len(candidates) != 1:
-                raise ValueError(f"Original Contract {phase} upload is missing or ambiguous")
-            candidate = candidates[0]
             attempt = attempts[(run_id, producer["runAttempt"])]
+            job_name = selected_jobs[phase]
+            if current_caller is not None and run_id == current_caller["runId"]:
+                if job_name not in current_origins:
+                    current_origins[job_name] = _contract_origin(current_caller, job_name,
+                        trusted_workflows_by_phase[phase]["path"], trusted_workflow_sha, token,
+                        attempt if current_caller == producer else None)
+                origin, actual = current_origins[job_name]
+                if origin != producer or _matching_ci_jobs(actual["jobs"], job_name) != _matching_ci_jobs(
+                        attempt["jobs"], job_name):
+                    raise ValueError("Contract phase differs from its latest successful execution")
+                candidate = _contract_listed_upload(producer, actual, job_name, name, token,
+                                                    listed=inventories[run_id])
+            else:
+                candidates = [value for value in inventories[run_id] if isinstance(value, dict) and value.get("name") == name]
+                if len(candidates) != 1:
+                    raise ValueError(f"Original Contract {phase} upload is missing or ambiguous")
+                candidate = candidates[0]
             artifact, raw = _download_contract_ci_upload(
                 candidate.get("id"), candidate.get("digest"), name, producer,
                 attempt["run"], token)
             # Artifact run IDs do not distinguish attempts. Bind the upload to
             # the successful original job observed through its exact-attempt API.
-            job_name = selected_jobs[phase]
+            if current_caller is not None and run_id == current_caller["runId"] and artifact != candidate:
+                raise ValueError("Original Contract phase metadata changed during acquisition")
             _require_artifact_job_window(attempt, job_name, artifact)
             archive = root / f"{phase}.zip"
             archive.write_bytes(raw)
@@ -4928,9 +5032,10 @@ def _verify_completed_contract_state(plan, discovery, state, root, environment, 
         raise ValueError("Deferred Contract state requires native Contract completion")
     consumer = _consumer(plan, environment)
     completed_frozen.check_consumer(consumer)
-    for directory in (discovery, state):
-        if _canonical_control(directory / "producer.json", "Contract control producer") != consumer["producer"]:
-            raise ValueError("Deferred Contract producer differs from the current execution")
+    original = _same_run_state_consumer(consumer,
+        _canonical_control(discovery / "producer.json", "Contract control producer"))["producer"]
+    if _canonical_control(state / "producer.json", "Contract control producer") != original:
+        raise ValueError("Deferred Contract producer differs from its original plan")
     request = _relocated_wave_control(discovery / "contract-reuse-request.json", "Contract reuse request", root)
     contract = PhaseInstanceId("contract", "contract", "metadata", "common")
     authorities, unavailable = _authorities(root, plan["validationCommit"], _dependency_closure((contract,)))
@@ -4949,7 +5054,8 @@ def _verify_completed_contract_state(plan, discovery, state, root, environment, 
     for directory in (discovery, state):
         if _canonical_control(directory / "contract-reuse-result.json", "Completed Contract result") != replay:
             raise ValueError("Deferred Contract result is not reproducible from current native candidates")
-    records, phases = _completed_contract_objects(plan, state, state, environment, completed_frozen=completed_frozen)
+    records, phases = _completed_contract_objects(plan, state, state, environment, completed_frozen=completed_frozen,
+        original_run_id=original["runId"], original_run_attempt=original["runAttempt"])
     for row in records:
         if completed_frozen.envelope(row) is None:
             raise ValueError("Deferred Contract state contains an unqualified object")
@@ -4989,7 +5095,9 @@ def prepare_contract_resume_controls(plan_path, discovery_root, state_root, dest
         resolution = {"schemaVersion": 1, "result": "complete", "fullReuse": True,
             "phases": phases, "matrices": {"contract": [], "runtime": [], "sdk": []}}
         write_carrier(prepared / "state/carrier", resolution, tuple(sorted(sources)), sources,
-            _consumer(plan, environment), object_root=prepared / "state", completed_frozen=completed_frozen)
+            _same_run_state_consumer(_consumer(plan, environment),
+                _canonical_control(prepared / "state/producer.json", "Original Contract consumer")),
+            object_root=prepared / "state", completed_frozen=completed_frozen)
         _verify_completed_contract_state(plan, prepared / "plan/product-reuse", prepared / "state", root,
             environment, completed_frozen)
         if (read_regular_file_bytes(plan_path, reject_symlink_parents=True) != plan_bytes
@@ -5220,6 +5328,7 @@ def advance_contract(
     environ: Mapping[str, str] | None = None,
     sdk_validation_tooling: Mapping[str, Any] | None = None,
     sdk_apple_validation_policy: Mapping[str, Any] | None = None,
+    binary_producer=None,
 ) -> dict[str, Any]:
     github_output(github_output_path, {
         "contract_complete": False,
@@ -5245,10 +5354,14 @@ def advance_contract(
         raise ValueError("Contract reconciliation requires an authorized PR or merge-group run")
     environment = os.environ if environ is None else environ
     consumer = _consumer(plan, environment)
-    producer = _canonical_control(discovery_root / "producer.json", "Contract producer")
-    validate_producer(producer, "Contract producer")
-    if producer != consumer["producer"]:
-        raise ValueError("Contract producer does not match the current workflow run")
+    discovery_consumer = _same_run_state_consumer(consumer,
+        _canonical_control(discovery_root / "producer.json", "Contract producer"))
+    producer = consumer["producer"]
+    if binary_producer is not None:
+        _same_run_state_consumer(consumer, binary_producer)
+        if (state_root != discovery_root or len(shard_roots) != 1
+                or binary_producer["runAttempt"] < discovery_consumer["producer"]["runAttempt"]):
+            raise ValueError("Contract binary does not follow its authenticated plan")
 
     request = _relocated_wave_control(discovery_root / "contract-reuse-request.json", "Contract reuse request", root)
     contract = PhaseInstanceId("contract", "contract", "metadata", "common")
@@ -5332,7 +5445,8 @@ def advance_contract(
     prior_carrier_phases: dict[PhaseInstanceId, dict[str, Any]] = {}
     carrier_root = state_root / ("carrier" if prior["fullReuse"] else "reused-carrier")
     if prior_materialized:
-        verified_carrier = verify_carrier(carrier_root, prior_materialized, consumer, object_root=state_root)
+        verified_carrier = verify_carrier(carrier_root, prior_materialized,
+            discovery_consumer if state_root == discovery_root else consumer, object_root=state_root)
         prior_carrier_phases = {
             _identity(phase): phase for phase in verified_carrier["resolution"]["phases"]
         }
@@ -5392,8 +5506,11 @@ def advance_contract(
             raise ValueError(f"Unexpected Contract phase shard: {instance}")
         verified = verify_phase_shard(shard_root, instance)
         receipt = verified["receipt"]
+        if binary_producer is not None and instance.phase != "binary":
+            raise ValueError("Contract original binary observation used for another phase")
+        shard_producer = producer if binary_producer is None else binary_producer
         if (
-            receipt["producer"] != producer
+            receipt["producer"] != shard_producer
             or receipt["trustDomain"] != ("development" if plan["event"] == "pull_request" else "release")
             or receipt["productVersion"] != expected_fixed["versions"]["contract"]
             or receipt["buildKey"] != expected_builds[instance]["buildKey"]
@@ -5405,7 +5522,7 @@ def advance_contract(
             "transportSource": {
                 "kind": "phase-shard",
                 "descriptorSha256": sha256_bytes(canonical_json_bytes(descriptor)),
-                "producer": producer,
+                "producer": shard_producer,
             },
         }
         sources[instance] = shard_root / verified["objectPath"]
@@ -5587,15 +5704,12 @@ def _verified_product_state(
     current_consumer = _consumer(plan, environment)
     producer = _canonical_control(discovery_root / "producer.json", "Product producer")
     consumer = _same_run_state_consumer(current_consumer, producer)
-    original_arguments = {}
     if producer != current_consumer["producer"]:
         if not sdk_original_workflow_sha or not environment.get("GITHUB_TOKEN"):
             raise ValueError("Earlier state replay requires fresh original workflow authority and token")
         _observe_ci_producer_jobs({"state": producer},
             jobs_by_phase={"state": "product-validation / product-resume"},
             trusted_workflow_sha=sdk_original_workflow_sha, token=environment["GITHUB_TOKEN"])
-        original_arguments = {"original_run_id": producer["runId"],
-                              "original_run_attempt": producer["runAttempt"]}
 
     request = _relocated_wave_control(discovery_root / "reuse-wave-request.json", "Reuse-wave request", root)
     if completed_frozen is not None:
@@ -5722,6 +5836,15 @@ def _verified_product_state(
             if requested_scope is None or instance in closure))
         if tuple(supplied_ids) != expected_ids:
             raise ValueError("Initial availableObjects differ from authenticated original product objects")
+        # A retried product-resume can carry an earlier Contract continuation.
+        # Each transport keeps its own original consumer. Its signed handoff,
+        # exact carrier bytes and live checkpoint witness are still mandatory.
+        contract_producer = _same_run_state_consumer(consumer, _canonical_control(
+            discovery_root / "contract-state/producer.json", "Original Contract state producer"))["producer"]
+        original_arguments = {}
+        if contract_producer != current_consumer["producer"]:
+            original_arguments = {"original_run_id": contract_producer["runId"],
+                                  "original_run_attempt": contract_producer["runAttempt"]}
         with tempfile.TemporaryDirectory(prefix="codex-agent-initial-contract-", dir=root) as temporary:
             verified = Path(temporary).resolve() / "verified"
             evidence = _capture_completed_contract_handoff(
@@ -7287,14 +7410,16 @@ def execute_runtime_phase(
             plan_path, captured, artifact_id=upload["artifactId"], artifact_sha256=upload["artifactSha256"],
             expected_build_key=ready["buildKey"], trusted_workflow_sha=upload["trustedWorkflowSha"],
             repository_root=root, environ=environment, token=environment.get("GITHUB_TOKEN", ""))
-        if canonical_json_bytes(transport["captureProducer"]) != canonical_json_bytes(state.producer):
-            raise ValueError("Supervisor transport differs from the current elected producer")
+        # A re-executed binary may use an independently observed carried
+        # supervisor. Its signed selection still binds its original producer.
+        supervisor_producer = _same_run_state_consumer(
+            {"producer": state.producer}, transport["captureProducer"])["producer"]
         full_plan = _canonical_control(Path(properties["codexAgent.runtimeBinaryPlan"]), "Prepared binary plan")
         if canonical_json_bytes(full_plan) != canonical_json_bytes(ready):
             raise ValueError("Prepared binary plan differs from the original elected plan")
         verify_supervisor_handoff(
             captured / "original", repository_root=root, revision=state.producer["commit"],
-            phase_plan=full_plan, contract_manifest=manifest, producer=state.producer,
+            phase_plan=full_plan, contract_manifest=manifest, producer=supervisor_producer,
             runtime_version=state.expected_fixed["versions"]["runtime-release"])
         properties["codexAgent.desktopSupervisorDirectory"] = str(captured / "original")
     if needs_archive:
@@ -7643,6 +7768,166 @@ def _worker_artifact_prefix(product: str, instance: PhaseInstanceId) -> str:
     return f"codex-agent-{product}-worker-{component}-{instance.phase}-{instance.target}-"
 
 
+def _cut_validation_sources(producer, *, head, workflow, plan_pin, aggregate_pin, token):
+    """Validation schema 1 pins the release attempt. The plan may predate it."""
+    from sdk_apple_upload_locator import resolve_job_origin
+    url = f"https://api.github.com/repos/{producer['repository']}/actions/runs/{producer['runId']}"
+    def terminal():
+        run = api_json(url, token)
+        if (run.get("id") != producer["runId"] or run.get("head_sha") != head
+                or run.get("status") != "completed" or run.get("conclusion") != "failure"):
+            raise ValueError("Runtime validation requires the exact stopped cut")
+        return require_integer(run.get("run_attempt"), "Cold terminal attempt", 1)
+    attempt = terminal()
+    tree = producer["tree"]
+    latest = dict(producer, runAttempt=attempt)
+    jobs = {"plan": "product-validation / plan", "release": "product-validation / runtime-aggregate-attestation"}
+    observed, = _observe_ci_producer_jobs(dict.fromkeys(jobs, latest), jobs_by_phase=jobs,
+        trusted_workflow_sha=workflow, token=token)
+    listed = paginated_items(url + "/artifacts", "artifacts", token)
+    def source(role, name, pin):
+        job = jobs[role]
+        owner, actual = resolve_job_origin(latest, observed, job=job, token=token, trusted_workflow_sha=workflow)
+        if not actual["run"].get("run_started_at"):
+            raise ValueError("Cold validation lacks the execution attempt boundary")
+        if actual["run"]["head_sha"] != head or owner["runAttempt"] > producer["runAttempt"]:
+            raise ValueError("Runtime validation changed source or selected a later attempt")
+        detail = _contract_listed_upload(owner, actual, job, name, token, pinned=pin, listed=listed)
+        if not detail.get("updated_at"):
+            raise ValueError("Cold upload lacks its final custody timestamp")
+        return owner, actual["run"], detail
+    plan = source("plan", "codex-agent-ci-plan-control-" + tree, plan_pin)
+    release = source("release", f"codex-agent-runtime-aggregate-release-handoff-{tree}-attempt-{producer['runAttempt']}",
+        aggregate_pin)
+    if release[0] != producer or terminal() != attempt:
+        raise ValueError("Runtime validation release changed during observation")
+    return plan
+
+
+def _cut_originals(environment, producer, workflow):
+    """Reserve reviewed originals until the normal 50, 51 and 52 elections.
+
+    A retained iOS binary admitted during discovery would put 51 rows into
+    collector 5. A retained JS package would elect validation before the cut.
+    Selectors defer those *bytes*, never their verification or their receipts.
+    """
+    raw = environment.get("CODEX_AGENT_CUT_ORIGINALS")
+    if not raw:
+        return {}
+    roles = {
+        "runtime": PhaseInstanceId("runtime", "runtime-aggregate", "metadata", "aggregate"),
+        "ios": PhaseInstanceId("sdk", "sdk-ios", "binary", "ios"),
+        "js": PhaseInstanceId("sdk", "javascript", "package", "node"),
+    }
+    value = require_object(load_canonical_json_bytes((raw + "\n").encode()), "Cold originals")
+    if (not value or set(value) - roles.keys() or producer["event"] != "pull_request"
+            or producer["repository"] != "codex-agent-labs/codex-agent"
+            or producer["workflowPath"] != ".github/workflows/ci.yml"):
+        raise ValueError("First extension requires exact pull request roles")
+    for role, record in value.items():
+        fields = {"producer", "jobId", "artifactId", "artifactSha256", "artifactBytes", "head", "workflowSha", "buildKey"}
+        if role == "runtime" and "release" in record:
+            fields.add("release")
+        require_exact_keys(record, fields, "Cold worker")
+        previous = validate_producer(record["producer"], "Cold worker")
+        if "release" in fields:
+            pin = require_exact_keys(record["release"], {"runAttempt", "jobId", "artifactId",
+                                     "artifactSha256", "artifactBytes"}, "Cold aggregate release")
+            require_integer(pin["runAttempt"], "Cold aggregate signer attempt", previous["runAttempt"])
+            for field in ("jobId", "artifactId", "artifactBytes"):
+                require_integer(pin[field], "Cold aggregate signer " + field, 1)
+            require_sha256(pin["artifactSha256"], "Cold aggregate signer upload digest")
+        if (previous["runId"] >= producer["runId"] or record["workflowSha"] != workflow
+                or any(previous[k] != producer[k] for k in ("repository", "workflowPath", "event", "pullRequest", "tree"))
+                or any(not isinstance(sha, str) or not _OID.fullmatch(sha) for sha in (record["head"], workflow))):
+            raise ValueError("First extension original differs from caller, scope, tree or publisher")
+        for field in ("jobId", "artifactId", "artifactBytes"):
+            require_integer(record[field], "Cold worker " + field, 1)
+        for field in ("artifactSha256", "buildKey"):
+            require_sha256(record[field], "Cold worker " + field)
+    return {roles[key]: row for key, row in value.items()}
+
+
+def _observe_cut_original(instance, key, record, *, producer, token, workflow):
+    """Trace the latest prior attempt before consuming one reviewed shard."""
+    from sdk_apple_upload_locator import resolve_job_origin
+    original = record["producer"]
+    prefix = f"https://api.github.com/repos/{producer['repository']}/actions/runs/"
+    url = prefix + str(original["runId"])
+    def terminal():
+        run = api_json(url, token)
+        if (run.get("id") != original["runId"] or run.get("head_sha") != record["head"]
+                or run.get("status") != "completed" or run.get("conclusion") not in ("failure", "cancelled")):
+            raise ValueError("First extension original must be from an interrupted run of this PR")
+        return require_integer(run.get("run_attempt"), "Prior terminal attempt", 1)
+    attempt = terminal()
+    if (key != record["buildKey"] or attempt < original["runAttempt"]
+            or _original_ci_run(producer, token)["head_sha"] != record["head"]):
+        raise ValueError("Cold original changes the head, election or attempt")
+    job = _worker_job_name(instance.product, instance)
+    matrix_key = key if instance.product == "sdk" else None
+    latest = dict(original, runAttempt=attempt)
+    final = _observe_ci_producer_jobs({"cut": latest}, jobs_by_phase={"cut": job},
+        trusted_workflow_sha=workflow, token=token,
+        **({"build_keys_by_phase": {"cut": key}} if matrix_key else {}))[0]
+    signer = "product-validation / runtime-aggregate-attestation"
+    signed = False
+    for number in range(1, attempt + 1):
+        rows = (final["jobs"] if number == attempt else
+                paginated_items(f"{url}/attempts/{number}/jobs", "jobs", token))
+        if not rows or any(
+                (j["name"].startswith("product-validation / sdk-javascript-validation-node")
+                 or j["name"] == "product-validation / sdk-collect-2")
+                and (j.get("conclusion") != "skipped" or j.get("steps")) for j in rows):
+            raise ValueError("Original cut missing or JavaScript validation already started")
+        signed |= any(j["name"] == signer and j.get("conclusion") == "success" for j in rows)
+    if instance.product == "runtime":
+        signers = _matching_ci_jobs(final["jobs"], signer)
+        if (len(signers) != 1 or signers[0].get("status") != "completed"
+                or signed != ("release" in record)):
+            raise ValueError("Original cut differs from reviewed aggregate signer history")
+        if signed:
+            pin = record["release"]
+            owner, execution = resolve_job_origin(latest, final, job=signer, token=token,
+                                                   trusted_workflow_sha=workflow)
+            if not execution["run"].get("run_started_at"):
+                raise ValueError("Cold release lacks the execution attempt boundary")
+            if (owner["runAttempt"] != pin["runAttempt"] or execution["run"]["head_sha"] != record["head"]
+                    or _matching_ci_jobs(execution["jobs"], signer)[0]["id"] != pin["jobId"]):
+                raise ValueError("Aggregate release producer differs from the original signer")
+            release_name = (f"codex-agent-runtime-aggregate-release-handoff-{owner['tree']}"
+                            f"-attempt-{owner['runAttempt']}")
+            detail = _contract_listed_upload(owner, execution, signer, release_name, token,
+                pinned=(pin["artifactId"], pin["artifactSha256"]))
+            if detail["size_in_bytes"] != pin["artifactBytes"]:
+                raise ValueError("Original aggregate release changed size")
+    effective, observed = resolve_job_origin(latest, final, job=job, token=token,
+        trusted_workflow_sha=workflow, expected_build_key=matrix_key)
+    workers = _matching_ci_jobs(observed["jobs"], job, expected_build_key=matrix_key)
+    if (effective != original or observed["run"]["head_sha"] != record["head"] or
+            len(workers) != 1 or workers[0]["id"] != record["jobId"] or
+            workers[0].get("run_attempt") != original["runAttempt"]):
+        raise ValueError("Original worker changed or was superseded")
+    name = (_worker_artifact_prefix(instance.product, instance) + key[7:] + "-"
+            + original["tree"] + f"-attempt-{original['runAttempt']}")
+    uploads = [a for a in paginated_items(url + "/artifacts", "artifacts", token) if a["name"] == name]
+    if len(uploads) != 1:
+        raise ValueError("First extension worker upload missing or ambiguous")
+    row = _contract_ci_upload_metadata(record["artifactId"], record["artifactSha256"], name,
+        original, observed["run"], token)
+    _require_artifact_job_window(observed, workers[0]["name"], row)
+    updated = datetime.fromisoformat(require_string(row.get("updated_at"), "Cold upload timestamp").replace("Z", "+00:00"))
+    if (any(uploads[0].get(k) != row[k] for k in
+            ("id", "digest", "size_in_bytes", "created_at", "updated_at", "expired"))
+            or record["artifactBytes"] != row["size_in_bytes"]
+            or updated.utcoffset() != timedelta(0)
+            or not datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")) <= updated <=
+                datetime.fromisoformat(workers[0]["completed_at"].replace("Z", "+00:00"))
+            or terminal() != attempt):
+        raise ValueError("Cold original differs from reviewed upload or window")
+    return observed, row
+
+
 def preflight_worker_uploads(plan_path, *, product, wave, family=None,
         trusted_workflow_sha, token, repository_root=None, environ=None):
     """Fail cheaply on absent uploads; presence is only a hint for full collection."""
@@ -7672,7 +7957,7 @@ def preflight_worker_uploads(plan_path, *, product, wave, family=None,
     prefixes = tuple(_worker_artifact_prefix(kind, i)
                      for i in PHASE_INSTANCE_IDS if selected(i))
     suffixes = tuple(f"-{producer['tree']}-attempt-{attempt}" for attempt in
-        (range(1, producer["runAttempt"] + 1) if product.startswith("sdk") else (producer["runAttempt"],)))
+        range(1, producer["runAttempt"] + 1))
     artifacts = paginated_items(
         f"https://api.github.com/repos/{producer['repository']}/actions/runs/{producer['runId']}/artifacts",
         "artifacts", token)
@@ -7680,6 +7965,13 @@ def preflight_worker_uploads(plan_path, *, product, wave, family=None,
            and item["name"].startswith(prefixes) and item["name"].endswith(suffixes)
            for item in artifacts):
         return
+    for instance, record in _cut_originals(environment, producer, trusted_workflow_sha).items():
+        if selected(instance) and (product, wave) in (("runtime", 5), ("sdk-ios-binary", 3), ("sdk", 1)):
+            if environment.get("CODEX_AGENT_CUT_WORKER_RESULT") != "skipped":
+                raise ValueError("Cold reservation cannot replace an executed worker")
+            _observe_cut_original(instance, record["buildKey"], record,
+                producer=producer, token=token, workflow=trusted_workflow_sha)
+            return
     if (product, family, wave) in (("sdk", "core-binary", 11),
                                   ("sdk", "core-metadata", 14), ("sdk", "android-binary", 15),
                                   ("sdk", "android-metadata", 18)):
@@ -7733,10 +8025,16 @@ def _require_collected_sdk_original(shard, verified, consumer, workflow_sha):
         if origin is not None and any(origin.get(field, verified[key]) != verified[key]
                 for field, key in (("receipt_sha256", "receiptSha256"), ("object_sha256", "objectSha256"))):
             raise ValueError("Retained SDK receipt or object differs from its reviewed original")
+    with verification_session() as session:
+        identity = _collected_sdk_identity(shard, verified, consumer["producer"], workflow_sha)
+        if identity in session.get("collectedCutOriginals", ()):
+            if identity not in session.get("collectedSdkOriginals", ()):
+                raise ValueError("First extension shard lacks its fresh collection")
+            return receipt["producer"]
     original = (origin["producer"] if origin is not None and receipt["producer"] == origin["producer"] else
                 _same_run_state_consumer(consumer, receipt["producer"])["producer"])
-    if verified["receipt"]["product"] != "sdk":
-        raise ValueError("Earlier worker replay is SDK-only")
+    if receipt["product"] not in ("runtime", "sdk"):
+        raise ValueError("Earlier worker replay requires a collected product")
     with verification_session() as session:
         if _collected_sdk_identity(shard, verified, consumer["producer"], workflow_sha) not in session.get("collectedSdkOriginals", ()):
             raise ValueError("Earlier SDK shard requires fresh authenticated original collection")
@@ -7859,6 +8157,7 @@ def collect_runtime_workers(
         if sdk_family != "core-validation" and (len(selected) > 1 or "{" in sdk_worker_job_name
                                                 or "}" in sdk_worker_job_name):
             raise ValueError("SDK collection child route requires one exact worker")
+    reserved = _cut_originals(environment, producer, trusted_workflow_sha)
     resume_producer = producer
     if product == "sdk" and (discovery_root / "producer.json").is_file():
         resume_producer = _same_run_state_consumer({"producer": producer},
@@ -7916,8 +8215,39 @@ def collect_runtime_workers(
                     # One original transfer/preparation at a time. The other
                     # slot may run its full gate; Git source acquisition stays serial.
                     preparation.enter_context(preparation_lock)
+                cut = reserved.get(instance)
                 original_producer, original_observed, original_jobs = producer, observed, jobs
+                if not cut and product == "runtime" and producer["runAttempt"] > 1:
+                    # Do not hunt backwards for a successful worker. A failed
+                    # current row may carry diagnostics but grants no admission.
+                    matches = _matching_ci_jobs(jobs, job_name)
+                    if len(matches) == 1 and matches[0].get("conclusion") == "success":
+                        from sdk_apple_upload_locator import resolve_job_origin
+                        original_producer, origin = resolve_job_origin(producer, observed[0],
+                            job=job_name, trusted_workflow_sha=trusted_workflow_sha, token=token)
+                        original_observed, original_jobs = [origin], origin["jobs"]
+                        if original_producer != producer:
+                            row["originalObservation"] = original_observed
+                            prefix = artifact_name.rsplit("-attempt-", 1)[0]
+                            effective = original_producer["runAttempt"]
+                            later = {f"{prefix}-attempt-{n}" for n in range(effective + 1, producer["runAttempt"] + 1)}
+                            if any(item.get("name") in later for item in artifacts):
+                                raise ValueError("Projected Runtime job has a later worker upload")
+                            artifact_name = row["artifactName"] = f"{prefix}-attempt-{effective}"
                 candidates = [item for item in artifacts if isinstance(item, dict) and item.get("name") == artifact_name]
+                if cut:
+                    prefix = _worker_artifact_prefix(instance.product, instance)
+                    if (environment.get("CODEX_AGENT_CUT_WORKER_RESULT") != "skipped"
+                            or not (runtime_aggregate_only or sdk_ios_binary_only or sdk_javascript_only)
+                            or any(row["name"].startswith(prefix) for row in artifacts)
+                            or any(j["name"].split(" (")[0] == job_name and
+                                (j["conclusion"] != "skipped" or j.get("steps")) for j in current_jobs)):
+                        raise ValueError("First extension cannot replace an executed worker")
+                    original, candidate = _observe_cut_original(instance, ready["buildKey"], cut,
+                        producer=producer, token=token, workflow=trusted_workflow_sha)
+                    original_producer, original_observed, original_jobs = cut["producer"], [original], original["jobs"]
+                    artifact_name, candidates = candidate["name"], [candidate]
+                    row.update(artifactName=artifact_name, originalObservation=original_observed)
                 retained_validation = retained_attestation = None
                 retained_core = None
                 if sdk_family == "ios-validation":
@@ -7958,7 +8288,7 @@ def collect_runtime_workers(
                             candidates, artifact_name = older, f"{prefix}-attempt-{attempt}"
                             original_producer = {**producer, "runAttempt": attempt}
                             row["artifactName"] = artifact_name
-                if product == "sdk" and (original_producer != producer or resume_producer != producer):
+                if not cut and product == "sdk" and (original_producer != producer or resume_producer != producer):
                     original_workflow_sha = retained_worker["workflow_sha"] if retained_worker else trusted_workflow_sha
                     workflow_policy = ({"trusted_workflows_by_phase": {"worker": {
                         "path": sdk_worker_workflow_path, "sha": original_workflow_sha}}}
@@ -8055,6 +8385,10 @@ def collect_runtime_workers(
                 if (any(value.utcoffset() != timedelta(0) for value in timestamps)
                         or not timestamps[0] <= timestamps[1] <= timestamps[2]):
                     raise ValueError("Runtime upload is outside its original job-attempt window")
+                if product == "runtime":
+                    _require_runtime_upload_window(original_observed[0], job_name, artifact)
+                if cut and artifact != candidate:
+                    raise ValueError("Cold upload changed during acquisition")
                 row["artifact"] = artifact
                 if job.get("conclusion") != "success":
                     # The exact remote original is retained in this failed row;
@@ -8261,7 +8595,10 @@ def collect_runtime_workers(
         with verification_session() as session:
             admitted = session.setdefault("collectedSdkOriginals", set())
             for shard, verified in collected_originals:
-                admitted.add(_collected_sdk_identity(shard, verified, producer, trusted_workflow_sha))
+                identity = _collected_sdk_identity(shard, verified, producer, trusted_workflow_sha)
+                admitted.add(identity)
+                if _identity(verified["receipt"]) in reserved:
+                    session.setdefault("collectedCutOriginals", set()).add(identity)
     return result
 
 
@@ -8385,7 +8722,8 @@ def advance_products(
         ]
         original_producer = producer
         if receipt["producer"] != producer:
-            if instance.product != "sdk":
+            if instance.product != "sdk" and not (
+                    instance.product == "runtime" and (runtime_workers_only or runtime_aggregate_only)):
                 raise ValueError("Product phase shard does not match its elected plan and producer")
             original_producer = _require_collected_sdk_original(shard_root, verified, consumer,
                                                                 sdk_original_workflow_sha)
@@ -8792,10 +9130,13 @@ def capture_runtime_supervisor_upload(
         {"supervisor": producer},
         jobs_by_phase={"supervisor": "product-validation / runtime-linux-arm64-supervisor"},
         trusted_workflow_sha=trusted_workflow_sha, token=token)
+    job = "product-validation / runtime-linux-arm64-supervisor"
+    name = f"codex-agent-runtime-supervisor-linux-arm64-{expected_build_key.removeprefix('sha256:')}-{producer['tree']}"
+    producer, observed, name = _runtime_control_origin(producer, observed, job, name,
+        trusted_workflow_sha, token, artifact_id, artifact_sha256, named_attempt=False)
     artifact, raw = _download_contract_ci_upload(
-        artifact_id, artifact_sha256,
-        f"codex-agent-runtime-supervisor-linux-arm64-{expected_build_key.removeprefix('sha256:')}-{producer['tree']}",
-        producer, observed[0]["run"], token)
+        artifact_id, artifact_sha256, name, producer, observed[0]["run"], token)
+    _require_runtime_upload_window(observed[0], job, artifact)
     with tempfile.TemporaryDirectory(prefix="codex-agent-supervisor-capture-", dir=root) as temporary:
         private = Path(temporary).resolve()
         archive = private / "transport.zip"
@@ -9634,6 +9975,39 @@ def _publish_runtime_original_reference_handoff(inputs, state, destination, *, c
 
 
 @verification_scoped
+def _require_runtime_upload_window(observation, job, artifact):
+    _require_artifact_job_window(observation, job, artifact)
+    if "updated_at" in artifact:
+        _require_artifact_job_window(observation, job, {**artifact, "created_at": artifact["updated_at"]})
+        if datetime.fromisoformat(artifact["updated_at"]) < datetime.fromisoformat(artifact["created_at"]):
+            raise ValueError("Runtime artifact update predates creation")
+
+
+def _runtime_control_origin(producer, observed, job, name, workflow, token, artifact_id, digest, *,
+                            named_attempt=True, workflow_path=".github/workflows/product-validation.yml"):
+    """Authenticate the current projection first, then its actual upload.
+
+    The ID and digest are caller pins, never a choice between two uploads.
+    Legacy unsuffixed names can recur, but only one may lie in this window.
+    """
+    from sdk_apple_upload_locator import resolve_job_origin
+    original, origin = resolve_job_origin(producer, observed[0], job=job,
+        trusted_workflow_sha=workflow, workflow_path=workflow_path, token=token)
+    if named_attempt:
+        name = name.rsplit("-attempt-", 1)[0] + f"-attempt-{original['runAttempt']}"
+    if producer["runAttempt"] > 1:
+        if "run_started_at" not in origin["run"]:
+            raise ValueError("Runtime relay requires the actual attempt boundary")
+        uploads = paginated_items(f"https://api.github.com/repos/{producer['repository']}/actions/runs/"
+                                  f"{producer['runId']}/artifacts", "artifacts", token)
+        if named_attempt and sum(row.get("name") == name for row in uploads) != 1:
+            raise ValueError("Runtime control upload is missing or ambiguous")
+        selected = _contract_job_upload(uploads, name, job, origin)
+        if selected.get("id") != artifact_id or selected.get("digest") != digest:
+            raise ValueError("Runtime control upload differs from its single execution")
+    return original, [origin], name
+
+
 def _retry_upload_producer(producer, artifact_id, artifact_sha256, name_prefix, job, token, *, named_attempt=True):
     """Locate an earlier same-run source; normal original-CI gates still admit it."""
     if producer["runAttempt"] == 1:
@@ -9746,22 +10120,27 @@ def capture_runtime_resume_upload(
                 "path": f".github/workflows/{workflow_name}.yml",
                 "sha": trusted_workflow_sha,
             }}}
-        if allow_earlier_attempt and original_run_id is None and original_run_attempt is None:
-            producer = _retry_upload_producer(producer, artifact_id, artifact_sha256,
-                artifact_name.rsplit("-attempt-", 1)[0] if state_wave or sdk_state_wave is not None else artifact_name,
-                job_name, token, named_attempt=bool(state_wave or sdk_state_wave is not None))
-            if state_wave or sdk_state_wave is not None:
-                artifact_name = artifact_name.rsplit("-attempt-", 1)[0] + f"-attempt-{producer['runAttempt']}"
+        relay = allow_earlier_attempt and original_run_id is None and original_run_attempt is None
         observed = _observe_ci_producer_jobs(
             {"resume": producer}, jobs_by_phase={"resume": job_name},
             token=token, **workflow_policy)
+        if relay and (sdk_state_wave is None or producer["runAttempt"] > 1):
+            # Also authenticate the projection of a retained SDK collector. Its
+            # artifact suffix alone cannot rule out a later failed execution.
+            caller = workflow_policy.get("trusted_workflows_by_phase", {}).get("resume", {})
+            producer, observed, artifact_name = _runtime_control_origin(producer, observed, job_name,
+                artifact_name, trusted_workflow_sha, token, artifact_id, artifact_sha256,
+                named_attempt=bool(state_wave or sdk_state_wave is not None),
+                workflow_path=caller.get("path", ".github/workflows/product-validation.yml"))
         archive = private / "transport.zip"
         artifact, _ = _download_contract_ci_upload(
             artifact_id, artifact_sha256, artifact_name,
             producer, observed[0]["run"], token, destination=archive,
             **({"max_bytes": _PLANNED_RESUME_ZIP_LIMITS["max_archive_bytes"]}
                if job_name == "product-validation / plan" else {}))
-        if sdk_state_wave is not None or allow_earlier_attempt or job_name == "product-validation / plan":
+        if relay:
+            _require_runtime_upload_window(observed[0], job_name, artifact)
+        elif sdk_state_wave is not None or allow_earlier_attempt or job_name == "product-validation / plan":
             _require_artifact_job_window(observed[0], job_name, artifact)
         limits = (_PLANNED_RESUME_ZIP_LIMITS if job_name == "product-validation / plan"
                   else _CATALOG_ZIP_LIMITS)
@@ -9969,10 +10348,13 @@ def capture_runtime_aggregate_release_upload(plan_path, destination, *, artifact
         observed = _observe_ci_producer_jobs({"aggregate": producer}, jobs_by_phase={"aggregate": job},
             trusted_workflow_sha=trusted_workflow_sha, token=token)
         name = f"codex-agent-runtime-aggregate-release-handoff-{producer['tree']}-attempt-{producer['runAttempt']}"
+        if original_producer is None and original_run_id is None:
+            producer, observed, name = _runtime_control_origin(producer, observed, job, name,
+                trusted_workflow_sha, token, artifact_id, artifact_sha256)
         archive = prepared / "transport.zip"
         artifact, _ = _download_contract_ci_upload(artifact_id, artifact_sha256, name, producer,
             observed[0]["run"], token, destination=archive)
-        _require_artifact_job_window(observed[0], job, artifact)
+        _require_runtime_upload_window(observed[0], job, artifact)
         zipped, _, _ = verified_zip_contents(archive, retained_paths=(), allow_empty_members=True, **_CATALOG_ZIP_LIMITS)
         original = prepared / "original"
         safe_extract(archive, original)
@@ -10159,6 +10541,46 @@ def _capture_sdk_runtime_reference(plan, producer, reference, original, *, token
     return True
 
 
+def _retained_sdk_input_producer(package, transport):
+    """Check consistency inside an already authenticated private capture.
+
+    Stored observations cannot grant authority. The live capture authenticates
+    each projection against its pinned workflow before the enclosing original
+    is sealed. Offline replay must keep the actual SDK job and package distinct.
+    """
+    source = _same_run_state_consumer({"producer": package}, transport["captureProducer"])["producer"]
+    upload = transport["artifact"]
+    if upload.get("name") != f"codex-agent-sdk-inputs-{source['tree']}-attempt-{source['runAttempt']}":
+        raise ValueError("Retained SDK input upload differs from its original producer")
+    if source == package:
+        return source
+    observations = require_array(transport["observed"], "Retained SDK input observations")
+    if len(observations) != 1:
+        raise ValueError("A carried SDK input requires one original observation")
+    observed = observations[0]
+    run, commit = observed["run"], observed["testedCommit"]
+    job = "product-validation / sdk-inputs"
+    matches = _matching_ci_jobs(observed["jobs"], job)
+    if (len(matches) != 1 or run.get("id") != source["runId"]
+            or run.get("run_attempt") != source["runAttempt"] or run.get("path") != source["workflowPath"]
+            or run.get("event") != source["event"] or run.get("repository", {}).get("full_name") != source["repository"]
+            or commit.get("sha") != source["commit"] or commit.get("tree", {}).get("sha") != source["tree"]
+            or upload.get("expired") is not False or upload.get("workflow_run", {}).get("id") != source["runId"]
+            or upload["workflow_run"].get("head_sha") != run["head_sha"]):
+        raise ValueError("Carried SDK input does not match the observed original")
+    row, = matches
+    require_integer(row.get("id"), "Carried SDK input job ID", 1)
+    start, boundary = (datetime.fromisoformat(require_string(value, "SDK input timestamp").replace("Z", "+00:00"))
+                       for value in (row.get("started_at"), run.get("run_started_at")))
+    if (row.get("status") != "completed" or row.get("conclusion") != "success"
+            or row.get("head_sha") != run["head_sha"] or row.get("run_id") != source["runId"]
+            or row.get("run_attempt") != source["runAttempt"] or boundary.utcoffset() != timedelta(0)
+            or start.utcoffset() != timedelta(0) or start < boundary):
+        raise ValueError("Carried SDK input is not the successful original execution")
+    _require_runtime_upload_window(observed, job, upload)
+    return source
+
+
 def capture_sdk_inputs_upload(plan_path, destination, *, artifact_id, artifact_sha256,
         trusted_workflow_sha, expected_source, repository_root=None, environ=None, token,
         original_package_receipt_path=None, retained_sdk_inputs_source=None, completed_frozen=None):
@@ -10217,9 +10639,6 @@ def capture_sdk_inputs_upload(plan_path, destination, *, artifact_id, artifact_s
         if original_producer is not None and producer != original_producer:
             raise ValueError("Historical SDK input plan differs from the original package producer")
         job = "product-validation / sdk-inputs"
-        if original_producer is None:
-            producer = _retry_upload_producer(producer, artifact_id, artifact_sha256,
-                f"codex-agent-sdk-inputs-{producer['tree']}", job, token)
         environment = os.environ if environ is None else environ
         current = tuple(str(environment.get(name)) for name in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
         with _ci_observation_batch(current, share_nested=True):
@@ -10237,11 +10656,15 @@ def capture_sdk_inputs_upload(plan_path, destination, *, artifact_id, artifact_s
                 trusted_workflow_sha = original_workflow
             observed = _observe_ci_producer_jobs({"sdk-inputs": producer}, jobs_by_phase={"sdk-inputs": job},
                 trusted_workflow_sha=trusted_workflow_sha, token=token)
-        name = f"codex-agent-sdk-inputs-{producer['tree']}-attempt-{producer['runAttempt']}"
+            # A package may have executed later than its SDK inputs. Start at
+            # the selected package (or live caller), never at a supplied suffix.
+            name = f"codex-agent-sdk-inputs-{producer['tree']}-attempt-{producer['runAttempt']}"
+            producer, observed, name = _runtime_control_origin(producer, observed, job, name,
+                trusted_workflow_sha, token, artifact_id, artifact_sha256)
         archive = prepared / "transport.zip"
         artifact, _ = _download_contract_ci_upload(artifact_id, artifact_sha256, name, producer,
             observed[0]["run"], token, destination=archive)
-        _require_artifact_job_window(observed[0], job, artifact)
+        _require_runtime_upload_window(observed[0], job, artifact)
         zipped, _, _ = verified_zip_contents(archive, retained_paths=(), allow_empty_members=True, **_CATALOG_ZIP_LIMITS)
         original = prepared / "original"
         from runtime_reference_transport import (SDK_REFERENCE_NAME, sdk_input_binding,
@@ -11380,14 +11803,38 @@ def capture_product_resume_inputs(
         prepared = private / "result"
         prepared.mkdir()
         artifacts = {}
+        sources = {}
+        if trusted_contract_workflow_path is not None:
+            if (trusted_contract_workflow_path != ".github/workflows/contract-validation.yml"
+                    or trusted_contract_continuation_job != "product-validation / contract-validation / contract-continuation"):
+                raise ValueError("Contract resume requires the exact reviewed child workflow")
+            signing_job = "product-validation / contract-validation / contract-attestation"
+            plan_job = "product-validation / plan"
+            state_origin, continuation = _contract_origin(producer, trusted_contract_continuation_job,
+                trusted_contract_workflow_path, trusted_workflow_sha, token, observed[0])
+            signing_origin, signer = _contract_origin(producer, signing_job,
+                trusted_contract_workflow_path, trusted_workflow_sha, token)
+            plan_origin, planned = _contract_origin(producer, plan_job,
+                ".github/workflows/product-validation.yml", trusted_workflow_sha, token)
+            if not plan_origin["runAttempt"] <= state_origin["runAttempt"] <= signing_origin["runAttempt"]:
+                raise ValueError("Contract resume sources do not follow the original job dependencies")
+            observed, signed = [continuation], [signer]
+            sources = {"plan": (plan_origin, planned, plan_job),
+                       "state": (state_origin, continuation, trusted_contract_continuation_job),
+                       "release": (signing_origin, signer, signing_job)}
+            listed = paginated_items(
+                f"https://api.github.com/repos/{producer['repository']}/actions/runs/{producer['runId']}/artifacts",
+                "artifacts", token)
+            def original(name, prefix, record):
+                origin, observation, job = sources[name]
+                return _contract_listed_upload(origin, observation, job, f"codex-agent-{prefix}-{producer['tree']}",
+                    token, pinned=(record["artifactId"], record["artifactSha256"]), listed=listed)
+            originals = {name: original(name, prefix, uploads[name]) for name, prefix in (
+                ("plan", "ci-plan"), ("state", "contract-phase-state"), ("release", "contract-release-handoff"))}
         if control_uploads is not None:
             require_exact_keys(control_uploads, {"state", "release"}, "Contract resume control uploads")
             if trusted_contract_workflow_path != ".github/workflows/contract-validation.yml" or trusted_contract_continuation_job != "product-validation / contract-validation / contract-continuation":
                 raise ValueError("Contract resume controls require the exact reviewed child workflow")
-            signing_job = "product-validation / contract-validation / contract-attestation"
-            signed = _observe_ci_producer_jobs({"attestation": producer}, token=token,
-                jobs_by_phase={"attestation": signing_job}, trusted_workflows_by_phase={"attestation": {
-                    "path": trusted_contract_workflow_path, "sha": trusted_workflow_sha}})
             ids = set()
             for name, prefix, observation, job in (
                     ("state", "contract-resume-controls", observed, trusted_contract_continuation_job),
@@ -11398,9 +11845,12 @@ def capture_product_resume_inputs(
                 if record["artifactId"] in ids or record["artifactId"] in {row["artifactId"] for row in uploads.values()}:
                     raise ValueError("Contract control uploads must have distinct original IDs")
                 ids.add(record["artifactId"])
+                pinned = original(name, prefix, record)
                 artifact, raw = _download_contract_ci_upload(record["artifactId"], record["artifactSha256"],
-                    f"codex-agent-{prefix}-{producer['tree']}", producer, observation[0]["run"], token,
+                    f"codex-agent-{prefix}-{producer['tree']}", sources[name][0], observation[0]["run"], token,
                     max_bytes=16 * 1024 * 1024)
+                if artifact != pinned:
+                    raise ValueError("Contract control changed during capture")
                 _require_artifact_job_window(observation[0], job, artifact)
                 archive = private / f"{name}-controls.zip"
                 archive.write_bytes(raw)
@@ -11412,17 +11862,23 @@ def capture_product_resume_inputs(
             if read_regular_file_bytes(prepared / "plan/impact-plan.json", max_bytes=16 * 1024 * 1024,
                     reject_symlink_parents=True) != plan_bytes:
                 raise ValueError("Captured Contract control plan differs from the validated current plan")
+            for control in ("plan/product-reuse/producer.json", "state/producer.json"):
+                if _canonical_control(prepared / control, "Original Contract control") != plan_origin:
+                    raise ValueError("Deferred Contract controls differ from the original plan execution")
             transport = {"artifacts": artifacts, "originalUploads": uploads, "captureProducer": producer,
-                         "observed": observed, "releaseObserved": signed}
+                         "observed": observed, "releaseObserved": signed, "planObserved": [planned]}
             write_canonical_json(prepared / "capture-transport.json", transport)
             publish_regular_tree(prepared, destination, allow_empty=True)
             return transport
         for name, prefix in (("plan", "ci-plan"), ("state", "contract-phase-state"),
                              ("release", "contract-release-handoff")):
             record = uploads[name]
+            source, observation, _ = sources.get(name, (producer, observed[0], None))
             artifact, raw = _download_contract_ci_upload(
                 record["artifactId"], record["artifactSha256"],
-                f"codex-agent-{prefix}-{producer['tree']}", producer, observed[0]["run"], token)
+                f"codex-agent-{prefix}-{producer['tree']}", source, observation["run"], token)
+            if sources and artifact != originals[name]:
+                raise ValueError("Contract original changed during capture")
             archive = private / f"{name}.zip"
             archive.write_bytes(raw)
             verified_zip_contents(archive, retained_paths=(), allow_empty_members=True, **_CATALOG_ZIP_LIMITS)
@@ -11432,6 +11888,17 @@ def capture_product_resume_inputs(
                 max_bytes=16 * 1024 * 1024, reject_symlink_parents=True) != plan_bytes:
             raise ValueError("Captured product plan differs from the validated original plan")
         transport = {"artifacts": artifacts, "captureProducer": producer, "observed": observed}
+        if sources:
+            if _canonical_control(prepared / "plan/product-reuse/producer.json", "Original plan producer") != plan_origin:
+                raise ValueError("Contract discovery differs from the original plan execution")
+            state_identity = _canonical_control(prepared / "state/producer.json", "Original state producer")
+            if state_identity != state_origin:
+                # A full discovery hit forwards the original complete plan state, without rebuilding.
+                result = _canonical_control(prepared / "plan/product-reuse/contract-reuse-result.json",
+                                            "Original complete Contract discovery")
+                if state_identity != plan_origin or result.get("fullReuse") is not True:
+                    raise ValueError("Contract state differs from the original continuation")
+            transport.update(releaseObserved=signed, planObserved=[planned])
         write_canonical_json(prepared / "capture-transport.json", transport)
         publish_regular_tree(prepared, destination, allow_empty=True)
     return transport
@@ -11715,12 +12182,14 @@ def resume_products(
         if (any(original_producer[field] != current_producer[field]
                 for field in current_producer if field != "runAttempt")
                 or original_producer["runAttempt"] > current_producer["runAttempt"]
-                or state_producer != original_producer):
+                or any(state_producer[field] != current_producer[field]
+                       for field in current_producer if field != "runAttempt")
+                or not original_producer["runAttempt"] <= state_producer["runAttempt"] <= current_producer["runAttempt"]):
             raise ValueError("Original Contract snapshot differs from the current consumer")
         # Replay original transport under its own consumer; new resume output
         # below remains bound to the actual current execution environment.
         contract_environment = {**environment,
-            "GITHUB_RUN_ATTEMPT": str(original_producer["runAttempt"])}
+            "GITHUB_RUN_ATTEMPT": str(state_producer["runAttempt"])}
         if (contract_handoff / "contract-manifest.json").exists():
             _verify_completed_contract_state(plan, prepared / "discovery", prepared / "contract-state", root,
                 contract_environment, completed_frozen)
@@ -11819,11 +12288,13 @@ def resume_products(
             attempts = (_prior_failed_pr_attempts(
                 plan, _consumer(plan, environment)["producer"], environment["GITHUB_TOKEN"], **recovery_hints)
                 if recoverable else [])
+            reserved = _cut_originals(environment, current_producer, sdk_original_workflow_sha)
             artifacts_by_run, jobs_by_attempt, tried = {}, {}, set()
             while attempts:
                 wanted = {_identity(phase): phase["buildKey"] for phase in reuse["phases"]
                     if phase["product"] == "runtime" and phase["component"] in _RECOVERABLE_RUNTIME_COMPONENTS
                     and phase["state"] == "build"
+                    and _identity(phase) not in reserved
                     and (_identity(phase), phase["buildKey"]) not in tried}
                 if not wanted:
                     break
@@ -11894,7 +12365,7 @@ def resume_products(
             ios_binary = PhaseInstanceId("sdk", "sdk-ios", "binary", "ios")
             ios_misses = [phase for phase in reuse["phases"]
                           if _identity(phase) == ios_binary and phase["state"] == "build"]
-            if ios_misses:
+            if ios_misses and ios_binary not in reserved:
                 from sdk_ios_binary_recovery import capture_prior_ios_binary
                 prior_sdk_records = capture_prior_ios_binary(captured_plan, plan,
                     _consumer(plan, environment)["producer"], ios_misses[0]["buildKey"],
@@ -11917,6 +12388,8 @@ def resume_products(
                           tuple(sorted(SDK_FAMILY_INSTANCES["native-package"]))):
                 records = []
                 for instance in group:
+                    if instance in reserved:
+                        continue
                     misses = [row for row in reuse["phases"]
                               if _identity(row) == instance and row["state"] == "build"]
                     if not misses:
@@ -12533,6 +13006,7 @@ def parser() -> argparse.ArgumentParser:
     advance_command.add_argument("--discovery-root", type=Path, required=True)
     advance_command.add_argument("--state-root", type=Path)
     advance_command.add_argument("--phase-shard", type=Path, action="append", default=[])
+    advance_command.add_argument("--capture-binary-publisher")
     advance_command.add_argument("--destination", type=Path, required=True)
     advance_command.add_argument("--github-output", type=Path, required=True)
     advance_command.add_argument("--sdk-validation-tooling", type=Path,
@@ -12759,6 +13233,13 @@ def main(argv: list[str] | None = None) -> int:
                 if arguments.handoff is not None:
                     _publish_discovery_handoff(arguments.destination, arguments.handoff)
             elif arguments.command == "advance-contract":
+                binary_options = {}
+                if arguments.capture_binary_publisher is not None:
+                    if arguments.state_root is not None or len(arguments.phase_shard) != 1:
+                        raise ValueError("Expected one fresh Contract binary destination")
+                    binary_options["binary_producer"] = _capture_contract_binary(
+                        arguments.plan, arguments.phase_shard[0], workflow_sha=arguments.capture_binary_publisher,
+                        token=os.environ["GITHUB_TOKEN"], root=Path(__file__).resolve().parents[1], environment=os.environ)
                 advance_contract(
                     arguments.plan,
                     arguments.discovery_root,
@@ -12767,7 +13248,7 @@ def main(argv: list[str] | None = None) -> int:
                     arguments.destination,
                     arguments.github_output,
                     sdk_validation_tooling=tooling,
-                    **apple_options,
+                    **binary_options, **apple_options,
                 )
             elif arguments.command == "advance-products":
                 advance_products(

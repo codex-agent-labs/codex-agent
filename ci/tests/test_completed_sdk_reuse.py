@@ -782,6 +782,9 @@ class CompletedSdkControlsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
             root = Path(temporary).resolve()
             (root / 'producer.json').write_bytes(canonical_json_bytes(producer))
+            # resume_products snapshots the Contract producer independently.
+            (root / 'contract-state').mkdir()
+            (root / 'contract-state/producer.json').write_bytes(canonical_json_bytes(producer))
             for phase in ('package', 'validation', 'metadata'):
                 (root / ('prior-failed-sdk-javascript' + ('' if phase == 'package' else '-' + phase))).mkdir()
             stack.enter_context(patch.object(native.CompletedFrozenReuse, 'check_request'))

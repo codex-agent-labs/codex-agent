@@ -190,6 +190,21 @@ class RuntimePreparedStateTest(unittest.TestCase):
                     completed_frozen=(object() if fault == 'forged-capability' else None if fault == 'absent-capability' else cap))
             self.assertFalse(destination.exists())
 
+    def test_job_attempts_ordered_discovery_state_preparation_signer(self):
+        state_producer = self.producer
+        prep = dict(state_producer, runAttempt=state_producer["runAttempt"] + 1)
+        signer = dict(prep, runAttempt=prep["runAttempt"] + 1)
+        options = dict(producer=prep, state_producer=state_producer,
+            live_producer=signer, selection=dict(self.selection, producer=prep))
+        for changed in (dict(live_producer=state_producer), dict(state_producer=signer),
+                        dict(state_producer=prep), dict(state_producer=dict(state_producer, runId=99))):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                self.invoke(**{**options, **changed})
+        result = self.invoke(**options)
+        self.assertEqual(set(self.needed), set(result))
+        for identity in self.needed:
+            self.assertEqual(self.receipts[identity], result[identity]["receiptBytes"])
+
     def test_advanced_partial_result_accepts_complete_target_and_not_unrelated_pending_phase(self):
         result = deepcopy(self.result)
         other = next(value for value in result["phases"] if state.products._identity(value) == self.other)
@@ -198,6 +213,7 @@ class RuntimePreparedStateTest(unittest.TestCase):
         result.update(result="build-required", fullReuse=False)
         result["matrices"]["runtime"] = [{**state.products._identity_record(self.other), "buildKey": other["buildKey"]}]
         advanced = self.original / "runtime-state"
+        self.write(advanced / "producer.json", self.producer)
         self.write(advanced / "reuse-wave-result.json", result)
         self.carrier(advanced, result, self.needed)
         self.assertEqual(set(self.needed), set(self.invoke(state_wave=4)))

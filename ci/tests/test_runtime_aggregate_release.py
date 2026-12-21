@@ -216,6 +216,27 @@ class RuntimeAggregateReleaseTest(unittest.TestCase):
         self.assertFalse(any(self.context["private_key"].read_bytes() in path.read_bytes()
                              for path in self.output.rglob("*") if path.is_file()))
 
+    def test_repeat_signs_current_transport_but_full_handoff_keeps_all_fifty_original_receipts(self):
+        from runtime_prepared_release import _aggregate_signer_selection
+        from products.runtime_aggregate_handoff import verified_runtime_aggregate_handoff
+        prior = self.work / "attempt-2"
+        snapshot_regular_tree(self.selected, prior, allow_empty=True)
+        (prior / "empty-diagnostic.log").unlink()
+        before = regular_file_inventory(prior)
+        signer = dict(self.base.producer, runAttempt=3)
+        self.environment.values["GITHUB_RUN_ATTEMPT"] = "3"
+        selected, selection = _aggregate_signer_selection(prior, self.selection, signer, self.work / "attempt-3")
+        with patch("reuse.api_request", side_effect=self.api):
+            result = self.invoke(selected_root=selected, selection=selection, transport_producer=signer)
+        self.assertEqual(signer, result["transportProducer"])
+        with verified_runtime_aggregate_handoff(self.output, keyring=self.keyring, keys_directory=self.keys) as verified:
+            self.assertEqual(50, len(verified["receiptBytes"]))
+            for instance, receipt in verified["receiptBytes"].items():
+                name = "-".join((instance.product, instance.component, instance.phase, instance.target))
+                self.assertEqual((prior / "predecessors" / name / "phase-receipt.json").read_bytes(), receipt)
+        self.assertEqual(before, regular_file_inventory(prior))
+        self.assertEqual(1, self.environment.secret_reads)
+
     def test_public_entry_selects_complete_retained_carrier_without_variant_or_signer_fallback(self):
         # Reuse the real full synthetic carrier fixture; current-state transport
         # and election are seams, not claims of hosted execution.

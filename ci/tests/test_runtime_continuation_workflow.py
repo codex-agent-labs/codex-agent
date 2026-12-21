@@ -71,7 +71,22 @@ class RuntimeContinuationWorkflowTest(unittest.TestCase):
                         aggregate.index("./.github/actions/setup-kmp"))
         self.assertLess(aggregate.index("ci/runtime_workflow.py variant-trust"),
                         aggregate.index("./.github/actions/setup-kmp"))
-        self.assertIn("merge-multiple: false", aggregate)
+        # A projected signer may be older than this worker. Require five
+        # separate authenticated captures before projection. A wildcard
+        # download cannot establish each original execution window.
+        handoffs = aggregate.split("Authenticate five exact native signer uploads", 1)[1]
+        capture = handoffs.split("      - if:", 1)[0]
+        self.assertNotIn("pattern:", aggregate)
+        self.assertNotIn("actions/download-artifact", capture)
+        for required in ("needs.runtime-native-attestation.result == 'success'",
+                         "TRUSTED_WORKFLOW_SHA: ${{ needs.plan.outputs.publisher_sha }}",
+                         "PLAN: ${{ steps.captured.outputs.plan-path }}",
+                         "python3 -B ci/runtime_preparation_capture.py",
+                         '--trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA"',
+                         '--native-handoffs "$RUNNER_TEMP/runtime-native-handoffs"'):
+            self.assertIn(required, capture)
+        self.assertIn('path="$RUNNER_TEMP/runtime-native-handoffs/$target/runtime-input"', handoffs)
+        self.assertLess(handoffs.index('--native-handoffs'), handoffs.index('ci/runtime_workflow.py variant-trust'))
         self.assertIn("for target in macos-arm64 macos-x64 linux-arm64 linux-x64 windows-x64", aggregate)
         self.assertIn("ci/product_reuse.py execute-runtime-aggregate", aggregate)
         self.assertIn("--variant-trust-root build/runtime-variant-trust", aggregate)

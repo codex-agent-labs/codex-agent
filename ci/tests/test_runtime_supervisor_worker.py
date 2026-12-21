@@ -21,7 +21,9 @@ class RuntimeSupervisorWorkerTest(unittest.TestCase):
         self.ready = {"schemaVersion": 1, "product": "runtime", "component": "linux-arm64",
                       "phase": "binary", "target": "linux-arm64", "inputs": {},
                       "buildKey": "sha256:" + "a" * 64, "runtimeBinaryIdentity": {"fixture": True}}
-        self.producer = {"commit": "c" * 40}
+        self.producer = {"commit": "c" * 40, "tree": "d" * 40, "repository": "codex-agent-labs/codex-agent",
+                         "workflowPath": ".github/workflows/ci.yml", "event": "pull_request", "pullRequest": 31,
+                         "runId": 71, "runAttempt": 2}
         self.state = SimpleNamespace(prior_ready_plans={self.instance: self.ready},
                                      producer=self.producer, expected_fixed={"versions": {"runtime-release": "0.2.0"}},
                                      plan={"event": "pull_request"})
@@ -155,9 +157,24 @@ class RuntimeSupervisorWorkerTest(unittest.TestCase):
             self.execute_supervisor()
         self.supervisor.assert_not_called()
 
+    def test_carried_supervisor_preserves_verified_original_identity(self):
+        earlier = dict(self.producer, runAttempt=1)
+        self.capture.return_value = {"captureProducer": earlier}
+        self.assertEqual({"fixture": True}, self.execute_binary(self.upload))
+        self.assertEqual(earlier, self.content.call_args.kwargs["producer"])
+        self.finalize.assert_called_once()
+
+    def test_future_supervisor_rejected_before_content(self):
+        self.capture.return_value = {"captureProducer": dict(self.producer, runAttempt=3)}
+        with self.assertRaisesRegex(ValueError, "current workflow run"):
+            self.execute_binary(self.upload)
+        self.content.assert_not_called()
+        self.process.assert_not_called()
+        self.finalize.assert_not_called()
+
     def test_cross_builder_rejects_original_producer_rebinding_before_content(self):
-        self.capture.return_value = {"captureProducer": {"commit": "f" * 40}}
-        with self.assertRaisesRegex(ValueError, "current elected producer"):
+        self.capture.return_value = {"captureProducer": {**self.producer, "commit": "f" * 40}}
+        with self.assertRaisesRegex(ValueError, "current workflow run"):
             self.execute_binary(self.upload)
         self.content.assert_not_called()
         self.process.assert_not_called()

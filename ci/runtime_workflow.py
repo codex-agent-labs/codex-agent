@@ -306,7 +306,7 @@ def capture(plan_path, destination, github_output_path, *, artifact_id, artifact
         tooling["sdk_android_metadata_admission"] = sdk_android_metadata_admission
     products.capture_runtime_resume_upload(
         plan_path, destination, artifact_id=artifact_id, artifact_sha256=artifact_sha256,
-        trusted_workflow_sha=trusted_workflow_sha, state_wave=state_wave,
+        trusted_workflow_sha=trusted_workflow_sha, state_wave=state_wave, allow_earlier_attempt=True,
         repository_root=repository_root, environ=environ, token=token,
         **({"completed_frozen": completed_frozen} if completed_frozen is not None else {}))
     original = destination / "original"

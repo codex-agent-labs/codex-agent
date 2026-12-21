@@ -546,11 +546,30 @@ def select(value, locator, expected, *, family):
     if (type(value['schemaVersion']) is not int or value['schemaVersion'] != 1 or value['planId'] != expected['planId']
             or value['locator'] != _locator(locator) or not value['locator']['artifact_id']):
         raise ValueError('Routing plan or immutable state locator changed')
-    decisions = _decisions(value['decisions'], expected, retained_sdk=family != 'runtime')
+    job = os.environ.get('GITHUB_JOB')
+    decisions = _decisions(value['decisions'], expected,
+        retained_sdk=family != 'runtime' or job in ('sdk-inputs', 'runtime-continuation'))
     if family == 'runtime':
-        if type(decisions['runtime']) is not dict:
+        runtime = decisions['runtime']
+        if type(runtime) is not dict:
             raise ValueError('Runtime transition still needs authenticated continuation')
-        return decisions['runtime']
+        producer = decisions['producer']
+        if str(producer['runAttempt']) != str(expected['runAttempt']):
+            # Only the SDK bridge may follow a carried hint. The live consumer
+            # still authenticates the exact aggregate upload and signed content.
+            selection = json.loads(require_string(runtime.get('sdk_input_selection'), 'Runtime SDK selection'))
+            if (os.environ.get('GITHUB_EVENT_NAME') != 'pull_request'
+                    or producer['workflowPath'] != '.github/workflows/ci.yml'
+                    or any(key in expected and expected[key] != producer[key]
+                           for key in ('workflowPath', 'event', 'pullRequest'))
+                    or runtime.get('sdk_handoff_required') != 'true'
+                    or not isinstance(selection, dict) or selection.get('source') != 'current-runtime'
+                    or job == 'runtime-continuation' and (
+                        runtime.get('aggregate_state') != 'completed'
+                        or runtime.get('aggregate_required') != 'false'
+                        or runtime.get('aggregate_payload_complete') != 'true')):
+                raise ValueError('Carried Runtime hint differs from the current SDK handoff')
+        return runtime
     matrix = _matrix_from_plans(decisions['ready'], ios_binary=family == 'ios-binary',
         family=None if family in {'javascript', 'ios-binary'} else family)
     result = {'sdk_matrix': canonical_json_bytes(matrix).decode().strip(),

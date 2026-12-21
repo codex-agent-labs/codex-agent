@@ -124,8 +124,21 @@ class RuntimeAggregateAttestationWorkflowTest(unittest.TestCase):
                     for target in ("macos-arm64", "macos-x64", "linux-arm64", "linux-x64", "windows-x64"):
                         expected = (f"{target}=/runner temp/runtime-aggregate-retained-native/{target}/runtime-input"
                             if retained else f"{target}=/runner temp/runtime-aggregate-native-handoffs/"
-                                f"codex-agent-runtime-release-handoff-{target}-{'d' * 40}-attempt-2/runtime-input")
+                                f"{target}/runtime-input")
                         self.assertIn(expected, arguments)
+
+    def test_worker_and_signer_observe_each_independent_native_upload_before_secret(self):
+        for signer, job in ((False, workflow_job(self.source, "runtime-aggregate")), (True, self.job)):
+            cli = ("trusted-source/" if signer else "") + "ci/runtime_preparation_capture.py"
+            self.assertIn("python3 -B " + cli, job)
+            self.assertNotIn("pattern: codex-agent-runtime-release-handoff-", job)
+            self.assertNotIn("attempt-$GITHUB_RUN_ATTEMPT/runtime-input", job)
+            folder = "runtime-aggregate-native-handoffs" if signer else "runtime-native-handoffs"
+            self.assertIn('--native-handoffs "$RUNNER_TEMP/' + folder + '"', job)
+            self.assertIn("$RUNNER_TEMP/" + folder + "/$target/runtime-input", job)
+            if signer:
+                self.assertLess(job.index(cli), job.index("CODEX_AGENT_PRODUCT_ED25519_PRIVATE_KEY"))
+                self.assertNotIn(cli, self.signing_step)
 
     def test_merge_gate_rejects_missing_or_failed_selected_aggregate_trust(self):
         self.assertIn("runtime-aggregate-attestation", self.gate.split("    runs-on:", 1)[0])

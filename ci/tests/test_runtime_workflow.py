@@ -522,7 +522,7 @@ class RuntimeWorkflowTest(unittest.TestCase):
                         repository_root=self.root, environ=self.environment, token="synthetic-token")
                 capture.assert_called_once_with(
                     self.root / "caller-plan", destination, artifact_id=101, artifact_sha256=KEY,
-                    trusted_workflow_sha=PIN, state_wave=wave, repository_root=self.root,
+                    trusted_workflow_sha=PIN, state_wave=wave, allow_earlier_attempt=True, repository_root=self.root,
                     environ=self.environment, token="synthetic-token")
                 original = destination / "original"
                 plan = original / "product-resume-inputs/plan/impact-plan.json"

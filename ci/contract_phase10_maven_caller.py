@@ -56,6 +56,38 @@ def _no_overlap(destination: Path, *sources: Path) -> None:
             raise ValueError("Contract Phase-10 Maven destination overlaps an input")
 
 
+def capture_sidecar_original(destination: Path):
+    """The unprivileged forwarding job never guesses the attempt from its own ID."""
+    import product_reuse as transport
+    _no_environment_values(os.environ, _SECRETS, "capture")
+    event = load_json_bytes(read_regular_file_bytes(
+        Path(os.environ["GITHUB_EVENT_PATH"]), max_bytes=16 * 1024 * 1024, reject_symlink_parents=True))
+    caller = transport.validate_producer({
+        "workflowPath": ".github/workflows/ci.yml", "repository": os.environ["GITHUB_REPOSITORY"],
+        "commit": os.environ["GITHUB_SHA"], "tree": os.environ["VALIDATION_TREE"],
+        "event": os.environ["GITHUB_EVENT_NAME"], "runId": int(os.environ["GITHUB_RUN_ID"]),
+        "runAttempt": int(os.environ["GITHUB_RUN_ATTEMPT"]), "pullRequest": event.get("number"),
+    })
+    token = os.environ["GITHUB_TOKEN"]
+    job = "product-validation / contract-phase10-maven / contract-phase10-maven-sidecars"
+    producer, observed = transport._contract_origin(caller, job, ".github/workflows/contract-phase10-maven.yml",
+                                                   os.environ["TRUSTED_WORKFLOW_SHA"], token)
+    name = f"codex-agent-contract-phase10-maven-original-{producer['tree']}-attempt-{producer['runAttempt']}"
+    expected = transport._contract_listed_upload(producer, observed, job, name, token,
+        pinned=(int(os.environ["OUTPUT_ID"]), os.environ["OUTPUT_DIGEST"]))
+    with tempfile.TemporaryDirectory(prefix="contract-sidecars-") as work:
+        archive = Path(work).resolve() / "output.zip"
+        detail, _ = transport._download_contract_ci_upload(expected["id"], expected["digest"], name,
+            producer, observed["run"], token, destination=archive)
+        if detail != expected:
+            raise ValueError("Contract Maven output changed during capture")
+        inventory, _, _ = transport.verified_zip_contents(archive, retained_paths=(),
+            allow_empty_members=True, **transport._CATALOG_ZIP_LIMITS)
+        source = archive.parent / "output"
+        transport.safe_extract(archive, source)
+        publish_regular_tree(source, destination, expected_inventory=inventory, allow_empty=True)
+
+
 def prepare_contract_phase10_maven_handoff(
     repository_root: Path, destination: Path, *, trusted_source_sha: str,
     trusted_workflow_sha: str, artifact_id: int, artifact_sha256: str,
@@ -125,6 +157,7 @@ def prepare_contract_phase10_maven_handoff(
             release_handoffs=release_handoffs,
             keyring=trust.keyring if release_handoffs else None,
             keys_directory=trust.keys if release_handoffs else None,
+            current_caller=producer if trusted_contract_workflow_path is not None else None,
             **original_policy,
         )
         snapshot_regular_tree(root / "trust", prepared / "caller-policy")
