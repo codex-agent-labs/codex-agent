@@ -8,12 +8,13 @@ carry P's whole history (33 GB per target against an 8 GiB upload bound).
 The gate itself does not move or shrink. The first job whose state resolves P still runs it in full: that is
 ``product-resume`` for a P recovered from an earlier run, ``sdk-collect-5`` for a P built in this run. Only after
 it passes does that job publish its state, whose result lists P's build key, receipt and object digests, and only
-then does GitHub record the job's success and the upload's digest. A later job of the SAME run attempt observes
+then does GitHub record the job's success and the upload's digest. A later job of the SAME run observes
 exactly that (fixed job name, success, caller-pinned workflow, official upload digest, job window), reads the
 rows from the digest-checked upload, and hashes every byte of P and of the Contract it consumes against them.
 This is the authority the same jobs already give each other's uploads; P's history is just not replayed again.
 
-No file, argument or retained record selects this authority, and it never crosses a run or an attempt. Outside a
+Only a current successful job can point back to its exact earlier execution via GitHub's unchanged job window.
+No file, argument or retained record selects this authority, and it never crosses a run. Outside a
 live pull-request attempt, before an admitting job has succeeded, or for any other package bytes the answer is
 ``None`` and the caller runs the complete original gate.
 """
@@ -200,26 +201,29 @@ class _Scope:
                 or selected[0].get("conclusion") != "success"
                 or selected[0].get("run_attempt") != self.producer["runAttempt"]):
             return None
-        observation = products._observe_ci_producer_jobs({"admitting": self.producer},
-            jobs_by_phase={"admitting": job}, trusted_workflow_sha=self._workflow, token=self._token)[0]
-        name = _upload_name(job, self.producer)
+        # Bind the carried execution without changing the live consumer or any receipt.
+        origin, observation = products._contract_origin(self.producer, job,
+            ".github/workflows/product-validation.yml", self._workflow, self._token)
+        name = _upload_name(job, origin)
         listed = [value for value in products.paginated_items(
             f"https://api.github.com/repos/{self.producer['repository']}/actions/runs/{self.producer['runId']}/artifacts",
             "artifacts", self._token) if type(value) is dict and value.get("name") == name
             and value.get("expired") is False]
         if not listed:
             return None  # This route publishes no state here, so there is no verdict to carry.
-        if len(listed) != 1:
+        # A suffix identifies only one attempt. The unsuffixed resume name can recur
+        # on a rerun, but exactly one upload must fall inside the successful execution.
+        if len(listed) == 1:
+            products._require_artifact_job_window(observation, job, listed[0])
+        elif job == _COLLECT or self.producer["runAttempt"] == 1:
             raise ValueError("Admitting job upload is ambiguous")
-        artifact = products._contract_ci_upload_metadata(listed[0].get("id"), listed[0].get("digest"), name,
-            self.producer, observation["run"], self._token)
-        products._require_artifact_job_window(observation, job, artifact)
+        artifact = products._contract_listed_upload(origin, observation, job, name, self._token, listed=listed)
         archive = self._scratch / ("resume.zip" if job == _RESUME else "collect-5.zip")
         download_archive(artifact, self._token, archive, max_bytes=products._CATALOG_LIMIT)
         return archive
 
     def _observe(self):
-        """Return (job, rows) from the one job of this attempt that ran P's complete gate, or ()."""
+        """Return (job, rows) from the one observed job that ran P's complete gate, or ()."""
         import product_reuse as products
         if (self._plan is None or self._workflow is None or not self._token
                 or os.environ.get("GITHUB_ACTIONS") != "true"
@@ -260,7 +264,7 @@ class _Scope:
                 f"{self.producer['runId']}/attempts/{self.producer['runAttempt']}/jobs", "jobs", self._token)
             self._resume = self._capture(_RESUME, jobs)
             if self._resume is None:
-                raise ValueError("In-run iOS package lacks this attempt's resumed Contract originals")
+                raise ValueError("In-run iOS package lacks the observed resumed Contract originals")
         return self._resume
 
     def _contract_receipts(self, rows):
@@ -393,7 +397,7 @@ def attach_pinned_completion(completed_frozen):
 
 
 def in_run_package_admitted(envelope):
-    """True only if this attempt already ran the complete gate for exactly this selected package."""
+    """True only if this run already ran the complete gate for exactly this selected package."""
     scope = _SCOPE.get()
     return scope is not None and scope.completion(envelope["receiptBytes"], envelope["objectSha256"],
                                                   complete=False) is not None
