@@ -23,6 +23,11 @@ STORAGE = "storage.googleapis.com"
 MANAGER = "cloudresourcemanager.googleapis.com"
 CREATE = "cloudtestservice.matrices.create"
 DEVICE = dict(androidModelId="SmallPhone.arm", androidVersionId="35", locale="en", orientation="portrait")
+# The service assigns history IDs such as bh.0123456789abcdef. No empty, leading, trailing or doubled dot.
+HISTORY_ID = r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*"
+# The service derives these from the two submitted APKs and adds them to its copy of the request.
+DERIVED = ("appPackageId", "testPackageId", "testRunnerClass")
+WAITING = ("VALIDATING", "PENDING", "RUNNING")
 REPOSITORY = "codex-agent-labs/codex-agent"
 ID = "firebase-matrix-id.json"
 
@@ -144,7 +149,8 @@ def approved(env):
     require(set(authority) == {"projectId", "serviceAccount", "provider", "bucket",
                                 "pullRequest", "ordinary", "sdk"}
             and authority["ordinary"] != authority["sdk"]
-            and all(re.fullmatch("[A-Za-z0-9_-]+", authority[k]) for k in ("ordinary", "sdk")),
+            and all(type(authority[k]) is str and re.fullmatch(HISTORY_ID, authority[k])
+                    for k in ("ordinary", "sdk")),
             "two distinct, dedicated histories required")
     project, bucket = authority["projectId"], authority["bucket"]
     require(project == env["GOOGLE_CLOUD_PROJECT"] and re.fullmatch("[a-z][a-z0-9-]+", project)
@@ -290,17 +296,8 @@ class Session:
         return row["executionId"], row["testExecutionMatrixId"]
 
 
-    def observed(self, required_id=None):
-        """One execution, both directions, for the immutable submitted inputs."""
-        for pause in (5, 15, 30, None):
-            observed = self.execution()
-            if observed:
-                break
-            require(pause, "execution not visible, reconcile later without submitting")
-            time.sleep(pause)
-        eid, mid = observed
-        require(required_id in (None, mid), "execution contradicts recorded matrix")
-        raw = request(TESTING, self.api + "/" + mid)
+    def settings(self, raw, mid):
+        """Identity, immutable request settings and result location of one matrix."""
         matrix = decode(raw)
         require(matrix["testMatrixId"] == mid and matrix["projectId"] == self.history["projectId"],
                 "matrix identity mismatch")
@@ -309,16 +306,56 @@ class Session:
             # An empty TestSetup can be omitted by protobuf JSON encoders.
             spec = dict(value)
             spec.setdefault("testSetup", {})
+            test = spec.get("androidInstrumentationTest")
+            if type(test) is dict:
+                test = dict(test)
+                for key in DERIVED:
+                    derived = test.pop(key, "derived")
+                    require(type(derived) is str and derived, "matrix test settings")
+                spec["androidInstrumentationTest"] = test
             require(encode(spec) == encode(self.body["testSpecification"]), "matrix test settings")
 
         check_spec(matrix["testSpecification"])
         require(encode(matrix["environmentMatrix"]) == encode(self.body["environmentMatrix"])
                 and encode(matrix.get("flakyTestAttempts", 0)) == b"0", "device or retry policy")
         results = matrix["resultStorage"]
+        # The service can return the same directory with one trailing slash.
+        require((results["googleCloudStorage"] == self.body["resultStorage"]["googleCloudStorage"]
+                 or results["googleCloudStorage"] == {"gcsPath": self.results + "/"})
+                and results["toolResultsHistory"] == self.history, "execution or results path mismatch")
+        return matrix, results, check_spec
+
+    def unlinked(self, mid):
+        """A known matrix the service has not linked to a history execution yet. Never a verdict."""
+        raw = request(TESTING, self.api + "/" + mid)
+        matrix, results, _ = self.settings(raw, mid)
+        if "toolResultsExecution" in results or matrix["state"] in ("RUNNING", "FINISHED"):
+            return None
+        if matrix["state"] in WAITING:
+            require(self.read("terminal.json")[0] is None, "terminal matrix reverted to pending")
+        else:
+            # Rejected before any device ran. Seal it so a later read cannot observe another verdict.
+            self.preserve("terminal.json", raw)
+        return raw
+
+    def observed(self, required_id=None):
+        """One execution, both directions, for the immutable submitted inputs."""
+        for pause in (5, 15, 30, None):
+            observed = self.execution()
+            if observed:
+                break
+            if required_id:
+                raw = self.unlinked(required_id)
+                if raw is not None:
+                    return required_id, raw
+            require(pause, "execution not visible, reconcile later without submitting")
+            time.sleep(pause)
+        eid, mid = observed
+        require(required_id in (None, mid), "execution contradicts recorded matrix")
+        raw = request(TESTING, self.api + "/" + mid)
+        matrix, results, check_spec = self.settings(raw, mid)
         link = dict(self.history, executionId=eid)
-        require(results["googleCloudStorage"] == self.body["resultStorage"]["googleCloudStorage"]
-                and results["toolResultsHistory"] == self.history and results["toolResultsExecution"] == link,
-                "execution or results path mismatch")
+        require(results["toolResultsExecution"] == link, "execution or results path mismatch")
         if matrix["state"] == "FINISHED":
             require(len(matrix["testExecutions"]) == 1, "wrong execution count")
             test = matrix["testExecutions"][0]
@@ -331,7 +368,7 @@ class Session:
                     "device execution mismatch")
         # Also seal a terminal result seen while recovering a lost ID, before any
         # subsequent attempt can observe a different verdict for that matrix.
-        if matrix["state"] in ("VALIDATING", "PENDING", "RUNNING"):
+        if matrix["state"] in WAITING:
             require(self.read("terminal.json")[0] is None, "terminal matrix reverted to pending")
         else:
             self.preserve("terminal.json", raw)
@@ -384,7 +421,7 @@ class Session:
         while True:
             _, raw = self.observed(mid)
             matrix = decode(raw)
-            if matrix["state"] not in ("VALIDATING", "PENDING", "RUNNING"):
+            if matrix["state"] not in WAITING:
                 break
             time.sleep(20)
         require(matrix["state"] == "FINISHED" and matrix.get("outcomeSummary") == "SUCCESS",

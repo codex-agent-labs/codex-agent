@@ -279,6 +279,195 @@ class FirebaseReconciliationTest(unittest.TestCase):
                     session.poll(record, self.root / "matrix.json")
                 self.assertEqual(1, self.remote.posts)
 
+    SERVICE_HISTORIES = ("bh.c97939fe183d2f53", "bh.0123456789abcdef")
+
+    def service_scope(self):
+        """History IDs in the form the service assigns them."""
+        ordinary, sdk = self.SERVICE_HISTORIES
+        scope = json.loads(self.env["FIREBASE_PROOFS"])
+        self.env["FIREBASE_PROOFS"] = json.dumps(dict(scope, ordinary=ordinary, sdk=sdk))
+
+    def service_shape(self):
+        """Rewrite the stored matrix into the form the live service returned for a real run."""
+        matrix = self.remote.matrix
+        derived = dict(appPackageId="io.github.example.evidence", testPackageId="io.github.example.evidence.test",
+                       testRunnerClass="androidx.test.runner.AndroidJUnitRunner")
+        spec = json.loads(json.dumps(matrix["testSpecification"]))
+        spec["androidInstrumentationTest"].update(derived)
+        matrix["testSpecification"] = spec
+        matrix.pop("flakyTestAttempts")
+        matrix.update(timestamp="2026-12-18T13:37:05.715710Z", clientInfo=dict(name="controller"))
+        storage = matrix["resultStorage"]
+        storage["googleCloudStorage"]["gcsPath"] += "/"
+        storage["resultsUrl"] = "https://console.firebase.google.com/project/my-project/testlab/histories/x"
+        execution = matrix["testExecutions"][0]
+        execution.update(id="matrix-exact_execution-1", timestamp=matrix["timestamp"], shard={},
+                         testDetails=dict(progressMessages=["Done."]),
+                         testSpecification=json.loads(json.dumps(spec)))
+        execution["toolResultsStep"]["stepId"] = "bs.dabdc86a6fcf39ad"
+        return matrix
+
+    def test_service_assigned_history_ids_and_derived_fields_are_accepted(self):
+        self.service_scope()
+        self.assertTrue(self.api.readback(self.env))
+        history = [call.args[1] for call in self.api.request.call_args_list if call.args[0] == self.api.HISTORY]
+        self.assertEqual(["/toolresults/v1beta3/projects/my-project/histories/%s/executions?pageSize=1" % h
+                          for h in self.SERVICE_HISTORIES], history[1:])
+        for proof, expected in (("false", self.SERVICE_HISTORIES[0]), ("true", self.SERVICE_HISTORIES[1])):
+            with self.subTest(proof=proof):
+                self.remote.reset()
+                session = self.session(APK_CONSUMER=proof)
+                record = session.claim_or_recover()
+                self.assertEqual(expected, json.loads(record)["historyId"])
+                matrix = self.service_shape()
+                target = self.root / ("service-" + proof)
+                self.assertEqual(session.results, session.poll(record, target))
+                self.assertEqual(matrix, json.loads(target.read_bytes()))
+                self.assertFalse(session.results.endswith("/"))
+                repeat = self.session(APK_CONSUMER=proof, GITHUB_RUN_ATTEMPT="2")
+                self.assertEqual(record, repeat.claim_or_recover())
+                self.assertEqual(1, self.remote.posts)
+
+    def test_lost_reply_recovers_a_service_shaped_matrix(self):
+        self.service_scope()
+        with self.assertRaisesRegex(SystemExit, "FIREBASE_CANARY_LOST_REPLY"):
+            self.session(FIREBASE_SUBMISSION_ENABLED="canary", FIREBASE_CANARY_PROOF="ordinary").claim_or_recover()
+        self.service_shape()
+        repeat = self.session(GITHUB_RUN_ATTEMPT="2", FIREBASE_SUBMISSION_ENABLED="false")
+        record = repeat.claim_or_recover()
+        self.assertEqual(repeat.results, repeat.poll(record, self.root / "recovered"))
+        self.assertEqual(1, self.remote.posts)
+
+    def test_unsafe_history_ids_are_refused_before_any_request(self):
+        self.api.request.reset_mock()
+        scope = json.loads(self.env["FIREBASE_PROOFS"])
+        for bad in ("", ".", "..", ".bh", "bh.", "bh..c9", "bh/c9", "bh.c9/executions", "bh c9", "bh.c9?x=1",
+                    "bh%2Ec9", 7, None, ["bh.c9"]):
+            for key in ("ordinary", "sdk"):
+                with self.subTest(bad=bad, key=key), self.assertRaises((ValueError, TypeError)):
+                    self.api.readback({**self.env, "FIREBASE_PROOFS": json.dumps(dict(scope, **{key: bad}))})
+        with self.assertRaises(ValueError):
+            self.api.readback({**self.env, "FIREBASE_PROOFS": json.dumps(dict(scope, ordinary="bh.c9", sdk="bh.c9"))})
+        self.api.request.assert_not_called()
+        self.assertEqual(({}, 0), (self.remote.objects, self.remote.posts))
+
+    def test_only_the_three_derived_fields_may_differ_from_the_request(self):
+        for change in ("unknown-field", "empty-derived", "typed-derived", "execution-unknown", "execution-apk",
+                       "outer-field", "double-slash", "other-directory", "history"):
+            with self.subTest(change=change):
+                self.remote.reset()
+                session = self.session()
+                record = session.claim_or_recover()
+                matrix = self.service_shape()
+                test = matrix["testSpecification"]["androidInstrumentationTest"]
+                inner = matrix["testExecutions"][0]["testSpecification"]["androidInstrumentationTest"]
+                storage = matrix["resultStorage"]
+                if change == "unknown-field":
+                    test["orchestratorOption"] = "USE_ORCHESTRATOR"
+                if change == "empty-derived":
+                    test["testRunnerClass"] = ""
+                if change == "typed-derived":
+                    test["appPackageId"] = ["io.github.example.evidence"]
+                if change == "execution-unknown":
+                    inner["testTargets"] = ["class other.Test"]
+                if change == "execution-apk":
+                    inner["testApk"]["gcsPath"] += "-foreign"
+                if change == "outer-field":
+                    matrix["testSpecification"]["testSetup"] = {"networkProfile": "LTE"}
+                if change == "double-slash":
+                    storage["googleCloudStorage"]["gcsPath"] += "/"
+                if change == "other-directory":
+                    storage["googleCloudStorage"]["gcsPath"] += "other/"
+                if change == "history":
+                    storage["toolResultsHistory"]["historyId"] = "h3"
+                with self.assertRaises(ValueError):
+                    session.poll(record, self.root / ("derived-" + change))
+                self.assertFalse((self.root / ("derived-" + change)).exists())
+                self.assertEqual(1, self.remote.posts)
+
+    def unlink(self, state):
+        """The service accepted the request but has not created the history execution yet."""
+        self.linked = (self.remote.rows, json.loads(json.dumps(self.remote.matrix)))
+        matrix = self.remote.matrix
+        self.remote.rows = []
+        matrix["state"] = state
+        matrix.pop("testExecutions")
+        matrix.pop("outcomeSummary")
+        matrix["resultStorage"].pop("toolResultsExecution")
+
+    def test_known_matrix_waits_for_its_history_execution_without_a_second_send(self):
+        session = self.session()
+        record = session.claim_or_recover()
+        self.service_shape()
+        self.unlink("VALIDATING")
+        waits = []
+
+        def advance(seconds):
+            waits.append(seconds)
+            if len(waits) == 2:
+                self.remote.matrix["state"] = "PENDING"
+            if len(waits) == 4:
+                self.remote.rows, linked = self.linked
+                self.remote.matrix.clear()
+                self.remote.matrix.update(linked)
+        with patch.object(self.api.time, "sleep", side_effect=advance):
+            self.assertEqual(session.results, session.poll(record, self.root / "waited"))
+        self.assertEqual([20, 20, 20, 20], waits)
+        self.assertEqual(1, self.remote.posts)
+        self.assertEqual(self.remote.matrix, json.loads((self.root / "waited").read_bytes()))
+
+    def test_unlinked_matrix_is_never_a_verdict_and_a_rejection_stays_rejected(self):
+        for state in ("RUNNING", "FINISHED"):
+            with self.subTest(state=state):
+                self.remote.reset()
+                session = self.session()
+                record = session.claim_or_recover()
+                self.unlink(state)
+                if state == "FINISHED":
+                    self.remote.matrix["outcomeSummary"] = "SUCCESS"
+                with self.assertRaisesRegex(ValueError, "execution not visible"):
+                    session.poll(record, self.root / ("unlinked-" + state))
+                self.assertNotIn(session.prefix + "terminal.json", self.remote.objects)
+        for change in ("apk", "history", "project", "other-matrix"):
+            with self.subTest(change=change):
+                self.remote.reset()
+                session = self.session()
+                record = session.claim_or_recover()
+                self.unlink("PENDING")
+                matrix = self.remote.matrix
+                if change == "apk":
+                    matrix["testSpecification"]["androidInstrumentationTest"]["appApk"]["gcsPath"] += "-foreign"
+                if change == "history":
+                    matrix["resultStorage"]["toolResultsHistory"]["historyId"] = "h3"
+                if change == "project":
+                    matrix["projectId"] = "other"
+                if change == "other-matrix":
+                    matrix["testMatrixId"] = "matrix-other"
+                with self.assertRaises(ValueError):
+                    session.poll(record, self.root / ("pending-" + change))
+        self.remote.reset()
+        session = self.session()
+        record = session.claim_or_recover()
+        self.unlink("INVALID")
+        with self.assertRaisesRegex(ValueError, "ended INVALID"):
+            session.poll(record, self.root / "invalid")
+        self.assertIn(session.prefix + "terminal.json", self.remote.objects)
+        self.remote.rows, linked = self.linked
+        self.remote.matrix.clear()
+        self.remote.matrix.update(linked)
+        with self.assertRaisesRegex(ValueError, "terminal.json"):
+            self.session(GITHUB_RUN_ATTEMPT="2").poll(record, self.root / "invalid")
+        self.assertFalse((self.root / "invalid").exists())
+        self.assertEqual(1, self.remote.posts)
+        # Without a recorded ID an unlinked matrix cannot be found, and nothing is sent again.
+        self.remote.reset()
+        with self.assertRaisesRegex(SystemExit, "FIREBASE_CANARY_LOST_REPLY"):
+            self.session(FIREBASE_SUBMISSION_ENABLED="canary", FIREBASE_CANARY_PROOF="ordinary").claim_or_recover()
+        self.unlink("PENDING")
+        with self.assertRaisesRegex(ValueError, "execution not visible"):
+            self.session(GITHUB_RUN_ATTEMPT="2").claim_or_recover()
+        self.assertEqual(1, self.remote.posts)
+
     def test_github_prior_receipts_require_complete_listing_and_zip_digest(self):
         # A previous failed attempt cannot supply an affirmative verdict.
         self.api = importlib.util.module_from_spec(self.api.__spec__)
