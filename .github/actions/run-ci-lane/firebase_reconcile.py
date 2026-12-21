@@ -13,13 +13,15 @@ from socket import gaierror
 import subprocess
 import sys
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 from uuid import NAMESPACE_URL, uuid5
 from zipfile import ZipFile
 
 TESTING = "testing.googleapis.com"
 HISTORY = "toolresults.googleapis.com"
 STORAGE = "storage.googleapis.com"
+MANAGER = "cloudresourcemanager.googleapis.com"
+CREATE = "cloudtestservice.matrices.create"
 DEVICE = dict(androidModelId="SmallPhone.arm", androidVersionId="35", locale="en", orientation="portrait")
 REPOSITORY = "codex-agent-labs/codex-agent"
 ID = "firebase-matrix-id.json"
@@ -52,7 +54,7 @@ def request(host, path, body=None, *, missing=None):
     require(token, "missing Google identity")
     headers = {"Authorization": f"Bearer {token}"}
     if body is not None:
-        headers["Content-Type"] = "application/json" if host == TESTING else "application/octet-stream"
+        headers["Content-Type"] = "application/json" if host in (TESTING, MANAGER) else "application/octet-stream"
     for delay in ((5, 30, None) if body is None else (None,)):
         connection = HTTPSConnection(host, timeout=30)
         try:
@@ -62,6 +64,17 @@ def request(host, path, body=None, *, missing=None):
                 return response.read()
             if response.status == missing:
                 return None
+            if response.status == 403:
+                # Name the required permission. A disabled API or a policy denial can also cause HTTP 403.
+                permission = "access to testIamPermissions"
+                if host == HISTORY:
+                    permission = ("cloudtoolresults.settings.get" if path.endswith("/settings")
+                                  else "cloudtoolresults.executions.list")
+                elif host == TESTING:
+                    permission = "cloudtestservice.matrices.get" if body is None else CREATE
+                elif host == STORAGE and "/iam/testPermissions?" not in path:
+                    permission = "storage.objects.get" if body is None else "storage.objects.create"
+                raise ValueError(f"{host} HTTP 403, check {permission}")
             if response.status in (429, 500, 502, 503, 504):
                 raise ConnectionError(f"{host} HTTP {response.status}")
             raise ValueError(f"{host} HTTP {response.status}")
@@ -114,32 +127,75 @@ def prior_receipts(run, proof, attempt):
             yield archive.read(ID)
 
 
+def approved(env):
+    require(env.get("FIREBASE_PROOFS"), "missing protected proof configuration")
+    authority = decode(env["FIREBASE_PROOFS"])
+    number = authority["pullRequest"]
+    require(type(number) is int and number > 0 and env["GITHUB_REPOSITORY"] == REPOSITORY,
+            "invalid approved PR scope")
+    if env["GITHUB_EVENT_NAME"] == "pull_request":
+        require(env["PULL_REQUEST"] == str(number), "unapproved PR")
+    elif env["GITHUB_EVENT_NAME"] == "merge_group":
+        require(f"/pr-{number}-" in env["GITHUB_REF"], "unapproved merge group")
+    else:
+        require(env["GITHUB_EVENT_NAME"] == "workflow_dispatch", "unapproved event")
+    require(env["APK_CONSUMER"] in ("true", "false"), "ambiguous proof")
+    proof = "sdk" if env["APK_CONSUMER"] == "true" else "ordinary"
+    require(set(authority) == {"projectId", "serviceAccount", "provider", "bucket",
+                                "pullRequest", "ordinary", "sdk"}
+            and authority["ordinary"] != authority["sdk"]
+            and all(re.fullmatch("[A-Za-z0-9_-]+", authority[k]) for k in ("ordinary", "sdk")),
+            "two distinct, dedicated histories required")
+    project, bucket = authority["projectId"], authority["bucket"]
+    require(project == env["GOOGLE_CLOUD_PROJECT"] and re.fullmatch("[a-z][a-z0-9-]+", project)
+            and re.fullmatch("[a-z0-9][a-z0-9_.-]+[a-z0-9]", bucket)
+            and authority["serviceAccount"] == env["GOOGLE_SERVICE_ACCOUNT"] != ""
+            and authority["provider"] == env["WORKLOAD_IDENTITY_PROVIDER"] != "",
+            "project or authentication mismatch")
+    return authority, proof
+
+
+def readback(env):
+    """Test effective access on the approved project and bucket before staging any object."""
+    authority, proof = approved(env)
+    project, bucket = authority["projectId"], authority["bucket"]
+    project_permissions = ["cloudtoolresults.executions.list", "cloudtoolresults.settings.get",
+                     "cloudtestservice.matrices.get", CREATE]
+    objects = ["storage.objects.get", "storage.objects.list", "storage.objects.create"]
+
+    def absent(host, path, required, body=None):
+        grants = decode(request(host, path, body)).get("permissions", [])
+        require(type(grants) is list and all(type(key) is str for key in grants), "invalid IAM response")
+        return set(required) - set(grants)
+
+    missing = absent(MANAGER, f"/v1/projects/{project}:testIamPermissions", project_permissions,
+                     encode({"permissions": project_permissions}))
+    permissions = urlencode({"permissions": objects}, doseq=True)
+    missing |= absent(STORAGE, f"/storage/v1/b/{bucket}/iam/testPermissions?{permissions}", objects)
+    can_create = CREATE not in missing
+    if missing == {CREATE}:
+        # Revoking creation does not strand an existing submission.
+        key = quote(slot(authority["pullRequest"], proof) + "claim.json", safe="")
+        if request(STORAGE, f"/storage/v1/b/{bucket}/o/{key}", missing=404) is not None:
+            missing.clear()
+    require(not missing, "missing or conditional permissions " + ", ".join(sorted(missing)))
+    base = f"/toolresults/v1beta3/projects/{project}"
+    require(decode(request(HISTORY, base + "/settings"))["defaultBucket"] == bucket, "bucket drift")
+    for mode in ("ordinary", "sdk"):
+        response = decode(request(HISTORY, f"{base}/histories/{authority[mode]}/executions?pageSize=1"))
+        require(isinstance(response.get("executions", []), list), "invalid execution listing")
+    return can_create
+
+
+def slot(number, proof):
+    return f"codex-agent/firebase/v1/{REPOSITORY}/pr-{number}/{proof}/"
+
+
 class Session:
     def __init__(self, env, binding, plan, app, test):
-        require(env.get("FIREBASE_PROOFS"), "missing protected proof configuration")
-        authority = decode(env["FIREBASE_PROOFS"])
-        number = authority["pullRequest"]
-        require(type(number) is int and number > 0 and env["GITHUB_REPOSITORY"] == REPOSITORY,
-                "invalid approved PR scope")
-        if env["GITHUB_EVENT_NAME"] == "pull_request":
-            require(env["PULL_REQUEST"] == str(number), "unapproved PR")
-        elif env["GITHUB_EVENT_NAME"] == "merge_group":
-            require(f"/pr-{number}-" in env["GITHUB_REF"], "unapproved merge group")
-        else:
-            require(env["GITHUB_EVENT_NAME"] == "workflow_dispatch", "unapproved event")
-        require(env["APK_CONSUMER"] in ("true", "false"), "ambiguous proof")
-        self.proof = "sdk" if env["APK_CONSUMER"] == "true" else "ordinary"
-        require(set(authority) == {"projectId", "serviceAccount", "provider", "bucket",
-                                    "pullRequest", "ordinary", "sdk"}
-                and authority["ordinary"] != authority["sdk"]
-                and all(re.fullmatch("[A-Za-z0-9_-]+", authority[k]) for k in ("ordinary", "sdk")),
-                "two distinct, dedicated histories required")
-        project, bucket = authority["projectId"], authority["bucket"]
-        require(project == env["GOOGLE_CLOUD_PROJECT"] and re.fullmatch("[a-z][a-z0-9-]+", project)
-                and re.fullmatch("[a-z0-9][a-z0-9_.-]+[a-z0-9]", bucket)
-                and authority["serviceAccount"] == env["GOOGLE_SERVICE_ACCOUNT"] != ""
-                and authority["provider"] == env["WORKLOAD_IDENTITY_PROVIDER"] != "",
-                "project or authentication mismatch")
+        authority, self.proof = approved(env)
+        number, project, bucket = authority["pullRequest"], authority["projectId"], authority["bucket"]
+        self.can_create = env.get("FIREBASE_CAN_CREATE") == "true"
         require(all(re.fullmatch("[1-9][0-9]*", env[k]) for k in (
             "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "PLAN_ARTIFACT_ID", "ARTIFACT_ID"))
             and re.fullmatch("[a-f0-9]{40}", env["PUBLISHER_SHA"]), "invalid selectors")
@@ -159,7 +215,7 @@ class Session:
         self.executions = f"{base}/histories/{self.history['historyId']}/executions"
         self.objects = f"/storage/v1/b/{bucket}/o"
         # Deliberately excludes mutable history, input, head, publisher, run and attempt IDs.
-        self.prefix = f"codex-agent/firebase/v1/{REPOSITORY}/pr-{number}/{self.proof}/"
+        self.prefix = slot(number, self.proof)
         root = f"gs://{bucket}/{self.prefix}"
         self.results = root + "results"
         self.body = {
@@ -293,6 +349,7 @@ class Session:
             require(prior == record, "prior GitHub/GCS matrix ID conflict")
         if claimed is None:
             require(self.policy == "true" or self.canary, "submission disabled")
+            require(self.can_create, "no verified permission " + CREATE)
             require(record is None and self.read("terminal.json")[0] is None
                     and self.execution() is None, "lost claim or previously used history")
             sealed = self.seal(staging=True)
@@ -338,7 +395,10 @@ class Session:
         return self.results
 
 
-def main(action, app, test):
+def main(action, app=None, test=None):
+    if action == "readback":
+        print("true" if readback(os.environ) else "false")
+        return
     workspace = Path("build/ci")
     session = Session(os.environ, (workspace / "firebase/input-binding.json").read_bytes(),
                       (workspace / "plan/impact-plan.json").read_bytes(), Path(app).read_bytes(),
