@@ -27,11 +27,23 @@ JOB = "product-validation / sdk-native-prepare"
 
 class SdkNativePreparedUploadTest(unittest.TestCase):
     archive = fixture.RuntimeAggregateUploadTest.archive
-    api = fixture.RuntimeAggregateUploadTest.api
+
+    def api(self, url, token):
+        if url.endswith("/runs/71/attempts/3"):
+            return json.dumps(self.current).encode()
+        if "/runs/71/attempts/3/jobs?" in url:
+            return json.dumps({"jobs": self.projected}).encode()
+        if self.duplicate and "/runs/71/artifacts?" in url:
+            return json.dumps({"artifacts": [self.artifact, dict(self.artifact, id=702)]}).encode()
+        return fixture.RuntimeAggregateUploadTest.api(self, url, token)
 
     def setUp(self):
         fixture.RuntimeAggregateUploadTest.setUp(self)
         self.jobs[0]["name"] = JOB
+        self.current = dict(self.run, run_attempt=3, run_started_at="2026-09-11T11:00:00Z",
+                            status="in_progress", conclusion=None)
+        self.projected = [dict(self.jobs[0], run_attempt=3, id=991)]
+        self.duplicate = False
         self.artifact["name"] = f"codex-agent-sdk-native-prepared-{self.producer['tree']}-attempt-2"
         receipt = {**self.receipt, "product": "sdk", "component": "python", "phase": "package", "target": "desktop"}
         receipt["buildKey"] = compute_build_key(**{name: receipt[name] for name in
@@ -120,7 +132,26 @@ class SdkNativePreparedUploadTest(unittest.TestCase):
         urls = [call.args[0] for call in api.call_args_list]
         self.assertEqual(1, urls.count(self.artifact["archive_download_url"]))
         self.assertTrue(any("/attempts/2/jobs?" in url for url in urls))
-        self.assertFalse(any("/attempts/3" in url for url in urls))
+        self.assertTrue(any("/attempts/3/jobs?" in url for url in urls))
+
+    def test_pinned_older_preparation_cannot_override_actual_job_or_duplicate(self):
+        for fault in ("newer failure", "reexecuted", "wrong head", "new window", "duplicate upload"):
+            with self.subTest(fault=fault):
+                self.output = self.output.with_name(fault.replace(" ", "-"))
+                job = dict(self.jobs[0], run_attempt=3, id=991)
+                self.projected = [job]
+                self.duplicate = fault == "duplicate upload"
+                if fault in ("newer failure", "reexecuted"):
+                    job.update(started_at="2026-09-11T11:01:00Z", completed_at="2026-09-11T11:02:00Z")
+                    if fault == "newer failure":
+                        job.update(conclusion="failure")
+                elif fault == "wrong head":
+                    job.update(head_sha="1" * 40)
+                elif fault == "new window":
+                    job.update(started_at="2026-09-11T10:01:00Z")
+                with self.assertRaises(ValueError):
+                    self.call(environ={"GITHUB_RUN_ID": "71", "GITHUB_RUN_ATTEMPT": "3"})
+                self.assertFalse(self.output.exists())
 
     def test_retry_rejects_future_foreign_failed_or_relabeled_preparation(self):
         baseline = deepcopy((self.run, self.jobs, self.artifact, self.files))

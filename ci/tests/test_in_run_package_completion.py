@@ -118,6 +118,8 @@ class InRunPackageCompletionTest(unittest.TestCase):
 
     def run_record(self, run):
         return {"id": run, "run_attempt": ATTEMPT if run == RUN else self.producer["runAttempt"],
+            "run_started_at": ("2026-12-15T11:30:00Z" if run == RUN and hasattr(self, "previous")
+                               else "2026-12-15T09:00:00Z"),
             "path": ".github/workflows/ci.yml", "event": "pull_request", "head_sha": HEAD,
             "status": "in_progress" if run == RUN else "completed", "conclusion": None if run == RUN else "failure",
             "pull_requests": [{"number": 31, "head": {"sha": HEAD}, "base": {"sha": BASE, "ref": "main"}}],
@@ -133,11 +135,15 @@ class InRunPackageCompletionTest(unittest.TestCase):
                     "parents": [{"sha": BASE}, {"sha": HEAD}]}
         if path.startswith("actions/artifacts/"):
             return json.loads(json.dumps(self.uploads[int(path.rpartition("/")[2])][0]))
+        if path == f"actions/runs/{RUN}/attempts/1":
+            return self.previous
         return self.run_record(int(path.split("/")[2]))
 
     def pages(self, url, key, _token):
         self.requests.append(url)
         run = int(url.split("/actions/runs/")[1].split("/")[0])
+        if key == "jobs" and url.endswith(f"/actions/runs/{RUN}/attempts/1/jobs"):
+            return list(self.prior_jobs.values())
         if key == "jobs":
             return [dict(job) for (owner, _), job in self.jobs.items() if owner == run]
         return [dict(value) for value, _ in self.uploads.values() if value["workflow_run"]["id"] == run]
@@ -201,6 +207,94 @@ class InRunPackageCompletionTest(unittest.TestCase):
                 with completed_inputs.CompletedAppleInputsTest.seams(self), self.environment(), \
                         self.inputs(cap) as selected:
                     self.assertEqual((selected["completedCapture"] / "completed-package.json").read_bytes(), controls)
+
+    def carried(self, gate=COLLECT):
+        self.resolved_by, self.uploads, self.jobs, self.requests = gate, {}, {}, []
+        self.build()
+        if gate == COLLECT:
+            upload = self.uploads[501][0]
+            upload["name"] = upload["name"].replace("-attempt-2", "-attempt-1")
+        self.previous = dict(self.run_record(RUN), run_attempt=1, run_started_at="2026-12-15T09:00:00Z",
+                             status="completed", conclusion="failure")
+        # GitHub changes the id and run_attempt, but preserves execution windows.
+        self.prior_jobs = {job: dict(value, run_attempt=1, id=value["id"] - 200)
+                           for (run, job), value in self.jobs.items() if run == RUN}
+
+    def test_carried_admission_and_resumed_contract_keep_current_consumer(self):
+        for gate in (COLLECT, RESUME):
+            with self.subTest(gate=gate):
+                self.carried(gate)
+                with self.live():
+                    authority = in_run.package_authority(None, self.raw)
+                    self.assertIsInstance(authority, in_run.InRunPackageCompletion)
+                    self.assertEqual(self.consumer, in_run.in_run_package_identity()["producer"])
+                    with self.inputs(authority) as selected:
+                        self.assertEqual(b"consumed exact product bytes", (selected["stage"] / "outputs/payload").read_bytes())
+                    with self.assertRaisesRegex(ValueError, "another run attempt"):
+                        authority.check_consumer({"kind": "ci", "producer": dict(self.consumer, runAttempt=1)})
+                self.assertIn(f"/runs/{RUN}/attempts/1/jobs", " ".join(self.requests))
+
+    def test_repeated_collector_reads_contract_from_carried_resume(self):
+        self.carried()
+        self.jobs[RUN, COLLECT].update(started_at="2026-12-15T12:00:00Z", completed_at="2026-12-15T13:00:00Z")
+        self.prior_jobs[COLLECT].update(conclusion="failure")
+        old, body = self.uploads[501]
+        self.uploads[502] = (dict(old, id=502, created_at="2026-12-15T12:30:00Z",
+            name=old["name"].replace("-attempt-1", "-attempt-2"),
+            archive_download_url=old["archive_download_url"].replace("/501/", "/502/")), body)
+        with self.live(), self.inputs(in_run.package_authority(None, self.raw)) as selected:
+            self.assertEqual(self.raw, selected["receiptBytes"])
+        self.assertIn("actions/artifacts/502", " ".join(self.requests))
+        self.assertIn("actions/artifacts/500", " ".join(self.requests))
+        self.assertNotIn("actions/artifacts/501", " ".join(self.requests))
+
+    def test_rerun_resume_uses_only_the_actual_window_for_the_unsuffixed_name(self):
+        self.carried(RESUME)
+        old, body = self.uploads[500]
+        self.jobs[RUN, RESUME].update(started_at="2026-12-15T12:00:00Z", completed_at="2026-12-15T13:00:00Z")
+        self.uploads[502] = (dict(old, id=502, created_at="2026-12-15T12:30:00Z",
+            archive_download_url=old["archive_download_url"].replace("/500/", "/502/")), body)
+        with self.live():
+            self.assertTrue(in_run.in_run_package_admitted(self.envelope()))
+        self.assertIn("actions/artifacts/502", " ".join(self.requests))
+        self.assertNotIn("actions/artifacts/500", " ".join(self.requests))
+        self.uploads.pop(502)
+        with self.live(), self.assertRaisesRegex(ValueError, "window"):
+            in_run.in_run_package_admitted(self.envelope())
+
+    def test_carried_admission_refuses_changed_origin_and_ambiguous_uploads(self):
+        for case in ("workflow", "window", "projection", "head", "run", "failure", "boundary", "duplicate", "contract"):
+            with self.subTest(case=case):
+                self.carried()
+                if case == "workflow":
+                    self.previous["referenced_workflows"] = []
+                elif case == "window":
+                    self.uploads[501][0].update(created_at="2026-12-15T12:30:00Z")
+                elif case == "projection":
+                    self.prior_jobs[COLLECT].update(started_at="2026-12-15T10:01:00Z")
+                elif case == "head":
+                    self.prior_jobs[COLLECT].update(head_sha=BASE)
+                elif case == "run":
+                    self.previous.update(id=RUN + 1)
+                elif case == "failure":
+                    self.prior_jobs[COLLECT].update(conclusion="failure")
+                elif case == "boundary":
+                    self.previous.pop("run_started_at")
+                else:
+                    value, source = self.uploads[501 if case == "duplicate" else 500]
+                    self.uploads[599] = (dict(value, id=599), source)
+                with self.live(), self.assertRaises(ValueError):
+                    in_run.in_run_package_completion(self.raw)
+
+    def test_later_collector_execution_never_uses_earlier_state(self):
+        for verdict in ("success", "failure"):
+            with self.subTest(verdict=verdict):
+                self.carried()
+                self.jobs[RUN, COLLECT].update(started_at="2026-12-15T12:00:00Z",
+                    completed_at="2026-12-15T13:00:00Z", conclusion=verdict)
+                with self.live():
+                    self.assertIsNone(in_run.in_run_package_completion(self.raw))
+                self.assertNotIn("actions/artifacts/501", " ".join(self.requests))
 
     def test_one_invocation_observes_once_and_reads_only_what_it_consumes(self):
         with self.live():
