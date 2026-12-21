@@ -270,7 +270,8 @@ class Interrupted(Exception):
 
 class Route:
     def __init__(self, docs, *, partial=False, retry=False, pinned10=False, no14=False,
-                 enabled14=True, stop=None, carried=None):
+                 enabled14=True, stop=None, carried=None, head_ref="ordinary"):
+        self.head_ref = head_ref
         self.no14 = no14 or not enabled14
         self.enabled14, self.unavailable = enabled14, no14
         self.stop, self.carried, self.finished = stop, carried or {}, {}
@@ -382,7 +383,7 @@ class Route:
             names = job.get("needs", [])
             needs = {k: results[k] for k in ([names] if isinstance(names, str) else names)}
             ctx = dict(inputs=inputs, needs=needs,
-                       github=dict(event_name="pull_request", repository="codex-agent-labs/codex-agent",
+                       github=dict(event_name="pull_request", head_ref=self.head_ref, repository="codex-agent-labs/codex-agent",
                                    event=event, workspace="/repo", token="token", run_id="105", run_attempt="2" if self.retry or self.carried else "1"),
                        job=dict(name=j, workflow_file_path=f".github/workflows/{name}.yml",
                                 workflow_sha="a"*40, workflow_repository="codex-agent-labs/codex-agent"),
@@ -503,6 +504,53 @@ class RecoveryWiringTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.docs = documents()
+
+    def test_exact_product_export_before_maven(self):
+        for retry in (False, True):
+            route = Route(self.docs, enabled14=False, head_ref="phase95/6-products", retry=retry,
+                          stop="sdk-completion")
+            with self.assertRaises(Interrupted):
+                route.run()
+            self.assertIn("sdk-collect-14", route.active)
+            self.assertNotIn("sdk-checkpoint-14", route.active)
+            self.assertFalse(any(job.startswith("sdk-android-") for job in route.active))
+            env = next(env for (job, owner, step), env, _, _ in route.steps
+                       if (job, owner, step) == ("sdk-collect-14", "collect-runtime-wave", "collect"))
+            self.assertEqual("true", env["CHECKPOINT_CONTROLS"])
+            _, env, _, script = next(row for row in route.steps if row[0][-1] == "export108")
+            self.assertEqual("exported", env["CORE_ROUTE"])
+            for state, rc in [("exported", 78), ("", 1), ("unknown", 1), ("retained", 1)]:
+                run = subprocess.run(["bash", "-e", "-c", script], env={"CORE_ROUTE": state},
+                                     capture_output=True, text=True)
+                self.assertEqual(rc, run.returncode)
+                self.assertEqual(rc == 78, "CORE_108_EXPORTED" in run.stdout)
+
+    def test_android_needs_positive_retained_result_on_product_branch(self):
+        job = self.docs["sdk-core-metadata-validation"]["jobs"]["sdk-core-metadata-result"]
+        expr = EXPRESSION.fullmatch(job["outputs"]["android_route"].strip())[1]
+        rows = {name: dict(result="skipped", outputs={}) for name in job["needs"]}
+        plan = rows["sdk-core-metadata-plan"]
+        plan.update(result="success", outputs=dict(sdk_workers_required="false"))
+        self.assertEqual("retained", evaluate(expr, dict(needs=rows)))
+        for row in rows.values():
+            old = row["result"]
+            for result in ("cancelled", "failure"):
+                row["result"] = result
+                self.assertNotEqual("retained", evaluate(expr, dict(needs=rows)))
+            row["result"] = old
+        for required in ("true", ""):
+            plan["outputs"]["sdk_workers_required"] = required
+            self.assertEqual("blocked", evaluate(expr, dict(needs=rows)))
+        for flag in (True, False):
+            route = Route(self.docs, enabled14=flag, head_ref="phase95/6-products")
+            prior = ("sdk-core-metadata-validation", "sdk-core-metadata-plan")
+            route.carried[prior] = dict(result="success", outputs=dict(sdk_workers_required="false"))
+            route.run()
+            self.assertNotIn("sdk-collect-14", route.active)
+            self.assertNotIn("sdk-checkpoint-14", route.active)
+            self.assertIn("sdk-android-binary", route.active)
+            self.assertIn("sdk-android-package", route.active)
+            self.assertNotIn("export108", [row[0][-1] for row in route.steps])
 
     def test_recovery_consumers(self):
         for mode in ({}, {"retry": True}, {"pinned10": True}, {"partial": True}, {"no14": True}, {"retry": True, "no14": True}):

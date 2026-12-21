@@ -27,11 +27,102 @@ class FirebaseReconciliationTest(unittest.TestCase):
         self.assertTrue(HELPER.is_file())
 
 
+    def test_readback_first_after_authentication_before_any_claim(self):
+        workflow = (ROOT / ".github/workflows/android-runtime-evidence.yml").read_text()
+        block = workflow.split("google-github-actions/setup-gcloud@", 1)[1].split("# The ordinary attach", 1)[0]
+        self.assertIn("id: firebase-access", block)
+        self.assertIn("firebase_reconcile.py readback", block)
+        self.assertNotIn("if:", block)
+        self.assertNotIn("continue-on-error", block)
+        self.assertIn("FIREBASE_CAN_CREATE: ${{ steps.firebase-access.outputs.create }}", workflow)
+        self.assertLess(workflow.index("firebase_reconcile.py readback"), workflow.index("claim-or-recover"))
+
+    def test_readback_stops_before_writing_for_each_missing_grant(self):
+        import os
+        from contextlib import redirect_stdout
+        project = ["cloudtoolresults.executions.list", "cloudtoolresults.settings.get",
+                   "cloudtestservice.matrices.get", "cloudtestservice.matrices.create"]
+        bucket = ["storage.objects.get", "storage.objects.list", "storage.objects.create"]
+        for proof in ("true", "false"):
+            for name in project + bucket + [None]:
+                with self.subTest(proof=proof, missing=name), patch.dict(os.environ, self.env, APK_CONSUMER=proof):
+                    self.remote.missing = name
+                    with redirect_stdout(io.StringIO()) as out:
+                        if name:
+                            with self.assertRaisesRegex(ValueError, name):
+                                self.api.main("readback")
+                            self.assertEqual("", out.getvalue())
+                        else:
+                            self.api.main("readback")
+                            self.assertEqual("true\n", out.getvalue())
+                    self.assertEqual(({}, 0), (self.remote.objects, self.remote.posts))
+        self.assertEqual(project, self.remote.project)
+        self.assertEqual(bucket, self.remote.bucket)
+        for flag in ("", "false", "True"):
+            with self.assertRaisesRegex(ValueError, "cloudtestservice.matrices.create"):
+                self.session(FIREBASE_CAN_CREATE=flag).claim_or_recover()
+            self.assertEqual(({}, 0), (self.remote.objects, self.remote.posts))
+
+    def test_both_histories_and_settings_are_read_without_any_claim(self):
+        self.api.readback(self.env)
+        history = [call.args[1] for call in self.api.request.call_args_list if call.args[0] == self.api.HISTORY]
+        base = "/toolresults/v1beta3/projects/my-project"
+        self.assertEqual([base + suffix for suffix in (
+            "/settings", "/histories/h1/executions?pageSize=1", "/histories/h2/executions?pageSize=1")], history)
+        with self.assertRaisesRegex(ValueError, "bucket drift"):
+            self.api.readback({**self.env, "FIREBASE_PROOFS":
+                self.env["FIREBASE_PROOFS"].replace("test-results", "another-bucket")})
+        self.assertEqual(({}, 0), (self.remote.objects, self.remote.posts))
+
+    def test_permission_test_transport_and_denials(self):
+        from unittest.mock import Mock
+        api = self.api
+        with patch.object(api.subprocess, "check_output", return_value="token") as auth, \
+                patch.object(api, "HTTPSConnection") as connect:
+            response = connect.return_value.getresponse
+            response.return_value = Mock(status=200, read=Mock(return_value=b'{}'))
+            path = "/v1/projects/my-project:testIamPermissions"
+            self.transport(api.MANAGER, path, b'{}')
+            wire = connect.return_value.request.call_args
+            self.assertEqual(("POST", path), wire.args)
+            self.assertEqual("application/json", wire.kwargs["headers"]["Content-Type"])
+            for host, url, grant in ((api.HISTORY, "/settings", "cloudtoolresults.settings.get"),
+                                     (api.HISTORY, "/executions", "cloudtoolresults.executions.list"),
+                                     (api.TESTING, "/testMatrices", "cloudtestservice.matrices.get"),
+                                     (api.STORAGE, "/b/B/o/claim", "storage.objects.get")):
+                response.return_value = Mock(status=403, read=Mock(return_value=b'private'))
+                with self.assertRaisesRegex(ValueError, grant) as error:
+                    self.transport(host, url)
+                self.assertNotIn("private", str(error.exception))
+                self.assertNotIn("token", str(error.exception))
+            self.assertEqual(auth.call_count, 5)
+
+    def test_reconcile_without_matrix_creation_grant(self):
+        record = self.session().claim_or_recover()
+        self.remote.missing = "cloudtestservice.matrices.create"
+        self.assertFalse(self.api.readback(self.env))
+        repeat = self.session(GITHUB_RUN_ATTEMPT="2", FIREBASE_CAN_CREATE="false")
+        self.assertEqual(record, repeat.claim_or_recover())
+        self.assertEqual(1, self.remote.posts)
+
+    def test_firebase_identity_and_read_access_fail_closed(self):
+        self.api.request.reset_mock()
+        for changes in ({"GOOGLE_SERVICE_ACCOUNT": "another"}, {"PULL_REQUEST": "45"},
+                        {"WORKLOAD_IDENTITY_PROVIDER": "different"}, {"GOOGLE_CLOUD_PROJECT": "other"}):
+            with self.assertRaises(ValueError):
+                self.api.readback({**self.env, **changes})
+        self.api.request.assert_not_called()
+        for bad in (b"{}", b'{"permissions":null}', b'{"permissions":"*"}', b'{"permissions":[],"permissions":[]}'):
+            with patch.object(self.api, "request", return_value=bad), self.assertRaises(ValueError):
+                self.api.readback(self.env)
+        self.assertEqual(({}, 0), (self.remote.objects, self.remote.posts))
+
     def setUp(self):
         spec = importlib.util.spec_from_file_location("firebase", HELPER)
         self.api = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.api)
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.transport = self.api.request
         self.remote = Provider(self.api)
         self.enterContext(patch.object(self.api, "request", side_effect=self.remote.request))
         self.enterContext(patch.object(self.api.time, "sleep"))
@@ -42,7 +133,7 @@ class FirebaseReconciliationTest(unittest.TestCase):
             "GITHUB_RUN_ATTEMPT": "1", "PLAN_ARTIFACT_ID": "300", "ARTIFACT_ID": "500",
             "PUBLISHER_SHA": "c" * 40, "WORKLOAD_IDENTITY_PROVIDER": "provider",
             "GOOGLE_CLOUD_PROJECT": "my-project", "GOOGLE_SERVICE_ACCOUNT": "account",
-            "GITHUB_EVENT_NAME": "pull_request", "APK_CONSUMER": "false", "FIREBASE_SUBMISSION_ENABLED": "true",
+            "FIREBASE_CAN_CREATE": "true", "GITHUB_EVENT_NAME": "pull_request", "APK_CONSUMER": "false", "FIREBASE_SUBMISSION_ENABLED": "true",
         }
         self.apks = {"application.apk": b"app", "test.apk": b"test"}
         self.binding = self.api.encode({"files": [{"relativePath": k, "bytes": len(v),
@@ -260,6 +351,7 @@ class Provider:
 
     def reset(self):
         self.objects, self.rows = {}, []
+        self.missing = None
         self.posts = 0
         self.cut, self.verdict, self.matrix = None, "SUCCESS", None
         self.lose_race = self.cycle = False
@@ -272,6 +364,16 @@ class Provider:
     def request(self, host, path, body=None, *, missing=None):
         token = urlsplit(path)
         q = parse_qs(token.query)
+        if host == "cloudresourcemanager.googleapis.com":
+            assert path == "/v1/projects/my-project:testIamPermissions"
+            self.project = json.loads(body)["permissions"]
+            return self.api.encode({"permissions": [s for s in self.project if s != self.missing]})
+        if host == self.api.STORAGE and token.path.endswith("/iam/testPermissions"):
+            assert body is None and set(q) == {"permissions"}
+            assert token.path in ("/storage/v1/b/test-results/iam/testPermissions",
+                                  "/storage/v1/b/another-bucket/iam/testPermissions")
+            self.bucket = q["permissions"]
+            return self.api.encode({"permissions": [s for s in self.bucket if s != self.missing]})
         if host == self.api.STORAGE:
             if body is not None:
                 assert q["ifGenerationMatch"] == ["0"] and missing == 412

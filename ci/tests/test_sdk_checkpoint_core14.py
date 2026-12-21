@@ -269,7 +269,7 @@ class Core14Test(unittest.TestCase):
         text = (ROOT / METADATA).read_text()
         collect, after = text.split("\n  sdk-collect-14:\n", 1)[1].split("\n  sdk-checkpoint-14:\n", 1)
         signer, result = after.split("\n  sdk-core-metadata-result:\n", 1)
-        self.assertIn("checkpoint-controls: ${{ inputs.sdkCheckpoints && 'true' || 'false' }}", collect)
+        self.assertIn("checkpoint-controls: ${{ (inputs.sdkCheckpoints || github.head_ref == 'phase95/6-products') && 'true' || 'false' }}", collect)
         self.assertIn("inputs.sdkCheckpoints && vars.SDK_CHECKPOINT_14_UNAVAILABLE != 'true'", signer)
         self.assertIn("inputs.sdkCheckpoints && vars.SDK_CHECKPOINT_14_UNAVAILABLE != 'true'", result)
         self.assertIn("needs.sdk-checkpoint-14.result == 'success'", result)
