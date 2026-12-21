@@ -12,6 +12,7 @@ gradle/build-logic/src/main/kotlin/ProductVersions.kt
 gradle/build-logic/src/main/kotlin/ReleaseIo.kt
 gradle/build-logic/src/main/kotlin/codexagent.contract-product.gradle.kts
 gradle/libs.versions.toml
+gradle/verification-metadata.xml
 gradle/wrapper/**
 runtime/build-logic/src/main/kotlin/RuntimeEvidenceIdentity.kt
 settings.gradle.kts
