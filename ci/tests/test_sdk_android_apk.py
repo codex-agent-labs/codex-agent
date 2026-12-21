@@ -273,10 +273,14 @@ cmp gradle/verification-metadata.xml expected-pins
             return real_run(argv, **kwargs)
 
         with patch.dict(os.environ, {"GITHUB_RUN_ID": "101", "GITHUB_RUN_ATTEMPT": "2"}), \
+                patch("products.gradle_bootstrap.authenticated_root_pins") as pins, \
                 patch.object(apk, "command", side_effect=lambda *_: ["fixture/gradlew"]), \
                 patch.object(apk.subprocess, "run", side_effect=run), \
                 self.assertRaises(subprocess.CalledProcessError):
             apk.produce(root, self.plan, policy, destination)
+        pins.return_value.__enter__.assert_called_once()
+        pins.return_value.__exit__.assert_called_once()
+        self.assertEqual(policy, pins.call_args.kwargs["apk"])
         diagnostics = destination.with_name(destination.name + "-diagnostics")
         self.assertEqual(b"causal consumer failure\n", (diagnostics / "apk-build.log").read_bytes())
         self.assertEqual(7, json.loads((diagnostics / "apk-execution.json").read_bytes())["exitCode"])
@@ -383,6 +387,7 @@ cmp gradle/verification-metadata.xml expected-pins
 
         with patch.dict(os.environ, {"GITHUB_RUN_ID": "101", "GITHUB_RUN_ATTEMPT": "2",
                 "JAVA_HOME": str(root), "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64"}), \
+                patch("products.gradle_bootstrap.authenticated_root_pins") as pins, \
                 patch.object(apk, "command", side_effect=lambda *_: ["fixture/gradlew"]), \
                 patch.object(apk.subprocess, "run", side_effect=run), \
                 patch.object(apk.subprocess, "check_output", side_effect=output):
@@ -391,6 +396,9 @@ cmp gradle/verification-metadata.xml expected-pins
             self.assertEqual([], consumer_calls)
             destination = root / "successful-consumer"
             apk.produce(root, plan, policy, destination)
+            pins.return_value.__enter__.assert_called_once()
+            pins.return_value.__exit__.assert_called_once()
+            self.assertEqual(policy, pins.call_args.kwargs["apk"])
             self.assertEqual(1, len(consumer_calls))
             self.assertEqual("build", apk.check(plan, destination)["toolchain"]["validationActions"])
 
