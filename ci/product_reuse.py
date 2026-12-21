@@ -11657,14 +11657,15 @@ def capture_sdk_native_prepared_upload(plan_path, destination, *, expected_phase
         producer = validate_producer(_consumer(plan, os.environ if environ is None else environ)["producer"])
         job = "product-validation / sdk-native-prepare"
         prefix = f"codex-agent-sdk-native-prepared-{producer['tree']}"
-        original_producer = _retry_upload_producer(
-            producer, artifact_id, artifact_sha256, prefix, job, token)
-        observed = _observe_ci_producer_jobs({"native-prepared": original_producer},
+        # The protected needs ID pins bytes. It cannot replace a newer execution.
+        observed = _observe_ci_producer_jobs({"native-prepared": producer},
             jobs_by_phase={"native-prepared": job}, trusted_workflow_sha=trusted_workflow_sha, token=token)
-        name = f"{prefix}-attempt-{original_producer['runAttempt']}"
+        name = f"{prefix}-attempt-{producer['runAttempt']}"
+        original_producer, observed, name = _runtime_control_origin(producer, observed, job, name,
+            trusted_workflow_sha, token, artifact_id, artifact_sha256)
         artifact, raw = _download_contract_ci_upload(
             artifact_id, artifact_sha256, name, original_producer, observed[0]["run"], token)
-        _require_artifact_job_window(observed[0], job, artifact)
+        _require_runtime_upload_window(observed[0], job, artifact)
         archive = prepared / "transport.zip"
         archive.write_bytes(raw)
         zipped, _, _ = verified_zip_contents(archive, retained_paths=(), allow_empty_members=True, **_CATALOG_ZIP_LIMITS)
