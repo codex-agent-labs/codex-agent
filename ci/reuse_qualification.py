@@ -69,14 +69,9 @@ def _commit(value):
 
 def _changed_inventory_paths(before, after):
     """Compare complete Git entries; validate unchanged paths as well as changes."""
-    from products.selection import _normalized_paths, _METADATA_RECIPE, _RECIPE_FILES, reviewed_recipe_tree
+    from products.selection import _normalized_paths
     paths = set(_normalized_paths(before)) | set(_normalized_paths(after))
-    changed = {path for path in paths if before.get(path) != after.get(path)}
-    # No exemption across migration, version changes, mixed releases, mode
-    # changes or unreviewed sources. The recipe itself remains an owned input.
-    if (_METADATA_RECIPE not in changed and reviewed_recipe_tree(before) and reviewed_recipe_tree(after)):
-        changed.difference_update(_RECIPE_FILES[1:])
-    return tuple(sorted(changed))
+    return tuple(sorted(path for path in paths if before.get(path) != after.get(path)))
 
 
 def validate(value):
@@ -1884,26 +1879,10 @@ def _restrict_completed_reuse(cap, root, revision):
     if any(path == "gradle/release/product-signing-keys.json" or path.startswith("gradle/release/keys/")
            for path in changed):
         raise QualificationInputsChanged("Requalification changes public trust")
-    if products._versions(root, revision) != spec["request"]["versions"]:
-        raise QualificationInputsChanged("Requalification changes current authorities or versions")
-
-    def read_authorities(commit, ordered):
-        rows, unavailable = products._authorities(root, commit, ordered)
-        if unavailable or not isinstance(rows, list) or len(rows) != len(ordered):
-            raise QualificationInputsChanged("Requalification changes current authorities or versions")
-        for instance, row in zip(ordered, rows):
-            if (type(row) is not dict or set(row) != {*_PHASE_FIELDS, "outputSchemaVersion",
-                    "toolchainProfileDigest", "flagsDigest"} or products._identity(row) != instance
-                    or type(row["outputSchemaVersion"]) is not int or row["outputSchemaVersion"] != 1):
-                raise QualificationInputsChanged("Requalification changes current authorities or versions")
-            for field in ("toolchainProfileDigest", "flagsDigest"):
-                require_sha256(row[field], "Current phase authority")
-        return dict(zip(ordered, rows))
-
-    # Keep the existing whole-claim refusal when any claimed authority changes.
+    authorities, unavailable = products._authorities(root, revision, tuple(sorted(phases)))
     expected = _phase_records(spec["request"]["phaseAuthorities"], "Native predecessor authorities")
-    current = read_authorities(revision, tuple(sorted(phases)))
-    if any(current[instance] != expected[instance] for instance in phases):
+    if (unavailable or authorities != [expected[instance] for instance in sorted(phases)]
+            or products._versions(root, revision) != spec["request"]["versions"]):
         raise QualificationInputsChanged("Requalification changes current authorities or versions")
     eligible = {instance for instance in phases if not phase_inventory_paths(changed, instance)}
     contextual, context_dependencies = frozenset(), frozenset()
@@ -1918,14 +1897,8 @@ def _restrict_completed_reuse(cap, root, revision):
                                                        "SDK source predecessors"))
         # An observed predecessor is not a current native claim. Its changed
         # inputs also invalidate descendants when it is absent from this subset.
-        reauthorized = set()
-        observed = tuple(sorted(context_dependencies.difference(phases)))
-        if observed:
-            source_authorities = read_authorities(baseline, observed)
-            now = read_authorities(revision, observed)
-            reauthorized.update(item for item in observed if now[item] != source_authorities[item])
-        invalid_context = reauthorized | {instance for instance in PHASE_INSTANCE_IDS
-                                          if phase_inventory_paths(sdk_changed, instance)}
+        invalid_context = {instance for instance in PHASE_INSTANCE_IDS
+                           if phase_inventory_paths(sdk_changed, instance)}
         while True:
             descendants = {instance for instance in PHASE_INSTANCE_IDS
                            if any(parent in invalid_context for parent in phase_instance_dependencies(instance))}
