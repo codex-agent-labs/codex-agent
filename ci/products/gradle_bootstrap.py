@@ -667,6 +667,157 @@ def run_strict_online_seed(command, *, cwd: Path, environment, destination: Path
     raise error(f"{failure} after {attempt} attempts; see {log_path}")
 
 
+_ROOT_NS = "{https://schema.gradle.org/dependency-verification}"
+
+
+def _strict_pins(modules):
+    """One exact SHA-256 per coordinate and filename, including metadata."""
+    known, seen = {}, set()
+    for module in modules:
+        identity = tuple(module.get(field) for field in ("group", "name", "version"))
+        if (module.tag != _ROOT_NS + "component" or not all(identity) or identity in seen or not len(module)):
+            raise ValueError("Invalid or duplicate root verification component")
+        seen.add(identity)
+        for artifact in module:
+            key = (*identity, artifact.get("name"))
+            if (artifact.tag != _ROOT_NS + "artifact" or not key[-1] or key in known
+                    or len(artifact) != 1 or artifact[0].tag != _ROOT_NS + "sha256"
+                    or len(artifact[0]) or not re.fullmatch("[0-9a-f]{64}", artifact[0].get("value", ""))):
+                raise ValueError("Invalid or duplicate root verification digest")
+            known[key] = artifact[0].get("value")
+    if not known:
+        raise ValueError("Root verification pins missing")
+    return known
+
+
+def _append_authenticated_modules(modules, repository, version, expected, *, android=False):
+    """Add digests only from a new private repository published by the receipt verifiers."""
+    import json
+    group = "io.github.codex-agent-labs"
+    from .contract_model import CONTRACT_ARTIFACT_COMPONENTS
+    allowed = {"codex-agent-runtime-android"} if android else CONTRACT_ARTIFACT_COMPONENTS
+    by_module = {}
+    files = {row["relativePath"]: row["sha256"] for row in regular_file_inventory(repository)}
+    if not files or files != expected:
+        raise ValueError("Materialized Maven files differ from their authenticated records")
+
+    def pin(module, name, digest):
+        entries = by_module.setdefault(module, {})
+        if entries.setdefault(name, digest) != digest:
+            raise ValueError("Conflicting authenticated Maven filename")
+
+    for path, digest in files.items():
+        parts = path.split("/")
+        module, actual, filename = parts[-3:]
+        if parts[:-3] != group.split(".") or actual != version or module not in allowed:
+            raise ValueError("Unexpected authenticated Maven coordinate")
+        digest = digest.removeprefix("sha256:")
+        pin(module, filename, digest)
+        if filename.endswith(".module"):
+            raw = read_regular_file_bytes(repository / path, reject_symlink_parents=True)
+            if hashlib.sha256(raw).hexdigest() != digest:
+                raise ValueError("Authenticated module changed during pinning")
+            for variant in json.loads(raw).get("variants", []):
+                for artifact in variant.get("files", []):
+                    name = require_relative_path(artifact["name"], "Authenticated Maven alias")
+                    url = require_relative_path(artifact["url"], "Authenticated Maven URL")
+                    relative = "/".join([*parts[:-1], url])
+                    if "/" in name or "/" in url or relative not in files:
+                        raise ValueError("Authenticated Maven alias requires a verified sibling")
+                    pin(module, name, files[relative].removeprefix("sha256:"))
+    for name, entries in sorted(by_module.items()):
+        module = ET.SubElement(modules, _ROOT_NS + "component", group=group, name=name, version=version)
+        for filename, digest in sorted(entries.items()):
+            artifact = ET.SubElement(module, _ROOT_NS + "artifact", name=filename)
+            ET.SubElement(artifact, _ROOT_NS + "sha256", value=digest)
+
+
+@contextmanager
+def authenticated_root_pins(root, revision, properties, environment, *, apk=None):
+    """Gradle also verifies the exclusive file repositories in settings.gradle.kts.
+
+    Their payloads are produced in earlier jobs. Add exact per-file pins only
+    after independently verifying those originals, for this invocation only.
+    All external pins and the checks performed by settings stay in force.
+    """
+    from .contract_attestation import materialize_contract_payload
+    from .sdk_android_evidence_repository import materialize_android_evidence_repository
+
+    path = root / "gradle/verification-metadata.xml"
+    original = git_regular_blob_bytes(root, revision, "gradle/verification-metadata.xml", max_bytes=4*1024**2)
+
+    def check(expected):
+        if read_regular_file_bytes(path, max_bytes=8*1024**2, reject_symlink_parents=True) != expected:
+            raise ValueError("Root verification pins differ from the selected inputs")
+
+    def exchange(expected, replacement):
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+            handle.write(replacement)
+        temporary = Path(handle.name)
+        try:
+            check(expected)
+            temporary.chmod(stat.S_IMODE(path.stat().st_mode))
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    check(original)
+    metadata = ET.fromstring(original)
+    config, modules = metadata
+    if (metadata.tag != _ROOT_NS + "verification-metadata" or config.tag != _ROOT_NS + "configuration"
+            or modules.tag != _ROOT_NS + "components" or [(item.tag, item.text) for item in config] != [
+                (_ROOT_NS + "verify-metadata", "true"), (_ROOT_NS + "verify-signatures", "false")]):
+        raise ValueError("Unexpected Gradle verification policy")
+    external = _strict_pins(modules)
+    if any(key[0] == "io.github.codex-agent-labs" for key in external):
+        raise ValueError("Root verification pins may not pre-authorize local Maven imports")
+    component = "android-evidence" if apk is not None else properties["codexAgent.component"]
+    components = {
+        "sdk-core": ("common", "android", "ios-arm64", "ios-simulator-arm64", "jvm", "linux-arm64",
+                     "linux-x64", "macos-arm64", "macos-x64", "node-js", "node-wasm", "windows-x64"),
+        "sdk-android": ("android",), "android-evidence": ("android",), "csharp": ("common",),
+        "sdk-ios": ("ios-arm64", "ios-simulator-arm64"),
+    }
+    sources = [Path(properties["codexAgent." + name]) for name in (
+        "contractPayload", "contractMetadataReceipt", "contractAttestation",
+        "contractAttestationSignature", "contractPublicKey")]
+    version = properties["codexAgent.contractVersion"]
+    release = environment.get("GITHUB_ACTIONS") == "true"
+    with tempfile.TemporaryDirectory(prefix="verified-gradle-imports-") as work:
+        private = Path(work).resolve()
+        manifest = materialize_contract_payload(
+            *sources, private / "contract", required_trust_domain="release" if release else "development",
+            expected_contract_version=version, required_components=components[component],
+            keyring=root / "gradle/release/product-signing-keys.json" if release else None,
+            keys_directory=root / "gradle/release/keys" if release else None)
+        contract_files = {row["path"].removeprefix("maven/"): row["sha256"]
+                          for row in manifest["mavenFiles"]}
+        _append_authenticated_modules(modules, private / "contract/maven", version, contract_files)
+        if apk is not None:
+            receipt = Path(apk["packageReceipt"])
+            raw = read_regular_file_bytes(receipt, reject_symlink_parents=True)
+            sdk_version = materialize_android_evidence_repository(
+                root, *(Path(apk[key]) for key in ("packageStage", "packageReceipt", "binaryStage",
+                       "binaryReceipt", "compatibilityRequest", "binaryContractEvidence")),
+                *sources, private / "android")
+            if read_regular_file_bytes(receipt, reject_symlink_parents=True) != raw:
+                raise ValueError("APK receipt changed while preparing root verification pins")
+            sdk_files = {row["relativePath"].removeprefix("outputs/maven/"): row["sha256"]
+                         for row in load_canonical_json_bytes(raw)["outputs"] if row["kind"] == "maven"}
+            _append_authenticated_modules(modules, private / "android", sdk_version, sdk_files, android=True)
+    if not external.items() < _strict_pins(modules).items():
+        raise ValueError("Authenticated root extension must preserve all external pins")
+    ET.register_namespace("", _ROOT_NS[1:-1])
+    extension = ET.tostring(metadata, encoding="utf-8", xml_declaration=True)
+    exchange(original, extension)
+    try:
+        check(extension)
+        yield
+    finally:
+        exchange(extension, original)
+        check(original)
+
+
 def run_unverified_root_build(command, *, cwd: Path, environment, log) -> tuple[int, list[str]]:
     """Run one unverified root build into an open binary log, as gradle_retry.py --prefetch-on-refusal does.
 

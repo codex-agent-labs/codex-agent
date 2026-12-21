@@ -98,6 +98,7 @@ class ContractIsolationFixtureTest {
             copyFile("gradlew", fixture)
             copyFile("gradlew.bat", fixture)
             copyFile("settings-gradle.lockfile", fixture)
+            copyFile("gradle/verification-metadata.xml", fixture)
             copyDirectory("gradle/wrapper", fixture)
             copyFile("ci/impact.py", fixture)
             listOf("__init__.py", "__main__.py", "contract.py", "contract_model.py",
