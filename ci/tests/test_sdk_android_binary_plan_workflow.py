@@ -36,7 +36,7 @@ class AndroidBinaryWorkflowTest(unittest.TestCase):
         self.assertIn("needs.sdk-core-metadata-wave.result == 'success'", caller)
         # A recovered child reports "cancelled"; only its own uploaded result stands in for success.
         wave = "needs.sdk-core-validation-wave"
-        self.assertIn("validationWave: ${{ " + wave + ".result == 'cancelled' && " + wave + ".outputs.artifact_id != '' && "
+        self.assertIn("validationWave: ${{ (" + wave + ".result == 'cancelled' || " + wave + ".result == 'abandoned') && " + wave + ".outputs.artifact_id != '' && "
                       "format('{{\"result\":\"success\",\"outputs\":{0}}}', toJSON(" + wave + ".outputs)) || "
                       "toJSON(" + wave + ") }}", caller)
         self.assertIn("metadataWave: ${{ toJSON(needs.sdk-core-metadata-wave) }}", caller)

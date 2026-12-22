@@ -779,7 +779,8 @@ class MergeGateRouteSummaryTest(unittest.TestCase):
         cases = ((({"SOURCE_CHECKS_RESULT": "failure"}), 'test "$SOURCE_CHECKS_RESULT" = success'),
                  (({"SOURCE_CHECKS_RESULT": "success", "SOURCE_CHECKS_PASSED": ""}),
                   'test "$SOURCE_CHECKS_PASSED" = true'),
-                 (({"RESULTS": "success failure"}), "grep -Eq 'failure|cancelled' <<< \"$RESULTS\""))
+                 (({"RESULTS": "success failure"}), "grep -Eq 'failure|cancelled|abandoned' <<< \"$RESULTS\""),
+                 (({"RESULTS": "success abandoned"}), "grep -Eq 'failure|cancelled|abandoned' <<< \"$RESULTS\""))
         for change, requirement in cases:
             with self.subTest(requirement=requirement):
                 result = subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True,
