@@ -1670,11 +1670,14 @@ _CORE_BINARY_REPEATS = {"sdk-core-binary-retry-1": "sdk-core-binary-lost-1",
 _CHECKPOINT_REPEATS = {"sdk-ios-metadata-retry-1": "sdk-ios-metadata", "sdk-ios-metadata-retry-2": "sdk-ios-metadata",
                        **{repeat: "sdk-core-binary" for repeat in _CORE_BINARY_REPEATS}}
 
-# GitHub reports a recovered child as "cancelled"; only its own uploaded result makes it a success.
-_CORE_BINARY_WAVE = (
-    "${{ needs.sdk-core-binary-wave.result == 'cancelled' && needs.sdk-core-binary-wave.outputs.artifact_id != '' && "
+# GitHub reports a recovered child as "cancelled", or "abandoned" when the lost worker never got a machine;
+# only its own uploaded result makes it a success. Originals made before "abandoned" was known keep their form.
+_CORE_BINARY_WAVE, _EARLIER_CORE_BINARY_WAVE = (
+    "${{ " + lost + " && needs.sdk-core-binary-wave.outputs.artifact_id != '' && "
     "format('{{\"result\":\"success\",\"outputs\":{0}}}', toJSON(needs.sdk-core-binary-wave.outputs)) || "
-    "toJSON(needs.sdk-core-binary-wave) }}")
+    "toJSON(needs.sdk-core-binary-wave) }}"
+    for lost in ("(needs.sdk-core-binary-wave.result == 'cancelled' || needs.sdk-core-binary-wave.result == 'abandoned')",
+                 "needs.sdk-core-binary-wave.result == 'cancelled'"))
 
 
 def _checkpoint_core_binary_workers(child):
@@ -1740,7 +1743,7 @@ def _checkpoint_core_package_edges(raw, binary_raw, package_raw, source_job, *, 
     if (caller not in jobs or "sdk-core-binary-wave" not in _checkpoint_needs(jobs, caller)
             or jobs[caller].get("uses") != "./.github/workflows/sdk-core-package-validation.yml"
             or type(jobs[caller].get("with")) is not dict
-            or jobs[caller]["with"].get("binaryWave") != _CORE_BINARY_WAVE
+            or jobs[caller]["with"].get("binaryWave") not in (_CORE_BINARY_WAVE, _EARLIER_CORE_BINARY_WAVE)
             or outputs.get("checkpoint", {}).get("value") != "${{ jobs.sdk-core-binary-result.outputs.checkpoint }}"
             or type(binary[result].get("outputs")) is not dict
             or binary[result]["outputs"].get("checkpoint") != "${{ steps.result.outputs.checkpoint }}"

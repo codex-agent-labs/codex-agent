@@ -687,7 +687,7 @@ class RunLaneContractTest(unittest.TestCase):
             merge_gate.index("name: Require readiness and successful prerequisites"),
             merge_gate.index("uses: actions/checkout@"),
         )
-        self.assertIn("if grep -Eq 'failure|cancelled' <<<\"$RESULTS\"; then", merge_gate)
+        self.assertIn("if grep -Eq 'failure|cancelled|abandoned' <<<\"$RESULTS\"; then", merge_gate)
         self.assertIn('test "$SDK_PARITY_RESULT" = success || exit 1', merge_gate)
         self.assertIn('[[ "$SDK_PARITY_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || exit 1', merge_gate)
         self.assertIn('artifact-ids: ${{ needs.sdk-parity.outputs.artifact_id }}', merge_gate)

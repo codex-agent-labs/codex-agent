@@ -209,7 +209,7 @@ jobs:
   sdk-core-validation-lost-1:
     needs: [sdk-core-validation-plan, sdk-core-validation]
     if: >-
-      always() && !cancelled() && (needs.sdk-core-validation.result == 'cancelled' || needs.sdk-core-validation.result == 'failure')
+      always() && !cancelled() && (needs.sdk-core-validation.result == 'cancelled' || needs.sdk-core-validation.result == 'abandoned' || needs.sdk-core-validation.result == 'failure')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -258,7 +258,7 @@ jobs:
   sdk-core-validation-lost-2:
     needs: [sdk-core-validation-plan, sdk-core-validation, sdk-core-validation-retry-1]
     if: >-
-      always() && !cancelled() && (needs.sdk-core-validation-retry-1.result == 'cancelled' || needs.sdk-core-validation-retry-1.result == 'failure')
+      always() && !cancelled() && (needs.sdk-core-validation-retry-1.result == 'cancelled' || needs.sdk-core-validation-retry-1.result == 'abandoned' || needs.sdk-core-validation-retry-1.result == 'failure')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

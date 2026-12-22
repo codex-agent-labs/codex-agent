@@ -3457,7 +3457,7 @@ jobs:
       always() && needs.plan.outputs.event_authorized == 'true' &&
       needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.product-resume.result == 'success' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
       )
     runs-on: ubuntu-24.04
     outputs:
@@ -3662,7 +3662,7 @@ jobs:
       needs.runtime-continuation.result == 'success' &&
       needs.runtime-continuation.outputs.aggregate_state != 'not-selected' &&
       needs.runtime-continuation.outputs.native_attestation_matrix != '{"include":[]}' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
       )
     runs-on: ubuntu-24.04
     permissions:
@@ -3785,7 +3785,7 @@ jobs:
       needs.runtime-continuation.result == 'success' &&
       needs.runtime-continuation.outputs.aggregate_state != 'not-selected' &&
       needs.runtime-continuation.outputs.native_attestation_matrix != '{"include":[]}' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
       )
     runs-on: ubuntu-24.04
     environment: product-attestation
@@ -4218,7 +4218,7 @@ jobs:
       needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.runtime-continuation.result == 'success' &&
       needs.runtime-continuation.outputs.aggregate_state != 'not-selected' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
       )
     runs-on: ubuntu-24.04
     outputs:
@@ -4353,7 +4353,7 @@ jobs:
       github.event_name != 'workflow_dispatch' &&
       needs.runtime-aggregate-continuation.result == 'success' &&
       needs.runtime-aggregate-continuation.outputs.aggregate_payload_complete == 'true' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
       )
     runs-on: ubuntu-24.04
     permissions:
@@ -4473,7 +4473,7 @@ jobs:
       needs.runtime-aggregate-continuation.result == 'success' &&
       needs.runtime-aggregate-continuation.outputs.aggregate_payload_complete == 'true' &&
       needs.runtime-signing-prepare-aggregate.result == 'success' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
       )
     runs-on: ubuntu-24.04
     environment: product-attestation
@@ -5150,7 +5150,7 @@ jobs:
 
   consumers:
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (needs.plan.outputs.retained_consumers != 'true' && always() && !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' && needs.plan.outputs.consumer_matrix != '[]' && (needs.plan.outputs.retained_android != 'true' || needs.product-resume.result == 'success') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled'))
+      !inputs.fullReuseAcceptanceOnly && (needs.plan.outputs.retained_consumers != 'true' && always() && !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' && needs.plan.outputs.consumer_matrix != '[]' && (needs.plan.outputs.retained_android != 'true' || needs.product-resume.result == 'success') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned'))
     needs: [workflow-lint, plan, android, android-runtime-evidence, apple, product-resume]
     uses: ./.github/workflows/sdk-consumer-validation.yml
     with:
@@ -6408,7 +6408,7 @@ jobs:
       needs.sdk-csharp-binary-plan.result == 'success' &&
       needs.sdk-csharp-binary-plan.outputs.sdk_workers_required == 'true' &&
       needs.sdk-inputs.result == 'success' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
       )
     permissions:
       actions: read
@@ -6670,7 +6670,7 @@ jobs:
       needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-native-plan.result == 'success' &&
       needs.sdk-native-plan.outputs.preparation_required == 'true' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
       )
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -6758,7 +6758,7 @@ jobs:
       needs.sdk-native-plan.result == 'success' &&
       needs.sdk-native-prepare.result == 'success' &&
       needs.sdk-native-plan.outputs.sdk_workers_required == 'true' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
       )
     strategy:
       fail-fast: false
@@ -7140,7 +7140,7 @@ jobs:
       needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-ios-package-plan.result == 'success' &&
       needs.sdk-ios-package-plan.outputs.sdk_workers_required == 'true' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
       )
     permissions:
       actions: read
@@ -7477,7 +7477,7 @@ jobs:
       needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-javascript-metadata-plan.result == 'success' &&
       needs.sdk-javascript-metadata-plan.outputs.sdk_workers_required == 'true' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
       )
     strategy:
       fail-fast: false
@@ -7709,7 +7709,7 @@ jobs:
       needs.sdk-ios-packages.result == 'success' &&
       needs.sdk-ios-packages.outputs.sdk_workers_required == 'true' &&
       needs.sdk-native-prepare.result == 'success' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
       )
     strategy:
       fail-fast: false
@@ -7889,7 +7889,7 @@ jobs:
     needs: [plan, sdk-ios-packages, sdk-native-validation]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
-       always() && !cancelled() && (needs.sdk-native-validation.result == 'cancelled' || needs.sdk-native-validation.result == 'failure'))
+       always() && !cancelled() && (needs.sdk-native-validation.result == 'cancelled' || needs.sdk-native-validation.result == 'abandoned' || needs.sdk-native-validation.result == 'failure'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -7946,7 +7946,7 @@ jobs:
     needs: [plan, sdk-ios-packages, sdk-native-validation, sdk-native-validation-retry-1]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
-       always() && !cancelled() && (needs.sdk-native-validation-retry-1.result == 'cancelled' || needs.sdk-native-validation-retry-1.result == 'failure'))
+       always() && !cancelled() && (needs.sdk-native-validation-retry-1.result == 'cancelled' || needs.sdk-native-validation-retry-1.result == 'abandoned' || needs.sdk-native-validation-retry-1.result == 'failure'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -8213,7 +8213,7 @@ jobs:
       needs.sdk-native-metadata-plan.result == 'success' &&
       needs.sdk-native-metadata-plan.outputs.sdk_workers_required == 'true' &&
       needs.sdk-native-prepare.result == 'success' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
       )
     strategy:
       fail-fast: false
@@ -8560,7 +8560,7 @@ jobs:
     needs: [plan, sdk-native-result, sdk-ios-validation]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
-       always() && !cancelled() && (needs.sdk-ios-validation.result == 'cancelled' || needs.sdk-ios-validation.result == 'failure'))
+       always() && !cancelled() && (needs.sdk-ios-validation.result == 'cancelled' || needs.sdk-ios-validation.result == 'abandoned' || needs.sdk-ios-validation.result == 'failure'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -8620,7 +8620,7 @@ jobs:
     needs: [plan, sdk-native-result, sdk-ios-validation, sdk-ios-validation-retry-1]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
-       always() && !cancelled() && (needs.sdk-ios-validation-retry-1.result == 'cancelled' || needs.sdk-ios-validation-retry-1.result == 'failure'))
+       always() && !cancelled() && (needs.sdk-ios-validation-retry-1.result == 'cancelled' || needs.sdk-ios-validation-retry-1.result == 'abandoned' || needs.sdk-ios-validation-retry-1.result == 'failure'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -9248,7 +9248,7 @@ jobs:
     needs: [plan, sdk-ios-metadata-plan, sdk-ios-metadata]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
-       always() && !cancelled() && (needs.sdk-ios-metadata.result == 'cancelled' || needs.sdk-ios-metadata.result == 'failure'))
+       always() && !cancelled() && (needs.sdk-ios-metadata.result == 'cancelled' || needs.sdk-ios-metadata.result == 'abandoned' || needs.sdk-ios-metadata.result == 'failure'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -9302,7 +9302,7 @@ jobs:
     needs: [plan, sdk-ios-metadata-plan, sdk-ios-metadata, sdk-ios-metadata-retry-1]
     if: >-
       !inputs.fullReuseAcceptanceOnly && (
-       always() && !cancelled() && (needs.sdk-ios-metadata-retry-1.result == 'cancelled' || needs.sdk-ios-metadata-retry-1.result == 'failure'))
+       always() && !cancelled() && (needs.sdk-ios-metadata-retry-1.result == 'cancelled' || needs.sdk-ios-metadata-retry-1.result == 'abandoned' || needs.sdk-ios-metadata-retry-1.result == 'failure'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -9552,7 +9552,7 @@ jobs:
       !inputs.fullReuseAcceptanceOnly && (
       always() && needs.plan.outputs.event_authorized == 'true' &&
       needs.plan.outputs.remote_build_authorized == 'true' &&
-      (needs.sdk-core-binary-wave.result == 'success' || needs.sdk-core-binary-wave.result == 'cancelled' && needs.sdk-core-binary-wave.outputs.artifact_id != '') &&
+      (needs.sdk-core-binary-wave.result == 'success' || (needs.sdk-core-binary-wave.result == 'cancelled' || needs.sdk-core-binary-wave.result == 'abandoned') && needs.sdk-core-binary-wave.outputs.artifact_id != '') &&
       needs.sdk-core-binary-wave.outputs.artifact_id != '' && needs.sdk-plan.result == 'success'
       )
     runs-on: ubuntu-24.04
@@ -9601,7 +9601,7 @@ jobs:
       always() && needs.plan.outputs.event_authorized == 'true' &&
       needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
-      (needs.sdk-core-binary-wave.result == 'success' || needs.sdk-core-binary-wave.result == 'cancelled' && needs.sdk-core-binary-wave.outputs.artifact_id != '') &&
+      (needs.sdk-core-binary-wave.result == 'success' || (needs.sdk-core-binary-wave.result == 'cancelled' || needs.sdk-core-binary-wave.result == 'abandoned') && needs.sdk-core-binary-wave.outputs.artifact_id != '') &&
       needs.sdk-core-binary-wave.outputs.artifact_id != '' &&
       needs.sdk-core-package-plan.result == 'success'
       )
@@ -9610,7 +9610,7 @@ jobs:
       planOutputs: ${{ toJSON(needs.plan.outputs) }}
       sdkPlan: ${{ toJSON(needs.sdk-plan) }}
       sdkInputs: ${{ toJSON(needs.sdk-inputs) }}
-      binaryWave: ${{ needs.sdk-core-binary-wave.result == 'cancelled' && needs.sdk-core-binary-wave.outputs.artifact_id != '' && format('{{"result":"success","outputs":{0}}}', toJSON(needs.sdk-core-binary-wave.outputs)) || toJSON(needs.sdk-core-binary-wave) }}
+      binaryWave: ${{ (needs.sdk-core-binary-wave.result == 'cancelled' || needs.sdk-core-binary-wave.result == 'abandoned') && needs.sdk-core-binary-wave.outputs.artifact_id != '' && format('{{"result":"success","outputs":{0}}}', toJSON(needs.sdk-core-binary-wave.outputs)) || toJSON(needs.sdk-core-binary-wave) }}
       packagePlan: ${{ toJSON(needs.sdk-core-package-plan) }}
       trustedWorkflowSha: ${{ needs.plan.outputs.publisher_sha }}
     secrets:
@@ -9644,7 +9644,7 @@ jobs:
       always() && needs.plan.outputs.event_authorized == 'true' &&
       needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
-      (needs.sdk-core-validation-wave.result == 'success' || needs.sdk-core-validation-wave.result == 'cancelled' && needs.sdk-core-validation-wave.outputs.artifact_id != '') &&
+      (needs.sdk-core-validation-wave.result == 'success' || (needs.sdk-core-validation-wave.result == 'cancelled' || needs.sdk-core-validation-wave.result == 'abandoned') && needs.sdk-core-validation-wave.outputs.artifact_id != '') &&
       needs.sdk-core-validation-wave.outputs.artifact_id != ''
       )
     permissions:
@@ -9658,7 +9658,7 @@ jobs:
       planOutputs: ${{ toJSON(needs.plan.outputs) }}
       sdkPlan: ${{ toJSON(needs.sdk-plan) }}
       sdkInputs: ${{ toJSON(needs.sdk-inputs) }}
-      validationWave: ${{ needs.sdk-core-validation-wave.result == 'cancelled' && needs.sdk-core-validation-wave.outputs.artifact_id != '' && format('{{"result":"success","outputs":{0}}}', toJSON(needs.sdk-core-validation-wave.outputs)) || toJSON(needs.sdk-core-validation-wave) }}
+      validationWave: ${{ (needs.sdk-core-validation-wave.result == 'cancelled' || needs.sdk-core-validation-wave.result == 'abandoned') && needs.sdk-core-validation-wave.outputs.artifact_id != '' && format('{{"result":"success","outputs":{0}}}', toJSON(needs.sdk-core-validation-wave.outputs)) || toJSON(needs.sdk-core-validation-wave) }}
       trustedWorkflowSha: ${{ needs.plan.outputs.publisher_sha }}
     secrets:
       authority_read_token: ${{ secrets.REUSE_AUTHORITY_READ_TOKEN }}
@@ -9672,7 +9672,7 @@ jobs:
       always() && needs.plan.outputs.event_authorized == 'true' &&
       needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
-      (needs.sdk-core-validation-wave.result == 'success' || needs.sdk-core-validation-wave.result == 'cancelled' && needs.sdk-core-validation-wave.outputs.artifact_id != '') &&
+      (needs.sdk-core-validation-wave.result == 'success' || (needs.sdk-core-validation-wave.result == 'cancelled' || needs.sdk-core-validation-wave.result == 'abandoned') && needs.sdk-core-validation-wave.outputs.artifact_id != '') &&
       needs.sdk-core-metadata-wave.result == 'success' &&
       (github.head_ref != 'phase95/6-products' || needs.sdk-core-metadata-wave.outputs.android_route == 'retained') &&
       needs.sdk-core-metadata-wave.outputs.artifact_id != ''
@@ -9682,7 +9682,7 @@ jobs:
       planOutputs: ${{ toJSON(needs.plan.outputs) }}
       sdkPlan: ${{ toJSON(needs.sdk-plan) }}
       sdkInputs: ${{ toJSON(needs.sdk-inputs) }}
-      validationWave: ${{ needs.sdk-core-validation-wave.result == 'cancelled' && needs.sdk-core-validation-wave.outputs.artifact_id != '' && format('{{"result":"success","outputs":{0}}}', toJSON(needs.sdk-core-validation-wave.outputs)) || toJSON(needs.sdk-core-validation-wave) }}
+      validationWave: ${{ (needs.sdk-core-validation-wave.result == 'cancelled' || needs.sdk-core-validation-wave.result == 'abandoned') && needs.sdk-core-validation-wave.outputs.artifact_id != '' && format('{{"result":"success","outputs":{0}}}', toJSON(needs.sdk-core-validation-wave.outputs)) || toJSON(needs.sdk-core-validation-wave) }}
       metadataWave: ${{ toJSON(needs.sdk-core-metadata-wave) }}
       trustedWorkflowSha: ${{ needs.plan.outputs.publisher_sha }}
     secrets:
@@ -9745,7 +9745,7 @@ jobs:
       always() && needs.plan.outputs.event_authorized == 'true' &&
       needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
-      (needs.sdk-core-validation-wave.result == 'success' || needs.sdk-core-validation-wave.result == 'cancelled' && needs.sdk-core-validation-wave.outputs.artifact_id != '') &&
+      (needs.sdk-core-validation-wave.result == 'success' || (needs.sdk-core-validation-wave.result == 'cancelled' || needs.sdk-core-validation-wave.result == 'abandoned') && needs.sdk-core-validation-wave.outputs.artifact_id != '') &&
       needs.sdk-core-metadata-wave.result == 'success' &&
       needs.sdk-android-binary-result.result == 'success' &&
       needs.sdk-android-package-plan.result == 'success'
@@ -9755,7 +9755,7 @@ jobs:
       planOutputs: ${{ toJSON(needs.plan.outputs) }}
       sdkPlan: ${{ toJSON(needs.sdk-plan) }}
       sdkInputs: ${{ toJSON(needs.sdk-inputs) }}
-      validationWave: ${{ needs.sdk-core-validation-wave.result == 'cancelled' && needs.sdk-core-validation-wave.outputs.artifact_id != '' && format('{{"result":"success","outputs":{0}}}', toJSON(needs.sdk-core-validation-wave.outputs)) || toJSON(needs.sdk-core-validation-wave) }}
+      validationWave: ${{ (needs.sdk-core-validation-wave.result == 'cancelled' || needs.sdk-core-validation-wave.result == 'abandoned') && needs.sdk-core-validation-wave.outputs.artifact_id != '' && format('{{"result":"success","outputs":{0}}}', toJSON(needs.sdk-core-validation-wave.outputs)) || toJSON(needs.sdk-core-validation-wave) }}
       metadataWave: ${{ toJSON(needs.sdk-core-metadata-wave) }}
       binaryWave: ${{ toJSON(needs.sdk-android-binary-result) }}
       packagePlan: ${{ toJSON(needs.sdk-android-package-plan) }}
@@ -10154,9 +10154,9 @@ jobs:
       SDK_NATIVE_RESULT: ${{ toJSON(needs.sdk-native-result) }}
       SDK_IOS_VALIDATION_RESULT: ${{ toJSON(needs.sdk-ios-validation-result) }}
       SDK_IOS_METADATA_RESULT: ${{ toJSON(needs.sdk-ios-metadata-result) }}
-      SDK_CORE_BINARY_WAVE: ${{ needs.sdk-core-binary-wave.result == 'cancelled' && needs.sdk-core-binary-wave.outputs.artifact_id != '' && format('{{"result":"success","outputs":{0}}}', toJSON(needs.sdk-core-binary-wave.outputs)) || toJSON(needs.sdk-core-binary-wave) }}
+      SDK_CORE_BINARY_WAVE: ${{ (needs.sdk-core-binary-wave.result == 'cancelled' || needs.sdk-core-binary-wave.result == 'abandoned') && needs.sdk-core-binary-wave.outputs.artifact_id != '' && format('{{"result":"success","outputs":{0}}}', toJSON(needs.sdk-core-binary-wave.outputs)) || toJSON(needs.sdk-core-binary-wave) }}
       SDK_CORE_PACKAGE_WAVE: ${{ toJSON(needs.sdk-core-package-wave) }}
-      SDK_CORE_VALIDATION_WAVE: ${{ needs.sdk-core-validation-wave.result == 'cancelled' && needs.sdk-core-validation-wave.outputs.artifact_id != '' && format('{{"result":"success","outputs":{0}}}', toJSON(needs.sdk-core-validation-wave.outputs)) || toJSON(needs.sdk-core-validation-wave) }}
+      SDK_CORE_VALIDATION_WAVE: ${{ (needs.sdk-core-validation-wave.result == 'cancelled' || needs.sdk-core-validation-wave.result == 'abandoned') && needs.sdk-core-validation-wave.outputs.artifact_id != '' && format('{{"result":"success","outputs":{0}}}', toJSON(needs.sdk-core-validation-wave.outputs)) || toJSON(needs.sdk-core-validation-wave) }}
       SDK_CORE_METADATA_WAVE: ${{ toJSON(needs.sdk-core-metadata-wave) }}
       CORE_METADATA_REPLAY: ${{ needs.sdk-core-metadata-wave.outputs.core_replay }}
       SDK_ANDROID_BINARY_RESULT: ${{ toJSON(needs.sdk-android-binary-result) }}
@@ -10426,7 +10426,7 @@ jobs:
       always() && github.event_name == 'pull_request' &&
       needs.plan.outputs.event_authorized == 'true' &&
       needs.plan.outputs.remote_build_authorized == 'true' &&
-      (needs.sdk-completion.result == 'failure' || needs.sdk-completion.result == 'cancelled') &&
+      (needs.sdk-completion.result == 'failure' || needs.sdk-completion.result == 'cancelled' || needs.sdk-completion.result == 'abandoned') &&
       (needs.sdk-collect-3.outputs.wave_failed == 'true' ||
        needs.sdk-collect-1.outputs.wave_failed == 'true' ||
        needs.sdk-collect-2.outputs.wave_failed == 'true' ||
@@ -10444,17 +10444,17 @@ jobs:
        needs.sdk-core-metadata-wave.result == 'failure' ||
        needs.sdk-android-binary-result.result == 'failure' ||
        needs.sdk-android-package-result.result == 'failure' ||
-       needs.sdk-collect-3.result == 'failure' || needs.sdk-collect-3.result == 'cancelled' ||
-       needs.sdk-collect-1.result == 'failure' || needs.sdk-collect-1.result == 'cancelled' ||
-       needs.sdk-collect-2.result == 'failure' || needs.sdk-collect-2.result == 'cancelled' ||
-       needs.sdk-collect-6.result == 'failure' || needs.sdk-collect-6.result == 'cancelled' ||
-       needs.sdk-collect-19.result == 'failure' || needs.sdk-collect-19.result == 'cancelled' ||
-       needs.sdk-collect-4.result == 'failure' || needs.sdk-collect-4.result == 'cancelled' ||
-       needs.sdk-collect-5.result == 'failure' || needs.sdk-collect-5.result == 'cancelled' ||
-       needs.sdk-collect-7.result == 'failure' || needs.sdk-collect-7.result == 'cancelled' ||
-       needs.sdk-collect-8.result == 'failure' || needs.sdk-collect-8.result == 'cancelled' ||
-       needs.sdk-collect-9.result == 'failure' || needs.sdk-collect-9.result == 'cancelled' ||
-       needs.sdk-collect-10.result == 'failure' || needs.sdk-collect-10.result == 'cancelled')
+       needs.sdk-collect-3.result == 'failure' || needs.sdk-collect-3.result == 'cancelled' || needs.sdk-collect-3.result == 'abandoned' ||
+       needs.sdk-collect-1.result == 'failure' || needs.sdk-collect-1.result == 'cancelled' || needs.sdk-collect-1.result == 'abandoned' ||
+       needs.sdk-collect-2.result == 'failure' || needs.sdk-collect-2.result == 'cancelled' || needs.sdk-collect-2.result == 'abandoned' ||
+       needs.sdk-collect-6.result == 'failure' || needs.sdk-collect-6.result == 'cancelled' || needs.sdk-collect-6.result == 'abandoned' ||
+       needs.sdk-collect-19.result == 'failure' || needs.sdk-collect-19.result == 'cancelled' || needs.sdk-collect-19.result == 'abandoned' ||
+       needs.sdk-collect-4.result == 'failure' || needs.sdk-collect-4.result == 'cancelled' || needs.sdk-collect-4.result == 'abandoned' ||
+       needs.sdk-collect-5.result == 'failure' || needs.sdk-collect-5.result == 'cancelled' || needs.sdk-collect-5.result == 'abandoned' ||
+       needs.sdk-collect-7.result == 'failure' || needs.sdk-collect-7.result == 'cancelled' || needs.sdk-collect-7.result == 'abandoned' ||
+       needs.sdk-collect-8.result == 'failure' || needs.sdk-collect-8.result == 'cancelled' || needs.sdk-collect-8.result == 'abandoned' ||
+       needs.sdk-collect-9.result == 'failure' || needs.sdk-collect-9.result == 'cancelled' || needs.sdk-collect-9.result == 'abandoned' ||
+       needs.sdk-collect-10.result == 'failure' || needs.sdk-collect-10.result == 'cancelled' || needs.sdk-collect-10.result == 'abandoned')
       )
     runs-on: ubuntu-24.04
     env:
@@ -10505,7 +10505,7 @@ jobs:
           from ci.reuse import github_output
           needs = json.loads(os.environ['RESULTS'])
           top = any(needs[f'sdk-collect-{wave}']['outputs'].get('wave_failed') == 'true'
-                    or needs[f'sdk-collect-{wave}']['result'] in ('failure', 'cancelled')
+                    or needs[f'sdk-collect-{wave}']['result'] in ('failure', 'cancelled', 'abandoned')
                     for wave in (3, 1, 2, 6, 19, 4, 5, 7, 8, 9, 10))
           nested = any(needs[name]['result'] == 'failure' for name in (
               'sdk-core-binary-wave', 'sdk-core-package-wave', 'sdk-core-validation-wave',
@@ -10839,7 +10839,7 @@ jobs:
       (needs.plan.outputs.lane_ios_swift_tests_test == 'true' ||
        needs.plan.outputs.native_wrappers == 'true' || needs.plan.outputs.retained_node_js == 'true') &&
       !contains(needs.*.result, 'failure') &&
-      (!contains(needs.*.result, 'cancelled') ||
+      (!contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned') ||
        (inputs.sdkRecoveryOnly && inputs.sdkCheckpoints && !inputs.fullReuseAcceptanceOnly && !cancelled() &&
         needs.sdk-completion.outputs.checkpoint != '' && needs.sdk-completion.outputs.recovered_workers == 'true' &&
         needs.sdk-native-wrappers.result == 'skipped' && needs.consumers.result == 'skipped' &&
@@ -10971,7 +10971,7 @@ jobs:
             echo 'The merge-ready label is required before product CI can pass.' >&2
             exit 1
           fi
-          if grep -Eq 'failure|cancelled' <<<"$RESULTS"; then
+          if grep -Eq 'failure|cancelled|abandoned' <<<"$RESULTS"; then
             exit 1
           fi
           # The complete ci/tests suite (fresh shards or an attested pass) is required here.

@@ -254,4 +254,13 @@ class CoreCheckpointIssuerTest(unittest.TestCase):
                     with self.open_package():self.fail('invalid route granted authority')
 
 
+    def test_original_made_before_abandoned_was_known_keeps_its_authority(self):
+        self.prepare(skipped=True);self.package_ready()
+        current=completed._CORE_BINARY_WAVE.encode()
+        self.assertIn(current,self.parent)
+        self.parent=self.parent.replace(current,completed._EARLIER_CORE_BINARY_WAVE.encode())
+        self.assertNotIn(b"abandoned",self.parent.split(b"      binaryWave: ",1)[1].splitlines()[0])
+        with self.open_package():pass
+
+
 if __name__=='__main__':unittest.main()

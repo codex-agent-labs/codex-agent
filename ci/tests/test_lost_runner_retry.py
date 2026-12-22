@@ -67,10 +67,13 @@ class LostRunnerRetryTest(unittest.TestCase):
 
     def test_the_stage_continues_only_after_a_successful_repeat(self):
         for case in (("success", "skipped", "skipped"), ("cancelled", "success", "skipped"),
-                     ("cancelled", "cancelled", "success")):
+                     ("cancelled", "cancelled", "success"), ("abandoned", "success", "skipped"),
+                     ("abandoned", "abandoned", "success"), ("abandoned", "cancelled", "success")):
             self.assertEqual("42", select_native_state(self.needs(*case), stage="validation")["artifact_id"])
         for case in (("cancelled", "skipped", "skipped"), ("cancelled", "cancelled", "cancelled"),
                      ("cancelled", "failure", "success"), ("failure", "success", "skipped"),
+                     ("abandoned", "skipped", "skipped"), ("abandoned", "abandoned", "abandoned"),
+                     ("abandoned", "failure", "success"), ("success", "abandoned", "success"),
                      ("success", "success", "skipped")):
             with self.assertRaises(ValueError, msg=case):
                 select_native_state(self.needs(*case), stage="validation")
@@ -135,13 +138,31 @@ class LostRunnerRetryTest(unittest.TestCase):
 
     def test_a_recovered_child_workflow_counts_as_successful_only_with_its_result(self):
         # Probe run 49880904305: GitHub calls the child "cancelled" after a recovered worker, outputs intact.
+        # That probe cancelled its worker. A worker without a machine gives "abandoned" (see below).
         for wave in ("sdk-core-binary-wave", "sdk-core-validation-wave"):
-            recovered = f"needs.{wave}.result == 'cancelled' && needs.{wave}.outputs.artifact_id != ''"
+            recovered = (f"(needs.{wave}.result == 'cancelled' || needs.{wave}.result == 'abandoned') && "
+                         f"needs.{wave}.outputs.artifact_id != ''")
             for line in WORKFLOW.splitlines():
                 if f"needs.{wave}.result == 'success'" in line:
                     self.assertIn(f"(needs.{wave}.result == 'success' || {recovered})", line)
                 if f"toJSON(needs.{wave})" in line:
                     self.assertIn(recovered, line)
+
+    def test_every_condition_on_a_cancelled_job_also_covers_an_abandoned_one(self):
+        # Observed 2026-12-21 and 22 in runs 50779468604, 50956999053 and 50990165274: the jobs API calls a job
+        # that never got a machine "cancelled", but its dependants read needs.<job>.result as "abandoned".
+        paired = (r"(needs\.[\w-]+\.result) == 'cancelled' \|\| \1 == 'abandoned'",
+                  r"!contains\(needs\.\*\.result, 'cancelled'\) && !contains\(needs\.\*\.result, 'abandoned'\)",
+                  r"in \('failure', 'cancelled', 'abandoned'\)", r"grep -Eq 'failure\|cancelled\|abandoned'")
+        count = 0
+        for path in sorted((ROOT / ".github").rglob("*.yml")):
+            text = path.read_text()
+            for pattern in paired:
+                text, found = re.subn(pattern, "", text)
+                count += found
+            for line in text.splitlines():
+                self.assertNotRegex(line, r"'(?:[a-z|]*\|)?(?:cancelled|abandoned)(?:\|[a-z|]*)?'", path.name)
+        self.assertGreater(count, 50)
 
 
 if __name__ == "__main__":
