@@ -21,6 +21,8 @@ recovery = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = recovery
 SPEC.loader.exec_module(recovery)
 SELECTOR = "ci/products/selection.py"
+# Last reviewed source using the S95 aggregate before the cold product rebuild.
+HISTORICAL_CALLER = "e654211a41a1c4cb48500c3a9f77eda644642e77"
 
 
 # D39 (9.5.1): reviewed inputs changed since the 2026-10 POSIX correction. The SDK recovery route is re-pinned
@@ -126,20 +128,21 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         self.git(self.candidate, "remote", "set-url", "origin", str(self.trusted))
         self._patch_reviewed()
 
-    def test_sdk_selector_pin_matches_reviewed_candidate_control_bytes(self):
+    def test_sdk_selector_pin_matches_reviewed_historical_control_bytes(self):
         root = HELPER.parents[3]
         self.assertEqual("cd63929460f6ea5fdcaef76a54d5e11955cd4386", recovery.SDK_SELECTION_REVISION)
-        self.git(root, "merge-base", "--is-ancestor", recovery.SDK_SELECTION_REVISION, "HEAD")
+        self.git(root, "merge-base", "--is-ancestor", HISTORICAL_CALLER, "HEAD")
+        self.git(root, "merge-base", "--is-ancestor", recovery.SDK_SELECTION_REVISION, HISTORICAL_CALLER)
         self.assertEqual(recovery._blob(root, recovery.SDK_SELECTION_REVISION, recovery.SDK_SELECTOR),
-                         (root / recovery.SDK_SELECTOR).read_bytes())
+                         recovery._blob(root, HISTORICAL_CALLER, recovery.SDK_SELECTOR))
 
-    def test_runtime_posix_pin_matches_the_four_current_binary_inputs(self):
+    def test_runtime_posix_pin_matches_the_four_historical_binary_inputs(self):
         root = HELPER.parents[3]
         instances = tuple(recovery.PhaseInstanceId("runtime", target, "binary", target)
                           for target in ("linux-arm64", "linux-x64", "macos-arm64", "macos-x64"))
         self.assertEqual("43860b0b3acdb51d23c69b1a01df8716bd2257d1", recovery.RUNTIME_POSIX_CORRECTION)
         corrected = recovery._phase_git_inventories(root, recovery.RUNTIME_POSIX_CORRECTION, instances)
-        current = recovery._phase_git_inventories(root, self.git(root, "rev-parse", "HEAD").strip(), instances)
+        current = recovery._phase_git_inventories(root, HISTORICAL_CALLER, instances)
         self.assertLessEqual(_changed_paths(corrected, current), REVIEWED_RUNTIME_CHANGES)
         self.assertEqual(_without_reviewed(corrected), _without_reviewed(current))
 
@@ -183,9 +186,9 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
             self.assertIn("runtime_workers_required == 'true'", worker)
             self.assertIn('build-key: ${{ matrix.buildKey }}', worker)
 
-    def test_sdk_caller_reuses_the_current_signed_runtime_without_requalification(self):
+    def test_historical_sdk_caller_reuses_its_signed_runtime_without_requalification(self):
         root = HELPER.parents[3]
-        caller = (root / recovery.CI).read_text()
+        caller = recovery._blob(root, HISTORICAL_CALLER, recovery.CI).decode()
         self.assertIn('runtimeRecoveryOnly: false\n' + recovery.SDK_RECOVERY_CALLER.decode(), caller)
         self.assertIn('      fullReuseAcceptanceOnly: false\n', caller)
         self.assertIn('runtimeAggregateRequalification: false', caller)
@@ -198,18 +201,57 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         self.assertEqual('7d380a87d16f84c738110b61d720e1ee929ee14e', locator['trustedWorkflowSha'])
         self.assertEqual('748466a65d5aa538a634f7c57242a8f1210d0c6a', recovery.SDK_FROZEN_REVISION)
         self.assertEqual('80e6ddd8c4167e11cdd5314e56c6473c5a6618cb', locator['originalProducer']['commit'])
-        self.git(root, 'merge-base', '--is-ancestor', recovery.SDK_FROZEN_REVISION, 'HEAD')
+        self.git(root, 'merge-base', '--is-ancestor', recovery.SDK_FROZEN_REVISION, HISTORICAL_CALLER)
         # The signed Runtime was built by the tested merge of this ancestor, with the same tree.
         signed_head = '748466a65d5aa538a634f7c57242a8f1210d0c6a'
-        self.git(root, 'merge-base', '--is-ancestor', signed_head, 'HEAD')
+        self.git(root, 'merge-base', '--is-ancestor', signed_head, HISTORICAL_CALLER)
         self.assertEqual(locator['originalProducer']['tree'],
                          self.git(root, 'rev-parse', signed_head + '^{tree}').strip())
         instances = tuple(p for p in recovery.PHASE_INSTANCE_IDS if p.product != 'sdk')
         frozen = recovery._phase_git_inventories(root, recovery.SDK_FROZEN_REVISION, instances)
-        current = recovery._phase_git_inventories(root, self.git(root, 'rev-parse', 'HEAD').strip(), instances)
+        self.assertEqual(50, len(instances))
+        current = recovery._phase_git_inventories(root, HISTORICAL_CALLER, instances)
         self.assertEqual(recovery._phase_git_inventories(root, signed_head, instances), current)
         self.assertEqual(signed_head, recovery.SDK_FROZEN_REVISION)
         self.assertEqual(frozen, current)
+
+    def test_cold_product_tree_cannot_replay_the_s95_handoff(self):
+        root = HELPER.parents[3]
+        # Include the staged candidate in pre-commit rehearsals. Hosted CI sees the committed tree.
+        shadow = self.root / "cold"
+        self.git(self.root, "clone", "--quiet", "--shared", "--no-checkout", str(root), str(shadow))
+        index = subprocess.check_output(["git", "ls-files", "--stage", "-z"], cwd=root)
+        subprocess.run(["git", "update-index", "-z", "--index-info"], input=index, cwd=shadow, check=True)
+        snapshot = self.git(shadow, "write-tree").strip()
+        caller = recovery._blob(shadow, snapshot, recovery.CI).decode()
+        empty = "      runtimeAggregateHandoffRecovery: ''"
+        prefix = "      runtimeAggregateHandoffRecovery:"
+        self.assertEqual([empty], [line for line in caller.splitlines() if line.startswith(prefix)])
+        self.assertIn(recovery.SDK_RECOVERY_CALLER.decode(), caller.splitlines())
+        old, = [line for line in recovery._blob(root, HISTORICAL_CALLER, recovery.CI).decode().splitlines()
+                if line.startswith(prefix)]
+        self.assertIn('"artifactId":16853500809', old)
+
+        # Try to authorize the actual product tree with the old locator.
+        self.write(shadow, recovery.CI, caller.replace(empty, old))
+        self.git(shadow, "add", "--", recovery.CI)
+        replay = self.git(shadow, "write-tree").strip()
+        with self.assertRaisesRegex(ValueError, "modes, symlinks or deletions"):
+            recovery._reviewed_scope(shadow, root, replay)
+
+        # The root verification file moved. Reinstate its old location in the
+        # private index to exercise the two independent checks behind that guard.
+        self.git(shadow, "restore", "--source=" + HISTORICAL_CALLER, "--staged", "--",
+                 ".github/actions/run-ci-lane/root-configuration-verification-metadata.xml")
+        replay = self.git(shadow, "write-tree").strip()
+        with self.assertRaisesRegex(ValueError, "selector differs from independently reviewed authority"):
+            recovery._reviewed_scope(shadow, root, replay)
+
+        # Even reinstating the reviewed selector cannot cover new product bytes.
+        self.git(shadow, "restore", "--source=" + HISTORICAL_CALLER, "--staged", "--", recovery.SDK_SELECTOR)
+        replay = self.git(shadow, "write-tree").strip()
+        with self.assertRaisesRegex(ValueError, "SDK recovery changes frozen product inputs"):
+            recovery._reviewed_scope(shadow, root, replay)
 
     def test_runtime_recovery_skips_all_sdk_jobs_even_with_successful_runtime(self):
         source = (HELPER.parents[3] / '.github/workflows/product-validation.yml').read_text()

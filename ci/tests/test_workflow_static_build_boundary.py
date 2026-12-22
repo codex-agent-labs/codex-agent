@@ -134,7 +134,8 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
         self.assertIn("overwrite: false", self.job)
 
     def test_every_root_dependency_is_prefetched_strictly_without_a_resident_daemon(self):
-        # S71: strictly verified against step-scoped root pins, so the shared retry reads the Central mirror first.
+        # S71: strictly verified against the root build's tracked pins (9.5.8 step 1), so the shared retry reads the
+        # Central mirror first.
         # S90 (job 150194343771): nested builds of the checkout and of the copied Contract run offline, so the
         # prefetch resolves every root configuration (root-dependency-prefetch.sh, as the Contract path does).
         # --no-daemon (D16): the root build daemon must not stay resident beside the build-logic tests.
@@ -145,7 +146,9 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
         for forbidden in ("for attempt", "continue-on-error", "timeout-minutes"):
             self.assertNotIn(forbidden, step)
         lane = ".github/actions/run-ci-lane"
-        metadata = (ROOT / lane / "root-configuration-verification-metadata.xml").read_text(encoding="utf-8")
+        # 9.5.8 step 1: the pins are the root build's own file; the lane copy is gone.
+        self.assertFalse((ROOT / lane / "root-configuration-verification-metadata.xml").exists())
+        metadata = (ROOT / "gradle/verification-metadata.xml").read_text(encoding="utf-8")
         self.assertIn("<verify-metadata>true</verify-metadata>", metadata)
         self.assertNotIn("<trusted-artifacts>", metadata)
         with tempfile.TemporaryDirectory() as temporary:
@@ -154,11 +157,12 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
             (work / "gradle").mkdir()
             script = f"{lane}/root-dependency-prefetch.sh"
             (work / script).write_text((ROOT / script).read_text())
-            (work / lane / "root-configuration-verification-metadata.xml").write_text("<reviewed root pins/>\n")
+            pins = work / "gradle/verification-metadata.xml"
+            pins.write_text("<reviewed root pins/>\n")
             bin_dir = work / "bin"
             bin_dir.mkdir()
             calls = work / "calls"
-            # Records each launch and whether the reviewed root pins were installed while it ran.
+            # Records each launch and whether the tracked root pins were present while it ran.
             (bin_dir / "python3").write_text('#!/bin/sh\nprintf "%s pins=%s\\n" "$*" "$(cat gradle/verification-metadata.xml '
                                              '2>/dev/null || echo none)" >> "' + str(calls) + '"\nexit "${EXIT:-0}"\n')
             (bin_dir / "python3").chmod(0o755)
@@ -167,12 +171,18 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
             self.assertEqual(f"-B {lane}/gradle_retry.py ./gradlew --dependency-verification=strict --no-configuration-cache "
                              f"--no-daemon -Pkotlin.daemon.jvmargs=-Xmx2g --init-script {work}/{lane}/root-dependency-prefetch.init.gradle "
                              "help --stacktrace pins=<reviewed root pins/>\n", calls.read_text())
-            self.assertFalse((work / "gradle/verification-metadata.xml").exists())
-            # A failed fetch fails the step and still removes the pins.
+            self.assertEqual("<reviewed root pins/>\n", pins.read_text())
+            # A failed fetch fails the step and leaves the tracked pins alone; missing pins stop it before any fetch.
+            calls.unlink()
             failed = subprocess.run(["bash", "-e", "-c", run.removeprefix("run: ")], cwd=work,
                                     env={**environment, "EXIT": "7"})
             self.assertEqual(7, failed.returncode)
-            self.assertFalse((work / "gradle/verification-metadata.xml").exists())
+            self.assertEqual("<reviewed root pins/>\n", pins.read_text())
+            calls.unlink()
+            pins.unlink()
+            missing = subprocess.run(["bash", "-e", "-c", run.removeprefix("run: ")], cwd=work, env=environment)
+            self.assertNotEqual(0, missing.returncode)
+            self.assertFalse(calls.exists())
 
     def test_build_logic_dependencies_are_prefetched_outside_the_bounded_test_step(self):
         # S49: Maven Central refused (429) longer than the bounded test step's resolution retries.
