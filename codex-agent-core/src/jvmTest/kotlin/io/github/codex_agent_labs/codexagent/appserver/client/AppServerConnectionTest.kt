@@ -20,6 +20,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -172,6 +173,49 @@ class AppServerConnectionTest {
         assertEquals("event_delivery_overflow", assertIs<AppServerConnectionState.Failed>(failure).code)
         assertEquals(1, runtime.closeCount)
         assertFailsWith<AppServerDeliveryException> { connection.events.toList() }
+        assertFailsWith<AppServerRuntimeException> { connection.ensureStarted() }
+        connection.shutdown()
+        assertEquals(1, runtime.closeCount)
+    }
+
+    @Test
+    fun terminalOverflowClosesBeforeTheConsumerDrainsTheFullBuffer() = runBlocking {
+        val runtime = FakeRuntime()
+        val connection = connection(runtime, eventCapacity = 1)
+        initialize(connection, runtime)
+        val closed = CompletableDeferred<Throwable?>()
+        connection.eventChannel.invokeOnClose { cause -> closed.complete(cause) }
+        runtime.receive("""{"method":"skills/changed","params":{}}""")
+        runtime.receive("""{"method":"skills/changed","params":{}}""")
+        assertIs<AppServerDeliveryException>(withTimeout(2_000) { closed.await() })
+        val remaining = mutableListOf<AppServerEvent>()
+        assertFailsWith<AppServerDeliveryException> { connection.events.toList(remaining) }
+        assertIs<AppServerEvent.Notification>(remaining.single())
+        assertFailsWith<AppServerRuntimeException> { connection.ensureStarted() }
+        connection.shutdown()
+        assertEquals(1, runtime.closeCount)
+    }
+
+    @Test
+    fun terminalOverflowEndsTheEventFlowWhenTheConsumerDrainsAsFailedIsPublished() = runBlocking {
+        // S95 hang (D56): Failed is published before the Failure event is offered, so a consumer that wakes on
+        // Failed and drains the full buffer makes room for that event. An Unconfined collector resumes inside the
+        // command loop's state write, so it drains at exactly that moment; the flow must still end explicitly.
+        val runtime = FakeRuntime()
+        val connection = connection(runtime, eventCapacity = 1)
+        initialize(connection, runtime)
+        val drained = async(Dispatchers.Unconfined) {
+            connection.state.first { it is AppServerConnectionState.Failed }
+            connection.eventChannel.tryReceive().getOrNull()
+        }
+        runtime.receive("""{"method":"skills/changed","params":{}}""")
+        runtime.receive("""{"method":"skills/changed","params":{}}""")
+        assertIs<AppServerEvent.Notification>(drained.await())
+        val remaining = mutableListOf<AppServerEvent>()
+        assertFailsWith<AppServerDeliveryException> {
+            withTimeout(2_000) { connection.events.toList(remaining) }
+        }
+        assertEquals("event_delivery_overflow", assertIs<AppServerEvent.Failure>(remaining.single()).code)
         assertFailsWith<AppServerRuntimeException> { connection.ensureStarted() }
         connection.shutdown()
         assertEquals(1, runtime.closeCount)
