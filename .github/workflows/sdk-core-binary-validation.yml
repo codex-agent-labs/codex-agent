@@ -195,7 +195,7 @@ jobs:
   sdk-core-binary-lost-1:
     needs: [sdk-core-binary-plan, sdk-core-binary]
     if: >-
-      always() && !cancelled() && (needs.sdk-core-binary.result == 'cancelled' || needs.sdk-core-binary.result == 'failure')
+      always() && !cancelled() && (needs.sdk-core-binary.result == 'cancelled' || needs.sdk-core-binary.result == 'abandoned' || needs.sdk-core-binary.result == 'failure')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -252,7 +252,7 @@ jobs:
   sdk-core-binary-lost-2:
     needs: [sdk-core-binary-plan, sdk-core-binary, sdk-core-binary-retry-1]
     if: >-
-      always() && !cancelled() && (needs.sdk-core-binary-retry-1.result == 'cancelled' || needs.sdk-core-binary-retry-1.result == 'failure')
+      always() && !cancelled() && (needs.sdk-core-binary-retry-1.result == 'cancelled' || needs.sdk-core-binary-retry-1.result == 'abandoned' || needs.sdk-core-binary-retry-1.result == 'failure')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

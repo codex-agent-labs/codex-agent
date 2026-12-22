@@ -557,7 +557,7 @@ jobs:
           xcode-version: "26.6"
 
   framework-device:
-    if: always() && needs.select.outputs.framework_device == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && needs.select.outputs.framework_device == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
     needs: [select, rust-device]
     runs-on: macos-26
     timeout-minutes: 120
@@ -604,7 +604,7 @@ jobs:
           xcode-version: "26.6"
 
   framework-simulator:
-    if: always() && needs.select.outputs.framework_simulator == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && needs.select.outputs.framework_simulator == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
     needs: [select, rust-simulator]
     runs-on: macos-26
     timeout-minutes: 120
@@ -651,7 +651,7 @@ jobs:
           xcode-version: "26.6"
 
   kotlin-tests:
-    if: always() && needs.select.outputs.kotlin == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && needs.select.outputs.kotlin == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
     needs: [select, rust-simulator]
     runs-on: macos-26
     timeout-minutes: 90
@@ -698,7 +698,7 @@ jobs:
           xcode-version: "26.6"
 
   swift-build:
-    if: always() && needs.select.outputs.swift_build == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && needs.select.outputs.swift_build == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
     needs: [select, framework-simulator]
     runs-on: macos-26
     timeout-minutes: 90
@@ -743,7 +743,7 @@ jobs:
           xcode-version: "26.6"
 
   swift-tests:
-    if: always() && needs.select.outputs.swift_tests == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && needs.select.outputs.swift_tests == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
     needs: [select, framework-device, framework-simulator, swift-build]
     runs-on: macos-26
     timeout-minutes: 90
@@ -810,7 +810,7 @@ jobs:
           xcode-version: "26.6"
 
   package:
-    if: always() && needs.select.outputs.package == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && needs.select.outputs.package == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
     needs: [select, framework-device, framework-simulator]
     runs-on: macos-26
     timeout-minutes: 90
@@ -864,7 +864,7 @@ jobs:
           xcode-version: "26.6"
 
   privacy-metrics:
-    if: always() && needs.select.outputs.privacy == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && needs.select.outputs.privacy == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
     needs: [select, framework-device, framework-simulator]
     runs-on: macos-26
     timeout-minutes: 90
@@ -916,7 +916,7 @@ jobs:
           xcode-version: "26.6"
 
   consumer-common:
-    if: always() && needs.select.outputs.consumer_common == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && needs.select.outputs.consumer_common == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
     needs: [select]
     runs-on: macos-26
     timeout-minutes: 180
@@ -953,7 +953,7 @@ jobs:
           xcode-version: "26.6"
 
   consumer-ios-device:
-    if: always() && needs.select.outputs.consumer_device == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && needs.select.outputs.consumer_device == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
     needs: [select, rust-device, rust-simulator]
     runs-on: macos-26
     timeout-minutes: 90
@@ -1002,7 +1002,7 @@ jobs:
           xcode-version: "26.6"
 
   consumer-ios-simulator:
-    if: always() && needs.select.outputs.consumer_simulator == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && needs.select.outputs.consumer_simulator == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
     needs: [select, rust-device, rust-simulator]
     runs-on: macos-26
     timeout-minutes: 90

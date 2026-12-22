@@ -87,6 +87,8 @@ def select_preparation_anchor(ready_plans):
 
 def _job(needs, name):
     job = require_object(needs.get(name), "Native continuation job " + name)
+    if job.get("result") == "abandoned":  # GitHub never gave the job a machine; the jobs API says "cancelled"
+        job = {**job, "result": "cancelled"}
     if job.get("result") not in ("success", "failure", "cancelled", "skipped"):
         raise ValueError("Native continuation job is missing or still running: " + name)
     require_object(job.get("outputs"), "Native continuation job outputs " + name)
