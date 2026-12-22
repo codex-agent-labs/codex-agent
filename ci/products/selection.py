@@ -99,48 +99,7 @@ _RUNTIME_BUILD_INPUTS = frozenset({
     "runtime/settings-gradle.lockfile",
     "runtime/settings.gradle.kts",
 })
-# Phase receipts for legacy trees still hash every implementation file.
-# In generation 1 the canonical recipe replaces exactly three lane adapters.
-# The protected verifier pins a *whole release*, never independent alternatives.
-# Git pins guard tree-only qualification. Planners independently verify SHA-256.
-_METADATA_RECIPE = "ci/products/metadata-recipe.json"
-_RECIPE_FILES = (_METADATA_RECIPE, "ci/receipt.py", "ci/reuse.py", "ci/stage.py")
-_REVIEWED_RECIPES = (
-    (  # lane-metadata 1.0.0, in _RECIPE_FILES order
-        ("c324fcafe8650df0afa85f5c3ec4f670e22362d8", "sha256:445ebe8ae37c2bcb705de9c368b41cc33fa888e31d33e5b3398c52c45f43e039"),
-        ("2fb2772fcf3098f848281dadbfda0748d7ee599a", "sha256:bc24e9ab7abb9595252affb69dfdc9283cda18d27004c9f1f76af027e1a718d3"),
-        ("a8917062bc0bfe6776f9e15b3acb72391eaba30b", "sha256:7ab1b5a0f7ceaa5a0ccc478812d57e08c7b89522c67c0d4672d2da034745ff69"),
-        ("cf88f6ca5a03df9e6e8439d2a33fa6548c41aff4", "sha256:f89c51590d5f796c8c6ae262ed3f728e99bc2d14642c38be015bca67aa3c1141"),
-    ),
-)
-
-
-def reviewed_recipe_tree(tree):
-    for release in _REVIEWED_RECIPES:
-        if all(tree.get(path) == f"100644\tblob\t{oid}\t{path}"
-               for path, (oid, _) in zip(_RECIPE_FILES, release, strict=True)):
-            return True
-    return False
-
-
-def metadata_recipe_inventory(records, *, tree=None, root=None):
-    """Replace only the reviewed implementation bytes, never other evidence."""
-    index = {row["relativePath"]: row["sha256"] for row in records}
-    if _METADATA_RECIPE not in index:
-        return records
-    if tree is None:
-        if root is None or any((Path(root) / path).lstat().st_mode & 0o111 for path in _RECIPE_FILES):
-            raise ValueError("Invalid metadata recipe file mode")
-    elif not reviewed_recipe_tree(tree):
-        raise ValueError("Unreviewed metadata recipe tree")
-    digests = tuple(index.get(path) for path in _RECIPE_FILES)
-    if not any(digests == tuple(digest for _, digest in release) for release in _REVIEWED_RECIPES):
-        raise ValueError("Unreviewed metadata recipe or adapter release")
-    return [row for row in records if row["relativePath"] not in _RECIPE_FILES[1:]]
-
-
 _METADATA_AUTHORITIES = frozenset({
-    _METADATA_RECIPE,
     "ci/evidence.py",
     "ci/promote.py",
     "ci/receipt.py",
@@ -1402,7 +1361,7 @@ def _classify(path: str) -> set[PhaseInstanceId] | None:
     if path == "gradle/release/versions/contract.txt":
         return set(ALL_INSTANCES)
 
-    if path in ("gradle.properties", "gradle/verification-metadata.xml"):
+    if path == "gradle.properties":
         return set().union(
             _from_phase("contract", "contract", "binary"),
             *(
@@ -1743,7 +1702,7 @@ def phase_file_inventory(
 ) -> list[dict[str, object]]:
     """Hash only the exact direct file inputs owned by one phase instance."""
     paths = tuple(repository_paths)
-    return metadata_recipe_inventory(file_inventory(root, phase_inventory_paths(paths, instance)), root=root)
+    return file_inventory(root, phase_inventory_paths(paths, instance))
 
 
 def phase_git_inventory(
@@ -1755,10 +1714,8 @@ def phase_git_inventory(
     if type(revision) is not str or _GIT_OBJECT_ID.fullmatch(revision) is None:
         raise ValueError("Repository revision must be an exact lowercase Git object ID")
     try:
-        entries = tree_entries(Path(root), revision)
-        paths = tuple(path for path, _ in entries)
-        records = git_file_inventory(root, revision, phase_inventory_paths(paths, instance))
-        return metadata_recipe_inventory(records, tree=dict(entries))
+        paths = tuple(path for path, _ in tree_entries(Path(root), revision))
+        return git_file_inventory(root, revision, phase_inventory_paths(paths, instance))
     except subprocess.CalledProcessError as error:
         raise ValueError("Repository revision cannot be inventoried") from error
 

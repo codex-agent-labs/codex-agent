@@ -125,9 +125,7 @@ def execute(plan, *, producer, sdk_version, contract_metadata, verified_contract
     started = time.monotonic_ns()
     code, launch_error = None, None
     try:
-        from products.gradle_bootstrap import authenticated_root_pins
-        with (destination / "gradle.log").open("xb") as log, authenticated_root_pins(
-                root, current["commit"], properties, environment):
+        with (destination / "gradle.log").open("xb") as log:
             result = subprocess.run(command, cwd=root, env=environment,
                                     stdout=log, stderr=subprocess.STDOUT, check=False)
             code = result.returncode
