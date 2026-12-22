@@ -167,7 +167,9 @@ def readback(env):
     project, bucket = authority["projectId"], authority["bucket"]
     project_permissions = ["cloudtoolresults.executions.list", "cloudtoolresults.settings.get",
                      "cloudtestservice.matrices.get", CREATE]
-    objects = ["storage.objects.get", "storage.objects.list", "storage.objects.create"]
+    # The default Test Lab bucket is in a Google project and grants object reads through object ACLs only,
+    # so the bucket never reports storage.objects.get. Claiming needs both staged APKs read back first.
+    objects = ["storage.objects.list", "storage.objects.create"]
 
     def absent(host, path, required, body=None):
         grants = decode(request(host, path, body)).get("permissions", [])

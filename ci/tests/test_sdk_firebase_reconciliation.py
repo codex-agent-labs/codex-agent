@@ -42,7 +42,7 @@ class FirebaseReconciliationTest(unittest.TestCase):
         from contextlib import redirect_stdout
         project = ["cloudtoolresults.executions.list", "cloudtoolresults.settings.get",
                    "cloudtestservice.matrices.get", "cloudtestservice.matrices.create"]
-        bucket = ["storage.objects.get", "storage.objects.list", "storage.objects.create"]
+        bucket = ["storage.objects.list", "storage.objects.create"]
         for proof in ("true", "false"):
             for name in project + bucket + [None]:
                 with self.subTest(proof=proof, missing=name), patch.dict(os.environ, self.env, APK_CONSUMER=proof):
@@ -62,6 +62,18 @@ class FirebaseReconciliationTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "cloudtestservice.matrices.create"):
                 self.session(FIREBASE_CAN_CREATE=flag).claim_or_recover()
             self.assertEqual(({}, 0), (self.remote.objects, self.remote.posts))
+
+    def test_unreadable_staged_object_stops_before_claim_and_submission(self):
+        # The bucket cannot report object reads. The first read after staging has to find a denial.
+        self.assertTrue(self.api.readback(self.env))
+        self.assertNotIn("storage.objects.get", self.remote.bucket)
+        self.remote.missing = "storage.objects.get"
+        for policy in (dict(FIREBASE_SUBMISSION_ENABLED="true"),
+                       dict(FIREBASE_SUBMISSION_ENABLED="canary", FIREBASE_CANARY_PROOF="ordinary")):
+            with self.subTest(policy=policy), self.assertRaisesRegex(ValueError, "storage.objects.get"):
+                self.session(**policy).claim_or_recover()
+            self.assertEqual(["application.apk"], [key.rsplit("/", 1)[1] for key in self.remote.objects])
+            self.assertEqual(0, self.remote.posts)
 
     def test_both_histories_and_settings_are_read_without_any_claim(self):
         self.api.readback(self.env)
@@ -562,7 +574,9 @@ class Provider:
             assert token.path in ("/storage/v1/b/test-results/iam/testPermissions",
                                   "/storage/v1/b/another-bucket/iam/testPermissions")
             self.bucket = q["permissions"]
-            return self.api.encode({"permissions": [s for s in self.bucket if s != self.missing]})
+            # Object ACLs grant reads in the real bucket, which never lists this permission.
+            return self.api.encode({"permissions": [s for s in self.bucket
+                                                    if s not in (self.missing, "storage.objects.get")]})
         if host == self.api.STORAGE:
             if body is not None:
                 assert q["ifGenerationMatch"] == ["0"] and missing == 412
@@ -585,6 +599,8 @@ class Provider:
             if key not in self.objects:
                 assert missing == 404
                 return None
+            if self.missing == "storage.objects.get":
+                raise ValueError(f"{host} HTTP 403, check storage.objects.get")
             raw, generation = self.objects[key]
             if q:
                 assert q == {"ifGenerationMatch": [generation], "alt": ["media"]}
