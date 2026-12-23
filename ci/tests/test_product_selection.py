@@ -45,7 +45,8 @@ def tracked_product_paths() -> tuple[str, ...]:
     root_files = {
         ".gitattributes", ".github/actionlint.yaml", ".github/dependabot.yml",
         "LICENSE", "Package.swift", "THIRD_PARTY_NOTICES.md", "build.gradle.kts",
-        "gradle.properties", "gradle/libs.versions.toml", "gradlew", "gradlew.bat",
+        "gradle.properties", "gradle/libs.versions.toml", "gradle/verification-metadata.xml",
+        "gradlew", "gradlew.bat",
         "settings-gradle.lockfile", "settings.gradle.kts",
     }
     prefixes = (
@@ -682,6 +683,16 @@ class ProductSelectionTest(unittest.TestCase):
                         source.write_bytes(content)
                         keys.append(plan(instance, inventory=phase_file_inventory(root, [path], instance))["buildKey"])
                     self.assertEqual(instance in owners, keys[0] != keys[1], instance)
+
+    def test_root_pins_have_exactly_the_root_gradle_properties_owners(self) -> None:
+        # Gradle reads both from the root build only; the standalone Runtime build has its own of both.
+        pins, properties = (classify_paths([path]) for path in ("gradle/verification-metadata.xml", "gradle.properties"))
+        self.assertEqual(identities(properties), identities(pins))
+        self.assertEqual((), pins.unknown_paths)
+        self.assertFalse(any(instance.product == "runtime" and instance.phase == "binary" for instance in pins.instances))
+        for instance in PHASE_INSTANCE_IDS:
+            self.assertEqual(phase_inventory_paths(["gradle.properties"], instance) != (),
+                             phase_inventory_paths(["gradle/verification-metadata.xml"], instance) != (), instance)
 
     def test_root_build_scripts_do_not_enter_standalone_runtime_keys(self) -> None:
         from ci.tests.test_product_plan import plan, upstreams
