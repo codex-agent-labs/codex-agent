@@ -357,7 +357,7 @@ jobs:
           sdk-apple-validation-policy: ${{ steps.tooling.outputs.apple-policy }}
           trusted-workflow-sha: ${{ inputs.trustedWorkflowSha }}
           # Keep independently verifiable recovery inputs even if issuance is unavailable.
-          checkpoint-controls: ${{ (inputs.sdkCheckpoints || github.head_ref == 'phase95/6-products') && 'true' || 'false' }}
+          checkpoint-controls: ${{ (inputs.sdkCheckpoints || startsWith(github.head_ref, 'phase95/6-products')) && 'true' || 'false' }}
           wave: '14'
           tree: ${{ fromJSON(inputs.planOutputs).validation_tree }}
           sdk-worker-workflow-path: .github/workflows/sdk-core-metadata-validation.yml

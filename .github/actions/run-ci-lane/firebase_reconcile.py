@@ -30,6 +30,8 @@ DERIVED = ("appPackageId", "testPackageId", "testRunnerClass")
 WAITING = ("VALIDATING", "PENDING", "RUNNING")
 REPOSITORY = "codex-agent-labs/codex-agent"
 ID = "firebase-matrix-id.json"
+# A later run of the same PR has other values here even when it submits the same test.
+PER_RUN = {"runId", "publisher", "planArtifactId", "artifactId", "bindingSha256", "planSha256"}
 
 
 def require(condition, reason):
@@ -381,6 +383,30 @@ class Session:
         return encode(dict(self.history, requestId=str(uuid5(NAMESPACE_URL, sealed.decode())),
                            testMatrixId=mid, claimSha256=digest(sealed)))
 
+    def owner(self, claimed, sealed):
+        """Return the claim that owns this slot. Reads only, so another run can never submit.
+
+        An earlier run of this PR stays the owner. A later run may use its test only when the
+        approval, request and staged APK generations are the same and the test already passed.
+        """
+        if claimed == sealed:
+            return claimed
+        reason = "original claim differs, do not issue a replacement"
+        require(claimed is not None, "missing claim")
+        original, current = decode(claimed), decode(sealed)
+        require(encode(original) == claimed and set(original) == set(current)
+                and all(encode(original[key]) == encode(current[key]) for key in set(current) - PER_RUN)
+                and all(type(original[key]) is str for key in PER_RUN)
+                and re.fullmatch("[1-9][0-9]*", original["runId"])
+                and int(original["runId"]) < int(self.run), reason)
+        record, terminal = self.read("matrix-id.json")[0], self.read("terminal.json")[0]
+        require(record is not None and terminal is not None, reason + " (no recorded verdict)")
+        verdict = decode(terminal)
+        require(record == self.receipt(claimed, verdict["testMatrixId"])
+                and (verdict["state"], verdict.get("outcomeSummary")) == ("FINISHED", "SUCCESS"),
+                reason + " (it did not pass)")
+        return claimed
+
     def claim_or_recover(self):
         claimed, _ = self.read("claim.json")
         record, _ = self.read("matrix-id.json")
@@ -404,8 +430,12 @@ class Session:
             require(created["projectId"] == self.history["projectId"], "create returned another project")
             proposed = self.receipt(sealed, created["testMatrixId"])
         else:
-            sealed = self.seal(staging=False)
-            require(claimed == sealed, "original claim differs, do not issue a replacement")
+            sealed = self.owner(claimed, self.seal(staging=False))
+            run = decode(sealed)["runId"]
+            if run != self.run:
+                receipts = list(prior_receipts(run, self.proof, float("inf")))
+                require(receipts and all(prior == record for prior in receipts),
+                        "original run has no matching GitHub receipt")
             mid, _ = self.observed(decode(record)["testMatrixId"] if record else None)
             proposed = self.receipt(sealed, mid)
         if record is None:
@@ -417,8 +447,9 @@ class Session:
 
     def poll(self, record, matrix_file):
         mid = decode(record)["testMatrixId"]
-        sealed = self.seal(staging=False)
-        require(self.receipt(sealed, mid) == record and self.read("claim.json")[0] == sealed and
+        current = self.seal(staging=False)
+        sealed = self.owner(self.read("claim.json")[0], current)
+        require(self.receipt(sealed, mid) == record and
                 self.read("matrix-id.json")[0] == record, "missing or changed ID or claim")
         while True:
             _, raw = self.observed(mid)
@@ -428,7 +459,7 @@ class Session:
             time.sleep(20)
         require(matrix["state"] == "FINISHED" and matrix.get("outcomeSummary") == "SUCCESS",
                 f"{mid} ended {matrix['state']} {matrix.get('outcomeSummary')}")
-        require(self.seal(staging=False) == sealed and self.read("claim.json")[0] == sealed
+        require(self.seal(staging=False) == current and self.read("claim.json")[0] == sealed
                 and self.read("matrix-id.json")[0] == record, "submission changed while waiting")
         matrix_file.write_bytes(raw)
         return self.results
