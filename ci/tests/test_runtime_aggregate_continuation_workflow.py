@@ -12,12 +12,13 @@ import textwrap
 import unittest
 
 from ci.tests.test_contract_attestation_workflow import workflow_job
+from ci.tests.shared_check import expand
 
 
 class RuntimeAggregateContinuationWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.source = (Path(__file__).resolve().parents[2] / ".github/workflows/product-validation.yml").read_text()
+        cls.source = expand((Path(__file__).resolve().parents[2] / ".github/workflows/product-validation.yml").read_text())
         cls.job = workflow_job(cls.source, "runtime-aggregate-continuation")
         scripts = re.findall(r"^          python3 - <<'PY'\n(.*?)^          PY$", cls.job, re.M | re.S)
         if len(scripts) != 1:

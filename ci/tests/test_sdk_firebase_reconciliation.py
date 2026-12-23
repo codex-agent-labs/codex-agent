@@ -251,6 +251,93 @@ class FirebaseReconciliationTest(unittest.TestCase):
                 self.session().claim_or_recover()
         self.assertEqual(1, self.remote.posts)
 
+    LATER = dict(GITHUB_RUN_ID="202", PUBLISHER_SHA="d" * 40, PLAN_ARTIFACT_ID="301", ARTIFACT_ID="501",
+                 plan=b"another plan", FIREBASE_SUBMISSION_ENABLED="true")
+
+    def finished(self, proof="false", **changes):
+        self.remote.reset()
+        self.receipts.clear()
+        first = self.session(APK_CONSUMER=proof, **changes)
+        record = first.claim_or_recover()
+        first.observed()
+        self.receipts.append(record)
+        return first, record
+
+    def test_a_later_run_of_the_same_pr_reads_the_passed_original_and_sends_nothing(self):
+        for proof in ("false", "true"):
+            with self.subTest(proof=proof):
+                first, record = self.finished(proof)
+                before = dict(self.remote.objects)
+                self.binding, saved = self.binding.replace(b"{", b'{"candidateCommit":"other",', 1), self.binding
+                later = self.session(APK_CONSUMER=proof, **self.LATER)
+                self.binding = saved
+                self.assertNotEqual(first.intent["bindingSha256"], later.intent["bindingSha256"])
+                target = self.root / ("later-" + proof)
+                with patch.object(self.api, "prior_receipts",
+                                  side_effect=lambda run, *a: [record] if run == "101" else []) as receipts:
+                    self.assertEqual(record, later.claim_or_recover())
+                self.assertEqual(["202", "101"], [call.args[0] for call in receipts.call_args_list])
+                self.assertEqual(later.results, later.poll(record, target))
+                self.assertEqual(self.remote.matrix, json.loads(target.read_bytes()))
+                self.assertEqual((before, 1), (self.remote.objects, self.remote.posts))
+
+    def test_a_later_run_is_refused_unless_the_same_test_passed(self):
+        differs, unproven = r"do not issue a replacement$", r"no recorded verdict"
+        for change, reason in dict.fromkeys(("earlier-run", "generation", "history", "unknown-field", "missing-field",
+                                             "format"), differs).items() | {
+                "failed": "did not pass", "inconclusive": "did not pass", "other-id": "did not pass",
+                "no-verdict": unproven, "no-id": unproven, "apk": "changed submitted APK",
+                "no-receipt": "no matching GitHub receipt", "other-receipt": "no matching GitHub receipt"}.items():
+            with self.subTest(change=change):
+                first, record = self.finished()
+                objects, claim = self.remote.objects, first.prefix + "claim.json"
+                terminal, saved = first.prefix + "terminal.json", first.prefix + "matrix-id.json"
+                later, extra = dict(self.LATER), []
+
+                def rewrite(key, **values):
+                    raw, generation = objects[key]
+                    objects[key] = (self.api.encode(dict(json.loads(raw), **values)), generation)
+                if change in ("failed", "inconclusive"):
+                    rewrite(terminal, outcomeSummary="FAILURE" if change == "failed" else "INCONCLUSIVE")
+                if change == "no-verdict":
+                    del objects[terminal]
+                if change == "no-id":
+                    del objects[saved]
+                if change == "other-id":
+                    rewrite(saved, testMatrixId="matrix-other")
+                if change == "earlier-run":
+                    later["GITHUB_RUN_ID"] = "100"
+                if change == "apk":
+                    objects[first.prefix + "test.apk"] = (b"different", objects[first.prefix + "test.apk"][1])
+                if change == "generation":
+                    objects[first.prefix + "test.apk"] = (b"test", "999")
+                if change == "history":
+                    later["FIREBASE_PROOFS"] = self.env["FIREBASE_PROOFS"].replace("h1", "h3")
+                if change == "unknown-field":
+                    rewrite(claim, extra=1)
+                if change == "missing-field":
+                    raw, generation = objects[claim]
+                    value = json.loads(raw)
+                    del value["proof"]
+                    objects[claim] = (self.api.encode(value), generation)
+                if change == "format":
+                    raw, generation = objects[claim]
+                    objects[claim] = (raw + b"\n", generation)
+                if change == "other-receipt":
+                    extra = [record + b" "]
+                receipts = [] if change == "no-receipt" else [record] + extra
+                before = dict(objects)
+                with patch.object(self.api, "prior_receipts",
+                                  side_effect=lambda run, *a: receipts if run == "101" else []):
+                    with self.assertRaisesRegex(ValueError, reason):
+                        self.session(**later).claim_or_recover()
+                self.assertEqual((before, 1), (objects, self.remote.posts))
+                if change not in ("no-receipt", "other-receipt"):
+                    target = self.root / ("refused-" + change)
+                    with self.assertRaisesRegex(ValueError, reason):
+                        self.session(**later).poll(record, target)
+                    self.assertFalse(target.exists())
+
     def test_wrong_matrix_settings_or_history_never_become_results(self):
         for change in ("device", "execution", "project", "apk", "timeout", "account",
                        "flaky", "shards", "result-uri", "missing", "ambiguous", "conflict", "cycle"):

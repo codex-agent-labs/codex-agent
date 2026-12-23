@@ -10,6 +10,7 @@ import textwrap
 import unittest
 from unittest.mock import patch
 from ci.tests.upload_retry_shape import collapse
+from ci.tests.shared_check import EVENT, EXPANDED, REMOTE, expand
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,7 +20,7 @@ JOBS = ("sdk-native-result", "sdk-ios-validation-native", *MATRICES, "sdk-collec
 
 class SdkAppleValidationWorkflowTest(unittest.TestCase):
     def setUp(self):
-        self.source = collapse((ROOT / ".github/workflows/product-validation.yml").read_text())
+        self.source = collapse(expand((ROOT / ".github/workflows/product-validation.yml").read_text()))
 
     def job(self, name):
         matches = re.findall(rf"(?ms)^  {re.escape(name)}:\n.*?(?=^  [a-z][a-z0-9-]*:|\Z)", self.source)
@@ -77,10 +78,10 @@ class SdkAppleValidationWorkflowTest(unittest.TestCase):
         # function prevents optional skipped ancestors from adding success().
         job = self.job('sdk-checkpoint-9')
         self.assertEqual({'plan', 'sdk-collect-9'}, self.needs(job))
-        wrapper = re.fullmatch(r"\s*!inputs.fullReuseAcceptanceOnly && \((.*)\)\s*",
+        wrapper = re.fullmatch(r"\s*" + re.escape(EXPANDED) + r" && \((.*)\)\s*",
                                self.condition(job), re.S)
         self.assertIsNotNone(wrapper)
-        clauses = [value.strip() for value in wrapper[1].split('&&')]
+        clauses = [value.strip() for value in wrapper[1].split('&&')] + [EVENT, REMOTE]
         self.assertEqual(['always()', '!cancelled()', 'inputs.sdkCheckpoints'], clauses[:3])
         comparisons = []
         for clause in clauses[3:]:

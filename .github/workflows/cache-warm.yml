@@ -1,6 +1,7 @@
 name: Cache warm
 
-# Writes the main-scoped, dependency-only Gradle cache that setup-kmp and the
+# Writes the main-scoped, dependency-only Gradle caches (gradle-main and the 9.5.8
+# gradle-seed bundle for product workers) that setup-kmp and the
 # product-validation test-consumer restore read but nothing else writes while
 # the merge queue (and so promote.yml's cache-seeds job) is disabled. Actions
 # caches are ref-scoped: only an entry written on refs/heads/main is readable
@@ -12,7 +13,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '23 4 * * 1'
+    - cron: '23 4 * * *'
   workflow_dispatch:
 
 permissions:
@@ -29,8 +30,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [ubuntu-24.04, macos-26]
+        image: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, macos-26-intel, windows-2025]
     runs-on: ${{ matrix.image }}
+    # The other images only save the optional bundle. A missing Intel Mac must not turn main's warm run red.
+    continue-on-error: ${{ !contains(fromJSON('["ubuntu-24.04", "macos-26"]'), matrix.image) }}
+    env:
+      # Only these images have gradle-main readers outside product workers; the others would only fill the 10 GB budget.
+      KEEP_MAIN: ${{ contains(fromJSON('["ubuntu-24.04", "macos-26"]'), matrix.image) }}
     # S113b exhausted 30 minutes before the final retry. The current refusal
     # schedule sleeps 32m40s. Leave ten minutes for setup, execution and save.
     timeout-minutes: 43
@@ -66,15 +72,26 @@ jobs:
           path: ~/.gradle/caches/modules-2
           key: ${{ steps.kmp.outputs.gradle-main-cache-key }}
           lookup-only: true
+      # The same clean-home strict seed under the narrower key of only what it reads, so an
+      # unrelated build-script edit no longer sends every SDK seed to Maven Central.
+      - id: existing-seed
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: ${{ steps.kmp.outputs.gradle-seed-cache-key }}
+          lookup-only: true
       - name: Resolve the pinned build dependencies with strict verification
-        if: steps.existing.outputs.cache-hit != 'true'
+        if: (env.KEEP_MAIN == 'true' && steps.existing.outputs.cache-hit != 'true') || steps.existing-seed.outputs.cache-hit != 'true'
         env:
           WARM_REVISION: ${{ github.sha }}
         shell: bash
         run: |
           set -euo pipefail
+          # setup-kmp may have restored the other entry. Both must come from one clean online seed.
+          rm -rf "$HOME/.gradle/caches/modules-2"
+          unset CODEX_SDK_MODULE_CACHE_RESTORED
           # Fail closed unless the entry starts from a clean home: no restored or
-          # other-key content may be saved under the exact main key.
+          # other-key content may be saved under either exact key.
           if [ -e "$HOME/.gradle/caches/modules-2" ]; then
             echo 'Gradle dependency cache is not clean before warming' >&2
             exit 1
@@ -95,8 +112,13 @@ jobs:
                   print(log.read_text(encoding='utf-8', errors='replace')[-16384:], flush=True)
           PY
           du -sh "$HOME/.gradle/caches/modules-2"
-      - if: steps.existing.outputs.cache-hit != 'true'
+      - if: env.KEEP_MAIN == 'true' && steps.existing.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.gradle/caches/modules-2
           key: ${{ steps.kmp.outputs.gradle-main-cache-key }}
+      - if: steps.existing-seed.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: ${{ steps.kmp.outputs.gradle-seed-cache-key }}

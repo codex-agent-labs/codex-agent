@@ -8,11 +8,12 @@ import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
+from ci.tests.shared_check import expand
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'ci'))
-PARENT = (ROOT / '.github/workflows/product-validation.yml').read_text()
+PARENT = expand((ROOT / '.github/workflows/product-validation.yml').read_text())
 CHILD = (ROOT / '.github/workflows/desktop-runtime-evidence.yml').read_text()
 SELECT = PARENT.split('      - id: retained-native-source-selection\n', 1)[1].split('      - id: retained-consumer-selection\n', 1)[0]
 NATIVE = CHILD.split('  retained-native-source:\n', 1)[1]

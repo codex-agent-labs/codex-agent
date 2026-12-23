@@ -47,7 +47,8 @@ def _context(reused: str) -> dict[str, object]:
     context: dict[str, object] = {f"inputs.{name}": False for name in _MODE_INPUTS}
     context["github.event_name"] = "merge_group" if reused == "true" else "pull_request"
     for key, value in (("validation_reused", reused), ("validation_reuse_kind", "retained" if reused == "true" else ""),
-                       ("event_authorized", "true"), ("remote_build_authorized", "true")):
+                       ("event_authorized", "true"), ("remote_build_authorized", "true"),
+                       ("product_work_authorized", "true")):
         context[f"needs.plan.outputs.{key}"] = value
     return context
 

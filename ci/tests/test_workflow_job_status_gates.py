@@ -352,7 +352,8 @@ jobs:
         self.assertEqual([], implicit_success_violations(fixed))
 
     def test_product_and_android_keep_every_gate_with_an_explicit_status_function(self) -> None:
-        text = (WORKFLOWS / "product-validation.yml").read_text(encoding="utf-8")
+        from ci.tests.shared_check import EXPANDED, expand  # The canary script loads this module without the ci package.
+        text = expand((WORKFLOWS / "product-validation.yml").read_text(encoding="utf-8"))
         jobs = _jobs(text)
         explicit = ("always()", "!cancelled()", "needs.workflow-lint.result == 'success'",
                     "needs.plan.result == 'success'")
@@ -372,7 +373,7 @@ jobs:
                 # Every clause stays conjunctive: a failed lint, plan or authorization still skips.
                 self.assertNotIn("||", condition)
                 self.assertTrue(condition.startswith(
-                    "!inputs.fullReuseAcceptanceOnly && (!inputs.runtimeRecoveryOnly && always() && !cancelled() && "
+                    EXPANDED + " && (!inputs.runtimeRecoveryOnly && always() && !cancelled() && "
                     "needs.workflow-lint.result == 'success' && needs.plan.result == 'success' && "))
                 for mode_name, mode in _MODES.items():
                     for event in _EVENTS:
@@ -386,7 +387,8 @@ jobs:
                             self.assertIs(False, _Evaluator(condition, context).evaluate(), (mode_name, event))
 
     def test_workflow_lint_still_owns_source_and_build_logic_results(self) -> None:
-        text = (WORKFLOWS / "product-validation.yml").read_text(encoding="utf-8")
+        from ci.tests.shared_check import expand  # The canary script loads this module without the ci package.
+        text = expand((WORKFLOWS / "product-validation.yml").read_text(encoding="utf-8"))
         jobs = _jobs(text)
         self.assertEqual(("plan", "recovery-controls", "workflow-source-checks", "workflow-build-logic"),
                          jobs["workflow-lint"]["needs"])
@@ -397,7 +399,8 @@ jobs:
         self.assertIn('test "$CHECKS_RESULT" = success', lint)
 
     def test_source_record_signs_only_after_a_fresh_successful_join(self) -> None:
-        text = (WORKFLOWS / "product-validation.yml").read_text(encoding="utf-8")
+        from ci.tests.shared_check import expand  # The canary script loads this module without the ci package.
+        text = expand((WORKFLOWS / "product-validation.yml").read_text(encoding="utf-8"))
         jobs = _jobs(text)
         checks, record = jobs["workflow-source-checks"], jobs["workflow-source-record"]
         self.assertEqual(("plan", "workflow-source-checks"), record["needs"])

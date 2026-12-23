@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from ci.tests.test_sdk_native_continuation import locator, needs_for
+from ci.tests.shared_check import expand
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/product-validation.yml"
@@ -21,7 +22,7 @@ class CorePackageWorkflowTest(unittest.TestCase):
         # Reusable workflows do not inherit the caller workflow's env block.
         name = "CODEX_AGENT_SDK_RUNTIME_VALIDATION_AUTHORIZATION"
         expected = "  " + name + ": ${{ vars." + name + " }}"
-        parent_env = WORKFLOW.read_text().split("\nenv:\n", 1)[1].split("\njobs:\n", 1)[0]
+        parent_env = expand(WORKFLOW.read_text()).split("\nenv:\n", 1)[1].split("\njobs:\n", 1)[0]
         self.assertIn(expected, parent_env.splitlines())
         for child in ("core-binary-validation", "core-package-validation", "core-validation",
                       "core-metadata-validation", "android-binary-validation", "android-package-validation",
@@ -39,7 +40,7 @@ class CorePackageWorkflowTest(unittest.TestCase):
             self.assertIsNotNone(found, name)
             return found[0]
 
-        parent = WORKFLOW.read_text()
+        parent = expand(WORKFLOW.read_text())
         plan = parent.split("  sdk-core-package-plan:\n", 1)[1].split("\n  sdk-core-package-wave:\n", 1)[0]
         worker, collect, result = (job(name) for name in (
             "sdk-core-package", "sdk-collect-12", "sdk-core-package-result"))

@@ -85,7 +85,8 @@ def _ordinary_context(event: str) -> dict[str, object]:
     context["github.event_name"] = event
     context["inputs.purpose"] = ""
     for key, value in (("validation_reused", "false"), ("validation_reuse_kind", ""),
-                       ("event_authorized", "true"), ("remote_build_authorized", "true")):
+                       ("event_authorized", "true"), ("remote_build_authorized", "true"),
+                       ("product_work_authorized", "true")):
         context[f"needs.plan.outputs.{key}"] = value
     return context
 

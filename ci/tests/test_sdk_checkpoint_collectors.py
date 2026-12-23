@@ -10,6 +10,7 @@ import product_reuse as products
 import sdk_workflow as workflow
 from products.inventory import canonical_json_bytes,sha256_bytes
 from ci.tests.test_sdk_checkpoint_core_consumer import SdkCheckpointCoreConsumerTest
+from ci.tests.shared_check import expand
 
 
 class CheckpointCollectorTest(unittest.TestCase):
@@ -243,7 +244,7 @@ class HistoricalCheckpointWaveWiringTest(unittest.TestCase):
         import tempfile
         import sdk_phase
         from products.registry import PHASE_INSTANCE_IDS, phase_instance_dependencies
-        source = (Path(__file__).resolve().parents[2]/".github/workflows/product-validation.yml").read_text()
+        source = expand((Path(__file__).resolve().parents[2]/".github/workflows/product-validation.yml").read_text())
         jobs = completed._checkpoint_workflow_jobs(source.encode())
         route = sdk_phase.CHECKPOINT_ROUTES["product-validation / sdk-collect-6"]
         self.assertEqual(("javascript-metadata", 6), (route.family, route.wave))
@@ -297,7 +298,7 @@ class NativeSubsetCheckpointWiringTest(unittest.TestCase):
     def test_only_exact_native_subsets_and_existing_javascript_route_choose_automatic_predecessor(self):
         import re
         root=Path(__file__).resolve().parents[2]
-        source=(root/'.github/workflows/product-validation.yml').read_text()
+        source=expand((root/'.github/workflows/product-validation.yml').read_text())
         jobs=completed._checkpoint_workflow_jobs(source.encode())
         def block(name):
             return re.search(r'^  '+re.escape(name)+r':\n.*?(?=^  [A-Za-z_][A-Za-z0-9_-]*:|\Z)',source,re.M|re.S).group()

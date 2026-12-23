@@ -5,6 +5,7 @@ import subprocess
 import unittest
 from ci.tests.test_reviewed_workflow_publication import publication
 from ci.tests.upload_retry_shape import collapse
+from ci.tests.shared_check import expand
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/runtime-phase10-maven.yml"
@@ -44,7 +45,7 @@ class RuntimePhase10MavenWorkflowTest(unittest.TestCase):
         self.assertIn("sidecarArtifactSha256:\n        value: ${{ jobs.sidecars.outputs.artifact_sha256 }}", source)
 
     def test_parent_pins_reviewed_child_and_gates_its_exact_upload(self):
-        parent = collapse(PARENT.read_text(encoding="utf-8"))
+        parent = collapse(expand(PARENT.read_text(encoding="utf-8")))
         job = parent.split("  runtime-phase10-maven:\n", 1)[1].split("\n  sdk-inputs:", 1)[0]
         self.assertIn(f"    uses: {publication.PROJECT}.github/workflows/"
                       f"{WORKFLOW.name}@{publication.PROTECTED_REF}\n", job)
@@ -68,7 +69,7 @@ class RuntimePhase10MavenWorkflowTest(unittest.TestCase):
         """Native-Contract-complete runs skip contract-phase10-pgp-authority, so
         runtime-phase10-maven cannot run; the gate must not require it then."""
         from test_workflow_job_status_gates import _Evaluator
-        parent = collapse(PARENT.read_text(encoding="utf-8"))
+        parent = collapse(expand(PARENT.read_text(encoding="utf-8")))
         gate = parent.split("  merge-gate:\n", 1)[1]
         needs = gate.split("    runs-on:", 1)[0]
         self.assertIn("contract-phase10-pgp-authority", needs)

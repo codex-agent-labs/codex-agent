@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+from ci.tests.shared_check import EXPANDED, expand
 from ci.tests.test_contract_attestation_workflow import workflow_job
 from ci.tests.test_runtime_aggregate_attestation_workflow import shell
 
@@ -144,7 +145,7 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         self.assertEqual(_without_reviewed(corrected), _without_reviewed(current))
 
     def test_runtime_recovery_stops_before_phase10_sdk_and_legacy_builds(self):
-        source = (HELPER.parents[3] / '.github/workflows/product-validation.yml').read_text()
+        source = expand((HELPER.parents[3] / '.github/workflows/product-validation.yml').read_text())
         for name in ('contract-phase10-pgp-authority', 'contract-phase10-maven',
                      'contract-phase10-output-record', 'runtime-phase10-maven',
                      'android', 'apple', 'sdk-native-wrappers', 'sdk-inputs',  # 9.5.1 retired 'product'
@@ -166,7 +167,7 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
                     self.assertTrue(condition.startswith(prefix), condition)
                     condition = condition.removeprefix(prefix)
                 else:
-                    wrapper = re.fullmatch(r"!inputs.fullReuseAcceptanceOnly && \(\s*(.*?)\s*\)", condition)
+                    wrapper = re.fullmatch(re.escape(EXPANDED) + r" && \(\s*(.*?)\s*\)", condition)
                     self.assertIsNotNone(wrapper, condition)
                     condition = wrapper[1]
                 if name == 'sdk-ios-binary-plan':

@@ -162,11 +162,60 @@ def token_for(url, fallback):
         return _cached[1]
 
 
+# A repeated attempt lists every finished job again with all its steps. GitHub answers 502 when building one
+# page takes about 10 s: 100 jobs took 2 s on attempt 1, 7 s on attempt 2 and never finished on attempt 3 of
+# run 51168491456, which failed Runtime signing after 14 minutes of identical retries. This lives here and
+# not in ci/reuse.py because that file is an input of 109 product phases.
+_JOB_LISTING = re.compile(r"(https://api\.github\.com/repos/[^/?]+/[^/?]+/actions/runs/[1-9][0-9]*"
+                          r"(?:/attempts/[1-9][0-9]*)?/jobs\?(?:filter=(?:latest|all)&)?)"
+                          r"per_page=(100|20)&page=([1-9][0-9]*)")
+_JOB_PAGE_PARTS = 5
+
+
+def live_json(url, token):
+    """``reuse.api_json``, reading a job page that GitHub cannot build in time in smaller parts."""
+    try:
+        return reuse.api_json(url, token)
+    except urllib.error.HTTPError as error:
+        match = _JOB_LISTING.fullmatch(url) if error.code in {500, 502, 504} else None
+        if match is None:
+            raise
+        error.close()
+    return _job_page_in_parts(match[1], int(match[2]), int(match[3]), token)
+
+
+def _job_page_in_parts(listing, size, page, token):
+    """The same job page joined from smaller pages.
+
+    The parts must agree on the total, have exactly the expected lengths and never repeat a job, so a
+    listing that changes between them is refused (as a retryable loss) instead of being joined.
+    """
+    part = size // _JOB_PAGE_PARTS
+    start, total, rows = (page - 1) * _JOB_PAGE_PARTS, None, []
+    for number in range(start + 1, start + 1 + _JOB_PAGE_PARTS):
+        value = live_json(f"{listing}per_page={part}&page={number}", token)
+        count, jobs = value.get("total_count"), value.get("jobs")
+        if (type(count) is not int or count < 0 or not isinstance(jobs, list)
+                or any(not isinstance(job, dict) or type(job.get("id")) is not int for job in jobs)):
+            raise ValueError("GitHub returned a malformed job listing part")
+        if total not in (None, count) or len(jobs) != min(part, max(0, count - (number - 1) * part)):
+            raise ConnectionError("GitHub job listing changed while it was read in parts")
+        total = count
+        rows.extend(jobs)
+        if number * part >= count:
+            break
+    if len({job["id"] for job in rows}) != len(rows):
+        raise ConnectionError("GitHub job listing changed while it was read in parts")
+    print(f"github-job-listing page={page} size={size} read in parts of {part}: {len(rows)} jobs",
+          file=sys.stderr, flush=True)
+    return {"total_count": total, "jobs": rows}
+
+
 def api_json(url, token):
     # D48: immutable historical reads come from the reuse-authority pins when the job provides them,
     # before any credential is chosen; everything else is read live.
     pinned = pinned_read(url)
-    return pinned if pinned is not None else reuse.api_json(url, token_for(url, token))
+    return pinned if pinned is not None else live_json(url, token_for(url, token))
 
 
 def paginated_items(url, key, token, *, request_json=None):

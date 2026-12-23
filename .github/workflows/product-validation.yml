@@ -1179,6 +1179,7 @@ jobs:
       merge_ready: ${{ steps.impact.outputs.merge_ready }}
       event_authorized: ${{ steps.event-authorization.outputs.authorized }}
       remote_build_authorized: ${{ steps.impact.outputs.remote_build_authorized }}
+      product_work_authorized: ${{ steps.event-authorization.outputs.authorized == 'true' && steps.impact.outputs.remote_build_authorized == 'true' && !inputs.fullReuseAcceptanceOnly }}
       remote_build_authorization_reason: ${{ steps.impact.outputs.remote_build_authorization_reason }}
       validation_commit: ${{ steps.impact.outputs.validation_commit }}
       validation_tree: ${{ steps.impact.outputs.validation_tree }}
@@ -1996,11 +1997,9 @@ jobs:
     name: contract-phase10-pgp-authority
     needs: [plan, contract-validation]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly &&
       always() && !cancelled() && github.event_name != 'workflow_dispatch' &&
-      needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.contract-validation.result == 'success' &&
       needs.contract-validation.outputs.contract_complete == 'true' &&
       needs.contract-validation.outputs.contract_attestation_result == 'success'
@@ -2027,11 +2026,9 @@ jobs:
     name: contract-phase10-maven
     needs: [plan, contract-validation, contract-phase10-pgp-authority]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly &&
       always() && !cancelled() && github.event_name != 'workflow_dispatch' &&
-      needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.contract-validation.result == 'success' &&
       needs.contract-validation.outputs.contract_complete == 'true' &&
       needs.contract-phase10-pgp-authority.result == 'success'
@@ -2053,11 +2050,9 @@ jobs:
     name: contract-phase10-output-record
     needs: [plan, contract-phase10-maven]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly &&
       always() && !cancelled() && github.event_name != 'workflow_dispatch' &&
-      needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.contract-phase10-maven.result == 'success'
       )
     uses: codex-agent-labs/codex-agent/.github/workflows/contract-phase10-output-record.yml@reuse-authority
@@ -2531,11 +2526,9 @@ jobs:
     name: runtime-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}
     needs: [plan, product-resume, runtime-linux-arm64-supervisor, contract-validation]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       !inputs.sdkRecoveryOnly &&
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.product-resume.result == 'success' &&
+      always() && needs.product-resume.result == 'success' &&
       needs.product-resume.outputs.runtime_workers_required == 'true' &&
       needs.product-resume.outputs.wave_failed != 'true'
       )
@@ -2762,11 +2755,9 @@ jobs:
     name: runtime-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}
     needs: [plan, runtime-collect-1, contract-validation]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       !inputs.sdkRecoveryOnly &&
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.runtime-collect-1.result == 'success' &&
+      always() && needs.runtime-collect-1.result == 'success' &&
       needs.runtime-collect-1.outputs.runtime_workers_required == 'true' &&
       needs.runtime-collect-1.outputs.wave_failed != 'true'
       )
@@ -2991,11 +2982,9 @@ jobs:
     name: runtime-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}
     needs: [plan, runtime-collect-2, contract-validation]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       !inputs.sdkRecoveryOnly &&
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.runtime-collect-2.result == 'success' &&
+      always() && needs.runtime-collect-2.result == 'success' &&
       needs.runtime-collect-2.outputs.runtime_workers_required == 'true' &&
       needs.runtime-collect-2.outputs.wave_failed != 'true'
       )
@@ -3220,11 +3209,9 @@ jobs:
     name: runtime-${{ matrix.component }}-${{ matrix.phase }}-${{ matrix.target }}
     needs: [plan, runtime-collect-3, contract-validation]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       !inputs.sdkRecoveryOnly &&
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.runtime-collect-3.result == 'success' &&
+      always() && needs.runtime-collect-3.result == 'success' &&
       needs.runtime-collect-3.outputs.runtime_workers_required == 'true' &&
       needs.runtime-collect-3.outputs.wave_failed != 'true'
       )
@@ -3450,13 +3437,11 @@ jobs:
     name: runtime-continuation
     needs: [plan, product-resume, runtime-workers-1, runtime-collect-1, runtime-workers-2, runtime-collect-2, runtime-workers-3, runtime-collect-3, runtime-workers-4, runtime-collect-4, contract-validation]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
         needs.plan.outputs.native_resume_full_reuse == 'true') &&
       needs.product-resume.outputs.native_sdk_direct != 'true' &&
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.product-resume.result == 'success' &&
+      always() && needs.product-resume.result == 'success' &&
       !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
       )
     runs-on: ubuntu-24.04
@@ -3654,11 +3639,9 @@ jobs:
     name: runtime-signing-prepare-${{ matrix.target }}
     needs: [workflow-lint, plan, runtime-continuation, contract-validation]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       (!inputs.sdkRecoveryOnly || inputs.runtimeAggregateRequalification) &&
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      github.event_name != 'workflow_dispatch' &&
+      always() && github.event_name != 'workflow_dispatch' &&
       needs.runtime-continuation.result == 'success' &&
       needs.runtime-continuation.outputs.aggregate_state != 'not-selected' &&
       needs.runtime-continuation.outputs.native_attestation_matrix != '{"include":[]}' &&
@@ -3776,11 +3759,9 @@ jobs:
     name: runtime-native-attestation-${{ matrix.target }}
     needs: [workflow-lint, plan, runtime-continuation, runtime-signing-prepare-native]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       (!inputs.sdkRecoveryOnly || inputs.runtimeAggregateRequalification) &&
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      github.event_name != 'workflow_dispatch' &&
+      always() && github.event_name != 'workflow_dispatch' &&
       needs.runtime-signing-prepare-native.result == 'success' &&
       needs.runtime-continuation.result == 'success' &&
       needs.runtime-continuation.outputs.aggregate_state != 'not-selected' &&
@@ -3928,12 +3909,10 @@ jobs:
     name: runtime-runtime-aggregate-metadata-aggregate
     needs: [plan, runtime-continuation, runtime-native-attestation, contract-validation]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       needs.plan.outputs.cut_runtime == 'false' &&
       (!inputs.sdkRecoveryOnly || inputs.runtimeAggregateRequalification) &&
       always() &&
-      needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.runtime-continuation.result == 'success' &&
       needs.runtime-continuation.outputs.aggregate_required == 'true' &&
       (needs.runtime-native-attestation.result == 'success' ||
@@ -4128,11 +4107,9 @@ jobs:
     name: runtime-collect-5
     needs: [plan, runtime-continuation, runtime-aggregate, contract-validation]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       (!inputs.sdkRecoveryOnly || inputs.runtimeAggregateRequalification) &&
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.runtime-continuation.result == 'success' &&
+      always() && needs.runtime-continuation.result == 'success' &&
       needs.runtime-continuation.outputs.aggregate_required == 'true'
       )
     runs-on: ubuntu-24.04
@@ -4212,11 +4189,9 @@ jobs:
     name: runtime-aggregate-continuation
     needs: [plan, product-resume, runtime-continuation, runtime-collect-5, contract-validation]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       needs.product-resume.outputs.native_sdk_direct != 'true' &&
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.runtime-continuation.result == 'success' &&
+      always() && needs.runtime-continuation.result == 'success' &&
       needs.runtime-continuation.outputs.aggregate_state != 'not-selected' &&
       !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
       )
@@ -4346,11 +4321,9 @@ jobs:
     name: runtime-signing-prepare-aggregate
     needs: [workflow-lint, plan, runtime-aggregate-continuation, contract-validation]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       (!inputs.sdkRecoveryOnly || inputs.runtimeAggregateRequalification) &&
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      github.event_name != 'workflow_dispatch' &&
+      always() && github.event_name != 'workflow_dispatch' &&
       needs.runtime-aggregate-continuation.result == 'success' &&
       needs.runtime-aggregate-continuation.outputs.aggregate_payload_complete == 'true' &&
       !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
@@ -4465,11 +4438,9 @@ jobs:
     name: runtime-aggregate-attestation
     needs: [workflow-lint, plan, runtime-continuation, runtime-native-attestation, runtime-aggregate-continuation, runtime-signing-prepare-aggregate]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       (!inputs.sdkRecoveryOnly || inputs.runtimeAggregateRequalification) &&
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      github.event_name != 'workflow_dispatch' &&
+      always() && github.event_name != 'workflow_dispatch' &&
       needs.runtime-aggregate-continuation.result == 'success' &&
       needs.runtime-aggregate-continuation.outputs.aggregate_payload_complete == 'true' &&
       needs.runtime-signing-prepare-aggregate.result == 'success' &&
@@ -4697,11 +4668,9 @@ jobs:
     name: runtime-phase10-maven
     needs: [plan, contract-phase10-pgp-authority, runtime-aggregate-attestation]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly &&
       always() && !cancelled() && github.event_name != 'workflow_dispatch' &&
-      needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.contract-phase10-pgp-authority.result == 'success' &&
       needs.runtime-aggregate-attestation.result == 'success'
       )
@@ -4721,11 +4690,9 @@ jobs:
     name: sdk-inputs
     needs: [workflow-lint, plan, product-resume, contract-validation, runtime-continuation, runtime-aggregate-continuation, runtime-aggregate-attestation]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       !inputs.runtimeRecoveryOnly &&
-      always() && !cancelled() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.workflow-lint.result == 'success' &&
+      always() && !cancelled() && needs.workflow-lint.result == 'success' &&
       ((needs.product-resume.result == 'success' && needs.product-resume.outputs.native_sdk_direct == 'true') ||
       (needs.runtime-continuation.result == 'success' &&
       needs.runtime-continuation.outputs.sdk_handoff_required == 'true' &&
@@ -4927,7 +4894,7 @@ jobs:
 
   android:
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (!inputs.runtimeRecoveryOnly && always() && !cancelled() && needs.workflow-lint.result == 'success' && needs.plan.result == 'success' && needs.plan.outputs.reviewed_android != 'true' && inputs.sdkRecoveryOnly != true && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' && needs.plan.outputs.lane_android == 'true')
+      needs.plan.outputs.product_work_authorized == 'true' && (!inputs.runtimeRecoveryOnly && always() && !cancelled() && needs.workflow-lint.result == 'success' && needs.plan.result == 'success' && needs.plan.outputs.reviewed_android != 'true' && inputs.sdkRecoveryOnly != true && needs.plan.outputs.validation_reused != 'true' && needs.plan.outputs.lane_android == 'true')
     needs: [workflow-lint, plan]
     runs-on: ubuntu-24.04
     outputs:
@@ -5015,10 +4982,8 @@ jobs:
 
   android-runtime-evidence:
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       always() &&
-      needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.plan.outputs.validation_reused != 'true' &&
       needs.plan.outputs.android_evidence_required == 'true' &&
       needs.plan.outputs.retained_android != 'true' &&
@@ -5044,10 +5009,9 @@ jobs:
 
   retained-native-source:
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (!inputs.runtimeRecoveryOnly && !inputs.toolingOnly &&
+      needs.plan.outputs.product_work_authorized == 'true' && (!inputs.runtimeRecoveryOnly && !inputs.toolingOnly &&
       (!inputs.sdkRecoveryOnly || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:retained-source-validation'))) &&
       always() && needs.workflow-lint.result == 'success' && needs.plan.result == 'success' &&
-      needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.plan.outputs.retained_native_source_matrix != '[]' &&
       needs.product-resume.result == 'success' && needs.product-resume.outputs.full_reuse == 'true')
     needs: [workflow-lint, plan, product-resume]
@@ -5066,11 +5030,9 @@ jobs:
 
   sdk-native-wrappers:
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       !inputs.runtimeRecoveryOnly && always() && !inputs.sdkRecoveryOnly &&
       needs.workflow-lint.result == 'success' && needs.plan.result == 'success' &&
-      needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.plan.outputs.validation_reused != 'true' &&
       needs.plan.outputs.native_wrappers == 'true'
       )
@@ -5084,10 +5046,9 @@ jobs:
 
   retained-apple-source:
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (!inputs.runtimeRecoveryOnly && !inputs.toolingOnly &&
+      needs.plan.outputs.product_work_authorized == 'true' && (!inputs.runtimeRecoveryOnly && !inputs.toolingOnly &&
       (!inputs.sdkRecoveryOnly || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:retained-source-validation'))) &&
       always() && needs.workflow-lint.result == 'success' && needs.plan.result == 'success' &&
-      needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.plan.outputs.retained_apple_source_miss == 'true' &&
       needs.product-resume.result == 'success' && needs.product-resume.outputs.full_reuse == 'true')
     needs: [workflow-lint, plan, product-resume]
@@ -5105,9 +5066,8 @@ jobs:
 
   retained-apple-package:
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (!inputs.runtimeRecoveryOnly && !inputs.toolingOnly && !inputs.sdkRecoveryOnly &&
+      needs.plan.outputs.product_work_authorized == 'true' && (!inputs.runtimeRecoveryOnly && !inputs.toolingOnly && !inputs.sdkRecoveryOnly &&
       always() && needs.workflow-lint.result == 'success' && needs.plan.result == 'success' &&
-      needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.plan.outputs.retained_apple == 'true' && needs.plan.outputs.retained_apple_package == 'true' &&
       needs.plan.outputs.retained_apple_reviewed == 'true' &&
       needs.product-resume.result == 'success' && needs.product-resume.outputs.full_reuse == 'true')
@@ -5126,10 +5086,9 @@ jobs:
 
   apple:
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       !inputs.runtimeRecoveryOnly &&
-      always() && needs.workflow-lint.result == 'success' && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' &&
+      always() && needs.workflow-lint.result == 'success' && needs.plan.outputs.validation_reused != 'true' &&
       ((!inputs.sdkRecoveryOnly && needs.plan.outputs.any_apple == 'true') ||
        (inputs.sdkRecoveryOnly && needs.runtime-continuation.result == 'success' &&
         needs.sdk-ios-binary-plan.result == 'success' && needs.sdk-ios-binary-plan.outputs.sdk_workers_required == 'true'))
@@ -5150,7 +5109,7 @@ jobs:
 
   consumers:
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (needs.plan.outputs.retained_consumers != 'true' && always() && !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' && needs.plan.outputs.consumer_matrix != '[]' && (needs.plan.outputs.retained_android != 'true' || needs.product-resume.result == 'success') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned'))
+      needs.plan.outputs.product_work_authorized == 'true' && (needs.plan.outputs.retained_consumers != 'true' && always() && !inputs.runtimeRecoveryOnly && !inputs.sdkRecoveryOnly && needs.plan.outputs.validation_reused != 'true' && needs.plan.outputs.consumer_matrix != '[]' && (needs.plan.outputs.retained_android != 'true' || needs.product-resume.result == 'success') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned'))
     needs: [workflow-lint, plan, android, android-runtime-evidence, apple, product-resume]
     uses: ./.github/workflows/sdk-consumer-validation.yml
     with:
@@ -5188,14 +5147,13 @@ jobs:
   sdk-ios-binary-plan:
     needs: [plan, product-resume, contract-validation]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
         needs.plan.outputs.native_resume_full_reuse == 'true') &&
       !inputs.runtimeRecoveryOnly &&
       needs.product-resume.outputs.native_sdk_direct != 'true' &&
       always() &&
-      needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' && needs.product-resume.result == 'success'
+      needs.product-resume.result == 'success'
       )
     runs-on: ubuntu-24.04
     outputs:
@@ -5414,11 +5372,9 @@ jobs:
   sdk-plan:
     needs: [workflow-lint, plan, product-resume, contract-validation, runtime-continuation, runtime-aggregate-continuation, runtime-aggregate-attestation, sdk-ios-binary-plan, sdk-collect-3]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       !inputs.runtimeRecoveryOnly &&
-      always() && !cancelled() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.workflow-lint.result == 'success' &&
+      always() && !cancelled() && needs.workflow-lint.result == 'success' &&
       ((needs.product-resume.result == 'success' && needs.product-resume.outputs.native_sdk_direct == 'true') ||
       (needs.runtime-continuation.result == 'success' &&
       needs.runtime-continuation.outputs.sdk_handoff_required == 'true' &&
@@ -5534,9 +5490,8 @@ jobs:
   sdk-family-decision:
     needs: [plan, sdk-plan]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       always() && !cancelled() && !inputs.runtimeRecoveryOnly && needs.plan.result == 'success' &&
-      needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-plan.result == 'success' && needs.sdk-plan.outputs.artifact_id != ''
       )
     permissions: {}
@@ -5819,15 +5774,13 @@ jobs:
     name: sdk-javascript-${{ matrix.phase }}-node
     needs: [plan, sdk-family-decision, sdk-plan, sdk-inputs]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       always() && !cancelled() &&
       needs.plan.outputs.cut_js == 'false' &&
       needs.plan.result == 'success' &&
       needs.sdk-family-decision.result == 'success' &&
       needs.sdk-plan.result == 'success' &&
       needs.sdk-inputs.result == 'success' &&
-      needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-plan.outputs.sdk_workers_required == 'true'
       )
     strategy:
@@ -5982,15 +5935,13 @@ jobs:
     name: sdk-javascript-${{ matrix.phase }}-node
     needs: [plan, sdk-plan, sdk-collect-1, sdk-inputs]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       always() && !cancelled() &&
       needs.sdk-plan.outputs.after_export == 'advance' &&
       needs.plan.result == 'success' &&
       needs.sdk-plan.result == 'success' &&
       needs.sdk-inputs.result == 'success' &&
       needs.sdk-collect-1.result == 'success' &&
-      needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-collect-1.outputs.wave_failed == 'false' &&
       needs.sdk-collect-1.outputs.sdk_workers_required == 'true'
       )
@@ -6136,12 +6087,10 @@ jobs:
 
   sdk-javascript:
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       !inputs.runtimeRecoveryOnly &&
       always() && (needs.sdk-plan.result != 'success' || needs.sdk-family-decision.result == 'success') &&
-      needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.runtime-continuation.result == 'success'
+      needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.runtime-continuation.result == 'success'
       )
     needs: [plan, sdk-family-decision, runtime-continuation, sdk-plan, sdk-collect-1, sdk-collect-2]
     runs-on: ubuntu-24.04
@@ -6258,13 +6207,11 @@ jobs:
     name: sdk-csharp-binary-plan
     needs: [plan, sdk-family-decision, sdk-family-join, sdk-plan, sdk-javascript-metadata-result]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       always() && needs.sdk-family-decision.result == 'success' &&
       (needs.sdk-family-decision.outputs.mode == 'serial' ||
        needs.sdk-family-decision.outputs.mode == 'parallel' && needs.sdk-family-join.result == 'success') &&
-      needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-javascript-metadata-result.result == 'success' &&
+      needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.sdk-javascript-metadata-result.result == 'success' &&
       needs.sdk-javascript-metadata-result.outputs.artifact_id != '' &&
       needs.sdk-plan.result == 'success'
       )
@@ -6323,9 +6270,8 @@ jobs:
     name: sdk-csharp-binary-${{ matrix.target }}
     needs: [plan, sdk-plan, sdk-inputs, sdk-family-decision, sdk-family-join]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       always() && !cancelled() && needs.plan.result == 'success' &&
-      needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
       needs.sdk-family-decision.result == 'success' && needs.sdk-family-decision.outputs.mode == 'parallel' &&
       needs.sdk-family-join.result == 'success' && needs.sdk-family-join.outputs.native_required == 'true'
@@ -6401,10 +6347,8 @@ jobs:
     name: sdk-csharp-binary-${{ matrix.target }}
     needs: [plan, sdk-family-decision, sdk-plan, sdk-javascript-metadata-result, sdk-csharp-binary-plan, sdk-inputs]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       always() && needs.sdk-family-decision.result == 'success' && needs.sdk-family-decision.outputs.mode == 'serial' &&
-      needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-csharp-binary-plan.result == 'success' &&
       needs.sdk-csharp-binary-plan.outputs.sdk_workers_required == 'true' &&
       needs.sdk-inputs.result == 'success' &&
@@ -6557,13 +6501,12 @@ jobs:
     name: sdk-csharp-binary-result
     needs: [plan, sdk-family-decision, sdk-family-join, sdk-csharp-binary-early, sdk-plan, sdk-javascript-metadata-result, sdk-csharp-binary-plan, sdk-csharp-binary, sdk-collect-19]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       needs.sdk-plan.outputs.after_export != 'stop' &&
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
         needs.plan.outputs.native_resume_full_reuse == 'true') &&
       !inputs.runtimeRecoveryOnly &&
-      always() && !cancelled() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true'
+      always() && !cancelled() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.validation_reused != 'true'
       )
     runs-on: ubuntu-24.04
     outputs:
@@ -6610,10 +6553,8 @@ jobs:
   sdk-native-plan:
     needs: [plan, sdk-plan, sdk-csharp-binary-result]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-csharp-binary-result.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.sdk-csharp-binary-result.result == 'success' &&
       needs.sdk-csharp-binary-result.outputs.artifact_id != '' &&
       needs.sdk-plan.result == 'success'
       )
@@ -6665,10 +6606,8 @@ jobs:
     name: sdk-native-prepare
     needs: [plan, sdk-plan, sdk-csharp-binary-result, sdk-native-plan, sdk-inputs]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-native-plan.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-native-plan.result == 'success' &&
       needs.sdk-native-plan.outputs.preparation_required == 'true' &&
       !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
       )
@@ -6752,10 +6691,8 @@ jobs:
     name: sdk-${{ matrix.component }}-package-desktop
     needs: [plan, sdk-plan, sdk-csharp-binary-result, sdk-native-plan, sdk-native-prepare, sdk-inputs]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-native-plan.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-native-plan.result == 'success' &&
       needs.sdk-native-prepare.result == 'success' &&
       needs.sdk-native-plan.outputs.sdk_workers_required == 'true' &&
       !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
@@ -6916,7 +6853,7 @@ jobs:
   sdk-checkpoint-4:
     needs: [plan, sdk-collect-4]
     if: >-
-      always() && !cancelled() && !inputs.fullReuseAcceptanceOnly && (inputs.sdkCheckpoints && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' && needs.sdk-collect-4.result == 'success')
+      always() && !cancelled() && needs.plan.outputs.product_work_authorized == 'true' && (inputs.sdkCheckpoints && needs.sdk-collect-4.result == 'success')
     permissions:
       contents: read
       actions: read
@@ -6932,13 +6869,12 @@ jobs:
 
   sdk-native-packages:
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       needs.sdk-plan.outputs.after_export != 'stop' &&
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
         needs.plan.outputs.native_resume_full_reuse == 'true') &&
       !inputs.runtimeRecoveryOnly &&
-      always() && !cancelled() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true'
+      always() && !cancelled() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.validation_reused != 'true'
       )
     needs: [plan, sdk-plan, sdk-csharp-binary-result, sdk-native-plan, sdk-native-workers, sdk-collect-4, sdk-native-prepare]
     runs-on: ubuntu-24.04
@@ -6986,13 +6922,11 @@ jobs:
   sdk-ios-package-plan:
     needs: [plan, sdk-family-decision, sdk-family-join, sdk-plan, sdk-native-packages]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       always() && needs.sdk-family-decision.result == 'success' &&
       (needs.sdk-family-decision.outputs.mode == 'serial' ||
        needs.sdk-family-decision.outputs.mode == 'parallel' && needs.sdk-family-join.result == 'success') &&
-      needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-native-packages.result == 'success' &&
+      needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.sdk-native-packages.result == 'success' &&
       needs.sdk-native-packages.outputs.artifact_id != '' &&
       needs.sdk-plan.result == 'success'
       )
@@ -7051,9 +6985,8 @@ jobs:
     name: sdk-sdk-ios-package-${{ matrix.target }}
     needs: [plan, sdk-plan, sdk-inputs, sdk-family-decision, sdk-family-join]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       always() && !cancelled() && needs.plan.result == 'success' &&
-      needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
       needs.sdk-family-decision.result == 'success' && needs.sdk-family-decision.outputs.mode == 'parallel' &&
       needs.sdk-family-join.result == 'success' && needs.sdk-family-join.outputs.ios_required == 'true'
@@ -7134,10 +7067,8 @@ jobs:
     name: sdk-sdk-ios-package-${{ matrix.target }}
     needs: [plan, sdk-family-decision, sdk-plan, sdk-native-packages, sdk-ios-package-plan, sdk-inputs]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       always() && needs.sdk-family-decision.result == 'success' && needs.sdk-family-decision.outputs.mode == 'serial' &&
-      needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-ios-package-plan.result == 'success' &&
       needs.sdk-ios-package-plan.outputs.sdk_workers_required == 'true' &&
       !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
@@ -7218,10 +7149,8 @@ jobs:
     name: sdk-collect-5
     needs: [plan, sdk-family-decision, sdk-ios-package-early, sdk-plan, sdk-native-packages, sdk-ios-package-plan, sdk-ios-package]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-native-packages.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-native-packages.result == 'success' &&
       needs.sdk-ios-package-plan.result == 'success' &&
       needs.sdk-ios-package-plan.outputs.sdk_workers_required == 'true'
       )
@@ -7349,13 +7278,12 @@ jobs:
 
   sdk-ios-packages:
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       needs.sdk-plan.outputs.after_export != 'stop' &&
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
         needs.plan.outputs.native_resume_full_reuse == 'true') &&
       !inputs.runtimeRecoveryOnly &&
-      always() && !cancelled() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true'
+      always() && !cancelled() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.validation_reused != 'true'
       )
     needs: [plan, sdk-family-decision, sdk-family-join, sdk-ios-package-early, sdk-plan, sdk-native-packages, sdk-ios-package-plan, sdk-ios-package, sdk-collect-5]
     runs-on: ubuntu-24.04
@@ -7422,10 +7350,8 @@ jobs:
   sdk-javascript-metadata-plan:
     needs: [plan, sdk-plan, sdk-javascript]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-javascript.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.sdk-javascript.result == 'success' &&
       needs.sdk-javascript.outputs.artifact_id != '' &&
       needs.sdk-plan.result == 'success'
       )
@@ -7472,10 +7398,8 @@ jobs:
     name: sdk-javascript-metadata-node
     needs: [plan, sdk-plan, sdk-javascript, sdk-javascript-metadata-plan, sdk-inputs]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-javascript-metadata-plan.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-javascript-metadata-plan.result == 'success' &&
       needs.sdk-javascript-metadata-plan.outputs.sdk_workers_required == 'true' &&
       !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
       )
@@ -7549,10 +7473,8 @@ jobs:
     name: sdk-collect-6
     needs: [plan, sdk-plan, sdk-javascript, sdk-javascript-metadata-plan, sdk-javascript-metadata]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-javascript.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-javascript.result == 'success' &&
       needs.sdk-javascript-metadata-plan.result == 'success' &&
       needs.sdk-javascript-metadata-plan.outputs.sdk_workers_required == 'true'
       )
@@ -7631,7 +7553,7 @@ jobs:
   sdk-checkpoint-6:
     needs: [plan, sdk-collect-6]
     if: >-
-      always() && !cancelled() && !inputs.fullReuseAcceptanceOnly && (inputs.sdkCheckpoints && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' && needs.sdk-collect-6.result == 'success')
+      always() && !cancelled() && needs.plan.outputs.product_work_authorized == 'true' && (inputs.sdkCheckpoints && needs.sdk-collect-6.result == 'success')
     permissions:
       contents: read
       actions: read
@@ -7647,13 +7569,12 @@ jobs:
 
   sdk-javascript-metadata-result:
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       needs.sdk-plan.outputs.after_export != 'stop' &&
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
         needs.plan.outputs.native_resume_full_reuse == 'true') &&
       !inputs.runtimeRecoveryOnly &&
-      always() && !cancelled() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true'
+      always() && !cancelled() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.validation_reused != 'true'
       )
     needs: [plan, sdk-plan, sdk-javascript, sdk-javascript-metadata-plan, sdk-javascript-metadata, sdk-collect-6]
     runs-on: ubuntu-24.04
@@ -7703,10 +7624,8 @@ jobs:
     environment: product-read
     needs: [plan, sdk-plan, sdk-ios-packages, sdk-native-prepare, sdk-inputs]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-ios-packages.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-ios-packages.result == 'success' &&
       needs.sdk-ios-packages.outputs.sdk_workers_required == 'true' &&
       needs.sdk-native-prepare.result == 'success' &&
       !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
@@ -8003,9 +7922,8 @@ jobs:
     environment: product-read
     needs: [plan, sdk-plan, sdk-ios-packages, sdk-native-validation, sdk-native-validation-retry-1, sdk-native-validation-retry-2]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.plan.outputs.validation_reused != 'true' &&
       needs.sdk-ios-packages.result == 'success' &&
       needs.sdk-ios-packages.outputs.sdk_workers_required == 'true'
       )
@@ -8087,7 +8005,7 @@ jobs:
   sdk-checkpoint-7:
     needs: [plan, sdk-collect-7]
     if: >-
-      always() && !cancelled() && !inputs.fullReuseAcceptanceOnly && (inputs.sdkCheckpoints && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' && needs.plan.outputs.remote_build_authorized == 'true' && needs.sdk-collect-7.result == 'success')
+      always() && !cancelled() && needs.plan.outputs.product_work_authorized == 'true' && (inputs.sdkCheckpoints && needs.plan.outputs.validation_reused != 'true' && needs.sdk-collect-7.result == 'success')
     permissions:
       contents: read
       actions: read
@@ -8103,13 +8021,12 @@ jobs:
 
   sdk-native-validation-result:
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       needs.sdk-plan.outputs.after_export != 'stop' &&
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
         needs.plan.outputs.native_resume_full_reuse == 'true') &&
       !inputs.runtimeRecoveryOnly &&
-      always() && !cancelled() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true'
+      always() && !cancelled() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.validation_reused != 'true'
       )
     needs: [plan, sdk-plan, sdk-ios-packages, sdk-native-validation, sdk-collect-7, sdk-native-validation-retry-1, sdk-native-validation-retry-2]
     runs-on: ubuntu-24.04
@@ -8157,10 +8074,8 @@ jobs:
   sdk-native-metadata-plan:
     needs: [plan, sdk-plan, sdk-native-validation-result]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-native-validation-result.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-plan.outputs.ios_validation_direct != 'true' && needs.sdk-native-validation-result.result == 'success' &&
       needs.sdk-native-validation-result.outputs.artifact_id != '' &&
       needs.sdk-plan.result == 'success'
       )
@@ -8207,10 +8122,8 @@ jobs:
     name: sdk-${{ matrix.component }}-metadata-${{ matrix.target }}
     needs: [plan, sdk-plan, sdk-native-validation-result, sdk-native-metadata-plan, sdk-native-prepare, sdk-inputs]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-native-metadata-plan.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-native-metadata-plan.result == 'success' &&
       needs.sdk-native-metadata-plan.outputs.sdk_workers_required == 'true' &&
       needs.sdk-native-prepare.result == 'success' &&
       !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
@@ -8296,10 +8209,8 @@ jobs:
     name: sdk-collect-8
     needs: [plan, sdk-plan, sdk-native-validation-result, sdk-native-metadata-plan, sdk-native-metadata]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-native-validation-result.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-native-validation-result.result == 'success' &&
       needs.sdk-native-metadata-plan.result == 'success' &&
       needs.sdk-native-metadata-plan.outputs.sdk_workers_required == 'true'
       )
@@ -8378,7 +8289,7 @@ jobs:
   sdk-checkpoint-8:
     needs: [plan, sdk-collect-8]
     if: >-
-      always() && !cancelled() && !inputs.fullReuseAcceptanceOnly && (inputs.sdkCheckpoints && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' && needs.sdk-collect-8.result == 'success')
+      always() && !cancelled() && needs.plan.outputs.product_work_authorized == 'true' && (inputs.sdkCheckpoints && needs.sdk-collect-8.result == 'success')
     permissions:
       contents: read
       actions: read
@@ -8394,13 +8305,12 @@ jobs:
 
   sdk-native-result:
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       needs.sdk-plan.outputs.after_export != 'stop' &&
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
         needs.plan.outputs.native_resume_full_reuse == 'true') &&
       !inputs.runtimeRecoveryOnly &&
-      always() && !cancelled() && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true'
+      always() && !cancelled() && needs.plan.outputs.validation_reused != 'true'
       )
     needs: [plan, sdk-native-validation-result, sdk-native-metadata-plan, sdk-native-metadata, sdk-collect-8, sdk-plan, sdk-javascript, sdk-javascript-metadata-result, sdk-csharp-binary-result, sdk-native-packages, sdk-ios-packages]
     runs-on: ubuntu-24.04
@@ -8468,10 +8378,8 @@ jobs:
     name: ${{ needs.plan.outputs.native_ios_worker_ready == 'true' && 'sdk-ios-validation-ordinary-inactive' || format('sdk-sdk-ios-validation-{0}', matrix.target) }}
     needs: [plan, sdk-plan, sdk-native-result]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.native_ios_worker_ready != 'true' && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-plan.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.plan.outputs.native_ios_worker_ready != 'true' && needs.sdk-plan.result == 'success' &&
       needs.sdk-native-result.result == 'success' &&
       needs.sdk-native-result.outputs.sdk_workers_required == 'true'
       )
@@ -8679,10 +8587,9 @@ jobs:
     name: ${{ needs.plan.outputs.native_ios_worker_ready == 'true' && format('sdk-sdk-ios-validation-{0}', matrix.target) || 'sdk-ios-validation-native-inactive' }}
     needs: [plan, workflow-lint]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       always() && !cancelled() && needs.plan.result == 'success' &&
       needs.workflow-lint.result == 'success' &&
-      needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.plan.outputs.validation_reused != 'true' && github.event_name != 'workflow_dispatch' &&
       needs.plan.outputs.native_ios_worker_ready == 'true'
       )
@@ -8705,9 +8612,8 @@ jobs:
   sdk-ios-validation-outcome:
     needs: [plan, sdk-native-result, sdk-ios-validation, sdk-ios-validation-native, sdk-ios-validation-retry-1, sdk-ios-validation-retry-2]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.plan.outputs.validation_reused != 'true' &&
       needs.sdk-native-result.result == 'success' &&
       needs.sdk-native-result.outputs.sdk_workers_required == 'true'
       )
@@ -8788,10 +8694,8 @@ jobs:
     name: sdk-apple-signing-prepare-${{ matrix.target }}
     needs: [plan, sdk-plan, sdk-native-result, sdk-ios-validation, sdk-ios-validation-native, sdk-ios-validation-outcome]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      github.event_name != 'workflow_dispatch' && needs.sdk-plan.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && github.event_name != 'workflow_dispatch' && needs.sdk-plan.result == 'success' &&
       (needs.sdk-ios-validation.result == 'success' || needs.sdk-ios-validation-native.result == 'success' || needs.sdk-ios-validation-outcome.result == 'success') &&
       needs.sdk-ios-validation-outcome.outputs.all_failed != 'true' &&
       needs.sdk-ios-validation-outcome.result == 'success' &&
@@ -8866,9 +8770,8 @@ jobs:
     name: sdk-apple-validation-attestation-${{ matrix.target }}
     needs: [workflow-lint, plan, sdk-native-result, sdk-ios-validation, sdk-ios-validation-native, sdk-ios-validation-outcome, sdk-apple-signing-prepare]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.plan.outputs.validation_reused != 'true' &&
       github.event_name != 'workflow_dispatch' && needs.workflow-lint.result == 'success' &&
       (needs.sdk-ios-validation.result == 'success' || needs.sdk-ios-validation-native.result == 'success' || needs.sdk-ios-validation-outcome.result == 'success') &&
       needs.sdk-ios-validation-outcome.outputs.all_failed != 'true' &&
@@ -8954,10 +8857,8 @@ jobs:
   sdk-collect-9:
     needs: [plan, sdk-plan, sdk-native-result, sdk-ios-validation, sdk-ios-validation-native, sdk-ios-validation-outcome, sdk-apple-signing-prepare, sdk-apple-validation-attestation, sdk-ios-validation-retry-1, sdk-ios-validation-retry-2]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-plan.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-plan.result == 'success' &&
       (needs.sdk-ios-validation.result == 'success' || needs.sdk-ios-validation-native.result == 'success' || needs.sdk-ios-validation-outcome.result == 'success') &&
       needs.sdk-ios-validation-outcome.result == 'success' &&
       needs.sdk-ios-validation-outcome.outputs.all_failed != 'true' &&
@@ -9044,13 +8945,12 @@ jobs:
   sdk-ios-validation-result:
     needs: [plan, sdk-native-result, sdk-ios-validation, sdk-ios-validation-native, sdk-ios-validation-outcome, sdk-apple-signing-prepare, sdk-apple-validation-attestation, sdk-collect-9, sdk-ios-validation-retry-1, sdk-ios-validation-retry-2]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       needs.sdk-native-result.result != 'skipped' &&
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
         needs.plan.outputs.native_resume_full_reuse == 'true') &&
       !inputs.runtimeRecoveryOnly &&
-      always() && !cancelled() && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true'
+      always() && !cancelled() && needs.plan.outputs.validation_reused != 'true'
       )
     runs-on: ubuntu-24.04
     outputs:
@@ -9097,10 +8997,8 @@ jobs:
   sdk-ios-metadata-plan:
     needs: [plan, sdk-plan, sdk-ios-validation-result]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-ios-validation-result.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-ios-validation-result.result == 'success' &&
       needs.sdk-ios-validation-result.outputs.artifact_id != '' && needs.sdk-plan.result == 'success'
       )
     runs-on: ubuntu-24.04
@@ -9145,7 +9043,7 @@ jobs:
   sdk-checkpoint-9:
     needs: [plan, sdk-collect-9]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (always() && !cancelled() && inputs.sdkCheckpoints && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.remote_build_authorized == 'true' && needs.sdk-collect-9.result == 'success')
+      needs.plan.outputs.product_work_authorized == 'true' && (always() && !cancelled() && inputs.sdkCheckpoints && needs.sdk-collect-9.result == 'success')
     permissions:
       contents: read
       actions: read
@@ -9162,10 +9060,8 @@ jobs:
     name: sdk-sdk-ios-metadata-${{ matrix.target }}
     needs: [plan, sdk-plan, sdk-ios-validation-result, sdk-ios-metadata-plan, sdk-checkpoint-9]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-ios-validation-result.result == 'success' && needs.sdk-plan.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-ios-validation-result.result == 'success' && needs.sdk-plan.result == 'success' &&
       needs.sdk-ios-metadata-plan.result == 'success' &&
       needs.sdk-ios-metadata-plan.outputs.sdk_workers_required == 'true' &&
       (!inputs.sdkCheckpoints || needs.sdk-checkpoint-9.result == 'skipped' ||
@@ -9354,10 +9250,8 @@ jobs:
   sdk-collect-10:
     needs: [plan, sdk-plan, sdk-ios-validation-result, sdk-ios-metadata-plan, sdk-ios-metadata, sdk-checkpoint-9, sdk-ios-metadata-retry-1, sdk-ios-metadata-retry-2]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-ios-validation-result.result == 'success' && needs.sdk-plan.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-ios-validation-result.result == 'success' && needs.sdk-plan.result == 'success' &&
       needs.sdk-ios-metadata-plan.result == 'success' &&
       needs.sdk-ios-metadata-plan.outputs.sdk_workers_required == 'true'
       )
@@ -9444,9 +9338,8 @@ jobs:
   sdk-checkpoint-10:
     needs: [plan, sdk-collect-10, sdk-checkpoint-9]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && inputs.sdkCheckpoints && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' && needs.sdk-collect-10.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && inputs.sdkCheckpoints && needs.sdk-collect-10.result == 'success' &&
       (needs.sdk-checkpoint-9.result == 'skipped' ||
        (needs.sdk-checkpoint-9.result == 'success' && needs.sdk-checkpoint-9.outputs.checkpoint != ''))
       )
@@ -9466,13 +9359,12 @@ jobs:
   sdk-ios-metadata-result:
     needs: [plan, sdk-ios-validation-result, sdk-ios-metadata-plan, sdk-ios-metadata, sdk-collect-10, sdk-ios-metadata-retry-1, sdk-ios-metadata-retry-2]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       needs.sdk-ios-validation-result.result != 'skipped' &&
       !(inputs.sdkRecoveryOnly && needs.plan.outputs.native_resume_ready == 'true' &&
         needs.plan.outputs.native_resume_full_reuse == 'true') &&
       !inputs.runtimeRecoveryOnly &&
-      always() && !cancelled() && needs.plan.outputs.event_authorized == 'true' && needs.plan.outputs.validation_reused != 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true'
+      always() && !cancelled() && needs.plan.outputs.validation_reused != 'true'
       )
     runs-on: ubuntu-24.04
     outputs:
@@ -9519,10 +9411,8 @@ jobs:
   sdk-core-binary-wave:
     needs: [plan, sdk-plan, sdk-ios-metadata-result, sdk-checkpoint-10]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-plan.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-plan.result == 'success' &&
       needs.sdk-ios-metadata-result.result == 'success' &&
       needs.sdk-ios-metadata-result.outputs.artifact_id != '' &&
       (!inputs.sdkCheckpoints || needs.sdk-checkpoint-10.result == 'skipped' ||
@@ -9549,10 +9439,8 @@ jobs:
   sdk-core-package-plan:
     needs: [plan, sdk-plan, sdk-core-binary-wave]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      (needs.sdk-core-binary-wave.result == 'success' || (needs.sdk-core-binary-wave.result == 'cancelled' || needs.sdk-core-binary-wave.result == 'abandoned') && needs.sdk-core-binary-wave.outputs.artifact_id != '') &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && (needs.sdk-core-binary-wave.result == 'success' || (needs.sdk-core-binary-wave.result == 'cancelled' || needs.sdk-core-binary-wave.result == 'abandoned') && needs.sdk-core-binary-wave.outputs.artifact_id != '') &&
       needs.sdk-core-binary-wave.outputs.artifact_id != '' && needs.sdk-plan.result == 'success'
       )
     runs-on: ubuntu-24.04
@@ -9597,10 +9485,8 @@ jobs:
   sdk-core-package-wave:
     needs: [plan, sdk-plan, sdk-inputs, sdk-core-binary-wave, sdk-core-package-plan]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
       (needs.sdk-core-binary-wave.result == 'success' || (needs.sdk-core-binary-wave.result == 'cancelled' || needs.sdk-core-binary-wave.result == 'abandoned') && needs.sdk-core-binary-wave.outputs.artifact_id != '') &&
       needs.sdk-core-binary-wave.outputs.artifact_id != '' &&
       needs.sdk-core-package-plan.result == 'success'
@@ -9620,10 +9506,8 @@ jobs:
   sdk-core-validation-wave:
     needs: [plan, sdk-plan, sdk-inputs, sdk-core-package-wave]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
       needs.sdk-core-package-wave.result == 'success' &&
       needs.sdk-core-package-wave.outputs.artifact_id != ''
       )
@@ -9640,10 +9524,8 @@ jobs:
   sdk-core-metadata-wave:
     needs: [plan, sdk-plan, sdk-inputs, sdk-core-validation-wave]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
       (needs.sdk-core-validation-wave.result == 'success' || (needs.sdk-core-validation-wave.result == 'cancelled' || needs.sdk-core-validation-wave.result == 'abandoned') && needs.sdk-core-validation-wave.outputs.artifact_id != '') &&
       needs.sdk-core-validation-wave.outputs.artifact_id != ''
       )
@@ -9654,7 +9536,7 @@ jobs:
       attestations: write
     uses: ./.github/workflows/sdk-core-metadata-validation.yml
     with:
-      sdkCheckpoints: ${{ inputs.sdkCheckpoints && github.head_ref != 'phase95/6-products' && vars.SDK_CHECKPOINT_14_ENABLED == 'true' }}
+      sdkCheckpoints: ${{ inputs.sdkCheckpoints && !startsWith(github.head_ref, 'phase95/6-products') && vars.SDK_CHECKPOINT_14_ENABLED == 'true' }}
       planOutputs: ${{ toJSON(needs.plan.outputs) }}
       sdkPlan: ${{ toJSON(needs.sdk-plan) }}
       sdkInputs: ${{ toJSON(needs.sdk-inputs) }}
@@ -9668,13 +9550,11 @@ jobs:
   sdk-android-binary-result:
     needs: [plan, sdk-plan, sdk-inputs, sdk-core-validation-wave, sdk-core-metadata-wave]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
       (needs.sdk-core-validation-wave.result == 'success' || (needs.sdk-core-validation-wave.result == 'cancelled' || needs.sdk-core-validation-wave.result == 'abandoned') && needs.sdk-core-validation-wave.outputs.artifact_id != '') &&
       needs.sdk-core-metadata-wave.result == 'success' &&
-      (github.head_ref != 'phase95/6-products' || needs.sdk-core-metadata-wave.outputs.android_route == 'retained') &&
+      (!startsWith(github.head_ref, 'phase95/6-products') || needs.sdk-core-metadata-wave.outputs.android_route == 'retained') &&
       needs.sdk-core-metadata-wave.outputs.artifact_id != ''
       )
     uses: ./.github/workflows/sdk-android-binary-validation.yml
@@ -9692,10 +9572,8 @@ jobs:
   sdk-android-package-plan:
     needs: [plan, sdk-plan, sdk-android-binary-result]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-plan.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-plan.result == 'success' &&
       needs.sdk-android-binary-result.result == 'success' &&
       needs.sdk-android-binary-result.outputs.artifact_id != ''
       )
@@ -9741,10 +9619,8 @@ jobs:
   sdk-android-package-result:
     needs: [plan, sdk-plan, sdk-inputs, sdk-core-validation-wave, sdk-core-metadata-wave, sdk-android-binary-result, sdk-android-package-plan]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
       (needs.sdk-core-validation-wave.result == 'success' || (needs.sdk-core-validation-wave.result == 'cancelled' || needs.sdk-core-validation-wave.result == 'abandoned') && needs.sdk-core-validation-wave.outputs.artifact_id != '') &&
       needs.sdk-core-metadata-wave.result == 'success' &&
       needs.sdk-android-binary-result.result == 'success' &&
@@ -9767,10 +9643,8 @@ jobs:
   sdk-android-validation-plan:
     needs: [plan, sdk-plan, sdk-android-package-result]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-plan.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-plan.result == 'success' &&
       needs.sdk-android-package-result.result == 'success' &&
       needs.sdk-android-package-result.outputs.artifact_id != ''
       )
@@ -9856,10 +9730,8 @@ jobs:
     env:
       CODEX_AGENT_PLAN_CONTROL_ID: ${{ needs.plan.outputs.plan_control_id }}
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       always() && inputs.sdkRecoveryOnly &&
-      needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.plan.outputs.android_evidence_required == 'true' &&
       needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
       needs.sdk-android-package-result.result == 'success' &&
@@ -10005,10 +9877,8 @@ jobs:
   sdk-android-validation-result:
     needs: [plan, sdk-plan, sdk-inputs, sdk-core-metadata-wave, sdk-android-package-result, sdk-android-validation-plan, android-runtime-evidence]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
       needs.sdk-android-package-result.result == 'success' &&
       needs.sdk-android-validation-plan.result == 'success'
       )
@@ -10036,10 +9906,8 @@ jobs:
   sdk-android-metadata-plan:
     needs: [plan, sdk-plan, sdk-android-validation-result]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-plan.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-plan.result == 'success' &&
       needs.sdk-android-validation-result.result == 'success' &&
       needs.sdk-android-validation-result.outputs.artifact_id != ''
       )
@@ -10085,10 +9953,8 @@ jobs:
   sdk-android-metadata-result:
     needs: [plan, sdk-plan, sdk-inputs, sdk-android-package-result, sdk-android-validation-plan, sdk-android-validation-result, sdk-android-metadata-plan, android-runtime-evidence]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
+      needs.plan.outputs.product_work_authorized == 'true' && (
+      always() && needs.sdk-plan.result == 'success' && needs.sdk-inputs.result == 'success' &&
       needs.sdk-android-package-result.result == 'success' &&
       needs.sdk-android-validation-result.result == 'success' &&
       needs.sdk-android-metadata-plan.result == 'success'
@@ -10117,12 +9983,10 @@ jobs:
   sdk-completion:
     needs: [plan, contract-validation, product-resume, runtime-continuation, runtime-aggregate-continuation, sdk-ios-binary-plan, sdk-ios-binary, sdk-collect-3, sdk-plan, sdk-native-result, sdk-ios-validation-result, sdk-ios-metadata-result, sdk-core-binary-wave, sdk-core-package-wave, sdk-core-validation-wave, sdk-core-metadata-wave, sdk-android-binary-result, sdk-android-package-result, sdk-android-validation-result, sdk-android-metadata-result]
     if: >-
-      !inputs.fullReuseAcceptanceOnly &&
+      needs.plan.outputs.product_work_authorized == 'true' &&
       needs.sdk-plan.outputs.after_export != 'stop' &&
       !inputs.runtimeRecoveryOnly &&
-      always() && needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
-      needs.product-resume.result == 'success'
+      always() && needs.product-resume.result == 'success'
     runs-on: ubuntu-24.04
     outputs: &sdk_completion_outputs
       checkpoint: ${{ steps.parent.outputs.checkpoint }}
@@ -10140,7 +10004,7 @@ jobs:
       validation_contribution_artifact_sha256: ${{ steps.validation-contributions-upload.outputs.artifact-digest && format('sha256:{0}', steps.validation-contributions-upload.outputs.artifact-digest) || '' }}
     env:
       CORE_ROUTE: >-
-        ${{ github.head_ref == 'phase95/6-products' && needs.sdk-core-metadata-wave.result == 'success' &&
+        ${{ startsWith(github.head_ref, 'phase95/6-products') && needs.sdk-core-metadata-wave.result == 'success' &&
             (needs.sdk-core-metadata-wave.outputs.android_route || 'blocked') || 'other' }}
       FULL_REUSE_COMPLETION: 'false'
       SDK_CHECKPOINT: ${{ needs.sdk-android-metadata-result.outputs.checkpoint }}
@@ -10422,10 +10286,8 @@ jobs:
     name: sdk-partial-catalog
     needs: [plan, contract-validation, sdk-completion, sdk-collect-3, sdk-collect-1, sdk-collect-2, sdk-collect-19, sdk-collect-4, sdk-collect-5, sdk-collect-6, sdk-collect-7, sdk-collect-8, sdk-collect-9, sdk-collect-10, sdk-core-binary-wave, sdk-core-package-wave, sdk-core-validation-wave, sdk-core-metadata-wave, sdk-android-binary-result, sdk-android-package-result]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       always() && github.event_name == 'pull_request' &&
-      needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
       (needs.sdk-completion.result == 'failure' || needs.sdk-completion.result == 'cancelled' || needs.sdk-completion.result == 'abandoned') &&
       (needs.sdk-collect-3.outputs.wave_failed == 'true' ||
        needs.sdk-collect-1.outputs.wave_failed == 'true' ||
@@ -10639,13 +10501,11 @@ jobs:
     name: sdk-catalog
     needs: [plan, contract-validation, sdk-completion]
     if: >-
-      !inputs.fullReuseAcceptanceOnly && (
+      needs.plan.outputs.product_work_authorized == 'true' && (
       always() && !cancelled() &&
       needs.plan.result == 'success' &&
       needs.contract-validation.result == 'success' &&
       github.event_name == 'pull_request' &&
-      needs.plan.outputs.event_authorized == 'true' &&
-      needs.plan.outputs.remote_build_authorized == 'true' &&
       needs.sdk-completion.result == 'success' &&
       needs.sdk-completion.outputs.complete == 'true' &&
       needs.sdk-completion.outputs.phase_count == '62' &&

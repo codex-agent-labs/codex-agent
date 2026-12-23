@@ -1279,7 +1279,12 @@ class GitHubReads:
         return _retry_transient_github(lambda: api_json(f"{GITHUB_API}/repos/{REPOSITORY}/{path}", self._token))
 
     def items(self, path: str, key: str) -> list[Any]:
-        from reuse import paginated_items
+        if key == "jobs":  # A repeated run's job page can be too slow for GitHub to build whole.
+            from functools import partial
+            from runtime_reference_transport import live_json, paginated_items as transported_items
+            paginated_items = partial(transported_items, request_json=live_json)
+        else:
+            from reuse import paginated_items
         return _retry_transient_github(
             lambda: paginated_items(f"{GITHUB_API}/repos/{REPOSITORY}/{path}", key, self._token))
 

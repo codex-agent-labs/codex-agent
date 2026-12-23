@@ -10,6 +10,7 @@ import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
+from ci.tests.shared_check import EXPANDED, expand
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class SdkWorkflowWiringTest(unittest.TestCase):
     def setUp(self):
-        self.workflow = (ROOT / ".github/workflows/product-validation.yml").read_text()
+        self.workflow = expand((ROOT / ".github/workflows/product-validation.yml").read_text())
 
     def job(self, name):
         return re.search(rf"(?ms)^  {re.escape(name)}:\n.*?(?=^  [a-z][a-z0-9-]*:|\Z)", self.workflow)[0]
@@ -120,7 +121,7 @@ class SdkWorkflowWiringTest(unittest.TestCase):
         self.assertEqual(66 + len(early), restored)
         self.assertEqual(66 + len(early), len(restored_jobs))
         self.assertIn(("product-validation.yml", "merge-gate"), restored_jobs)
-        parent = (ROOT / ".github/workflows/product-validation.yml").read_text()
+        parent = expand((ROOT / ".github/workflows/product-validation.yml").read_text())
         for name in child_names:
             job = next(body for _, body in re.findall(
                 r"(?ms)^  ([a-z][a-z0-9-]*):\n(.*?)(?=^  [a-z][a-z0-9-]*:|\Z)", parent)
@@ -145,7 +146,7 @@ class SdkWorkflowWiringTest(unittest.TestCase):
         planner_gate = planner.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0].strip()
         binary_gate = " &&\n      needs.sdk-ios-binary-plan.result == 'success'"
         self.assertEqual(input_gate, planner_gate.replace(binary_gate, ""))
-        self.assertTrue(planner_gate.startswith("!inputs.fullReuseAcceptanceOnly && ("))
+        self.assertTrue(planner_gate.startswith(EXPANDED + " && ("))
         self.assertTrue(planner_gate.endswith(binary_gate + "))\n      )"))
         for name in ("sdk-workers-1", "sdk-workers-2", "sdk-csharp-binary"):
             dependencies = re.search(r"    needs: \[(.*?)\]", self.job(name))[1].split(", ")

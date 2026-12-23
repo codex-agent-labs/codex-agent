@@ -287,7 +287,13 @@ class ReleaseWorkflowContractTest {
         assertFalse("\n  product:\n" in ci)  // 9.5.1 retired the product job with its lanes
         // Implicit success() also covers skipped transitive ancestors such as
         // recovery-controls and dispatch-authorization, which skip in ordinary mode.
-        val explicit = "!inputs.fullReuseAcceptanceOnly && (!inputs.runtimeRecoveryOnly && always() && !cancelled() && " +
+        // plan computes the event, remote-build and acceptance-only terms once for every product job.
+        assertTrue(
+            "\n      product_work_authorized: ${'$'}{{ steps.event-authorization.outputs.authorized == 'true' && " +
+                "steps.impact.outputs.remote_build_authorized == 'true' && !inputs.fullReuseAcceptanceOnly }}\n" in ci,
+        )
+        val explicit = "needs.plan.outputs.product_work_authorized == 'true' && " +
+            "(!inputs.runtimeRecoveryOnly && always() && !cancelled() && " +
             "needs.workflow-lint.result == 'success' && needs.plan.result == 'success' && "
         mapOf(
             "android" to listOf(
@@ -304,8 +310,6 @@ class ReleaseWorkflowContractTest {
                 listOf(
                     "!inputs.runtimeRecoveryOnly",
                     "inputs.sdkRecoveryOnly != true",
-                    "needs.plan.outputs.event_authorized == 'true'",
-                    "needs.plan.outputs.remote_build_authorized == 'true'",
                     "needs.plan.outputs.validation_reused != 'true'",
                 ) + specific
             ).forEach { assertTrue(it in condition, "$name: $it") }
