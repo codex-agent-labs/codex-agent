@@ -12,6 +12,7 @@ import textwrap
 import unittest
 
 from ci.tests.test_contract_attestation_workflow import workflow_job
+from ci.tests.shared_check import expand
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -111,7 +112,7 @@ class RuntimeContinuationWorkflowTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.workflow = (ROOT / ".github/workflows/product-validation.yml").read_text(encoding="utf-8")
+        cls.workflow = expand((ROOT / ".github/workflows/product-validation.yml").read_text(encoding="utf-8"))
         cls.job = workflow_job(cls.workflow, "runtime-continuation")
         cls.gate = workflow_job(cls.workflow, "merge-gate")
         matches = re.findall(r"^          python3 - <<'PY'\n(.*?)^          PY$", cls.job,

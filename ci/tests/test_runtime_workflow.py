@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import runtime_workflow as workflow
 from products.inventory import regular_file_inventory
 from ci.tests.upload_retry_shape import collapse
+from ci.tests.shared_check import expand
 
 
 KEY = "sha256:" + "a" * 64
@@ -97,7 +98,7 @@ class RuntimeWorkflowTest(unittest.TestCase):
 
     def test_fixed_workflow_collects_all_four_waves_before_final_failure(self):
         root = Path(__file__).resolve().parents[2]
-        source = collapse((root / '.github/workflows/product-validation.yml').read_text())
+        source = collapse(expand((root / '.github/workflows/product-validation.yml').read_text()))
         for wave in range(1, 5):
             worker = source.split(f'  runtime-workers-{wave}:\n', 1)[1].split(f'  runtime-collect-{wave}:\n', 1)[0]
             collector = source.split(f'  runtime-collect-{wave}:\n', 1)[1].split('\n\n', 1)[0]
@@ -142,7 +143,7 @@ class RuntimeWorkflowTest(unittest.TestCase):
         self.assertNotIn('overwrite: true', collected)
 
     def test_sdk_input_job_is_selected_guarded_build_free_and_required_by_gate(self):
-        source = collapse((Path(__file__).resolve().parents[2] / '.github/workflows/product-validation.yml').read_text())
+        source = collapse(expand((Path(__file__).resolve().parents[2] / '.github/workflows/product-validation.yml').read_text()))
         job = source.split('  sdk-inputs:\n', 1)[1].split('  android:\n', 1)[0]
         for guard in ("event_authorized == 'true'", "remote_build_authorized == 'true'",
                       "sdk_handoff_required == 'true'", "runtime-continuation.result == 'success'"):
@@ -995,7 +996,7 @@ class WorkerUploadPreflightTest(unittest.TestCase):
 
     def test_apple_failed_wave_stops_before_signing_and_predecessor_replay(self):
         import re
-        text = collapse((Path(__file__).resolve().parents[2] / '.github/workflows/product-validation.yml').read_text())
+        text = collapse(expand((Path(__file__).resolve().parents[2] / '.github/workflows/product-validation.yml').read_text()))
         def job(name):
             return re.split(r'\n  [\w-]+:\n', text.split('\n  ' + name + ':\n', 1)[1], maxsplit=1)[0]
         outcome = job('sdk-ios-validation-outcome')

@@ -17,6 +17,7 @@ from ci import sdk_workflow  # Bootstrap the existing script-module namespace.
 from ci import product_reuse, sdk_native_continuation
 from ci.tests import test_sdk_native_continuation as selector_fixture
 from ci.tests.upload_retry_shape import collapse
+from ci.tests.shared_check import expand
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -99,7 +100,7 @@ class SdkNativeWorkflowWiringTest(unittest.TestCase):
                     self.assertIn("sdk_matrix=" + environment["CURRENT_MATRIX"], output.read_text())
 
     def setUp(self):
-        self.workflow = collapse((ROOT / ".github/workflows/product-validation.yml").read_text())
+        self.workflow = collapse(expand((ROOT / ".github/workflows/product-validation.yml").read_text()))
 
     def test_package_inspection_forwards_existing_caller_workflow_pin(self):
         source = (ROOT / "ci/sdk_native_package_workflow.py").read_text()

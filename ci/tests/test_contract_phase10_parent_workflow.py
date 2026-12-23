@@ -6,6 +6,7 @@ import unittest
 from ci.tests.test_contract_attestation_workflow import workflow_job
 from ci.tests.test_reviewed_workflow_publication import publication
 from ci.tests.upload_retry_shape import collapse
+from ci.tests.shared_check import expand
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,7 +20,7 @@ CI = ROOT / ".github/workflows/ci.yml"
 class ContractPhase10ParentWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.parent = collapse(PARENT.read_text(encoding="utf-8"))
+        cls.parent = collapse(expand(PARENT.read_text(encoding="utf-8")))
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         cls.reviewed = publication.reviewed_workflow_closure(
             ROOT, revision, entrypoints=(publication.ENTRYPOINT, ".github/workflows/ci.yml"))

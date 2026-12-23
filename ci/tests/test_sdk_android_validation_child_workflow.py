@@ -8,6 +8,7 @@ import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
+from ci.tests.shared_check import expand
 
 
 WORKFLOW = (Path(__file__).resolve().parents[2] /
@@ -25,7 +26,7 @@ def job(source, name):
 
 class AndroidValidationChildWorkflowTest(unittest.TestCase):
     def test_parent_elects_only_after_package_and_does_not_invent_authority(self):
-        source = PARENT.read_text()
+        source = expand(PARENT.read_text())
         plan = job(source, "sdk-android-validation-plan")
         caller = job(source, "sdk-android-validation-result")
         self.assertIn("needs.plan.outputs.remote_build_authorized == 'true'", plan)
@@ -76,7 +77,7 @@ class AndroidValidationChildWorkflowTest(unittest.TestCase):
         self.assertIn("sdk-worker-job-name: product-validation / sdk-android-validation-result / sdk-android-validation-android", collector)
 
     def test_apk_producer_uses_shared_scoped_inputs_without_enabling_product_builds(self):
-        source = PARENT.read_text()
+        source = expand(PARENT.read_text())
         apk = job(source, "android-sdk-apk")
         firebase = job(source, "android-runtime-evidence")
         self.assertIn("inputs.sdkRecoveryOnly", apk)

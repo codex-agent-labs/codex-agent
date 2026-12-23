@@ -12,6 +12,7 @@ from unittest import mock
 
 from ci.tests.test_contract_attestation_workflow import workflow_job
 from ci.tests.upload_retry_shape import collapse
+from ci.tests.shared_check import expand
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -437,7 +438,7 @@ class ProductResumeWorkflowTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.workflow = collapse((ROOT / ".github/workflows/product-validation.yml").read_text(encoding="utf-8"))
+        cls.workflow = collapse(expand((ROOT / ".github/workflows/product-validation.yml").read_text(encoding="utf-8")))
         cls.job = workflow_job(cls.workflow, "product-resume")
         cls.gate = workflow_job(cls.workflow, "merge-gate")
 

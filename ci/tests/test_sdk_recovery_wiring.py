@@ -4,6 +4,7 @@ Evaluate the expressions used by this route, including nested local actions.
 Leaf commands and services have explicit output contracts. A missing output
 is empty, just as on Actions. Route evaluates expressions only. Dedicated tests also exercise isolated argument and selector logic.
 """
+import itertools
 import json
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ import unittest
 
 from sdk_phase import SDK_FAMILY_INSTANCES, SDK_FAMILY_ROUTES
 from sdk_workflow import _matrix_from_plans
+from ci.tests.shared_check import expand
 
 ROOT = Path(__file__).resolve().parents[2]
 TOP = "product-validation"
@@ -24,8 +26,14 @@ def load_documents(paths):
         # macOS ships Psych. Use the safe loader with anchor support.
         raw = subprocess.check_output(["ruby", "-ryaml", "-rjson", "-e",
             "puts JSON.generate(ARGV.map { |f| YAML.safe_load(File.read(f), aliases: true) })", *paths])
-        return json.loads(raw)
-    return [yaml.safe_load(p.read_text()) for p in paths]
+        values = json.loads(raw)
+    else:
+        values = [yaml.safe_load(p.read_text()) for p in paths]
+    for value in values:
+        for job in (value.get("jobs") or {}).values():
+            if isinstance(job.get("if"), str):  # These simulators supply the three terms, not plan's result.
+                job["if"] = expand(job["if"])
+    return values
 
 
 def documents():
@@ -86,6 +94,7 @@ def evaluate(source, context):
                     raise ValueError(source)
             functions = {
                 "fromjson": json.loads, "tojson": json.dumps, "format": lambda s, *a: s.format(*a),
+                "startswith": lambda value, prefix: value.lower().startswith(prefix.lower()),  # GitHub ignores case.
                 "contains": lambda values, item: item in values, "hashfiles": lambda *_: "fixture-hash",
                 "always": lambda: True, "success": lambda: True, "cancelled": lambda: False, "failure": lambda: False,
             }
@@ -500,14 +509,19 @@ def optional(job, owner, step, slot, expr, target, *, pinned10=False, no14=False
     return expr in ("inputs.cache-encryption-key", "inputs.reuseQualification")
 
 
+# A product republished under a new pull request needs a new branch: GitHub links the runs of a
+# branch to every open pull request on it, so the failed runs of the earlier one would count as its own.
+PRODUCT_BRANCHES = ("phase95/6-products", "phase95/6-products-2")
+
+
 class RecoveryWiringTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.docs = documents()
 
     def test_exact_product_export_before_maven(self):
-        for retry in (False, True):
-            route = Route(self.docs, enabled14=False, head_ref="phase95/6-products", retry=retry,
+        for branch, retry in itertools.product(PRODUCT_BRANCHES, (False, True)):
+            route = Route(self.docs, enabled14=False, head_ref=branch, retry=retry,
                           stop="sdk-completion")
             with self.assertRaises(Interrupted):
                 route.run()
@@ -525,6 +539,18 @@ class RecoveryWiringTest(unittest.TestCase):
                 self.assertEqual(rc, run.returncode)
                 self.assertEqual(rc == 78, "CORE_108_EXPORTED" in run.stdout)
 
+    def test_product_rules_cover_every_product_branch_only(self):
+        rules = [line for path in (ROOT / ".github").rglob("*.yml") for line in path.read_text().splitlines()
+                 if "phase95/" in line]
+        self.assertEqual(4, len(rules))
+        for line in rules:
+            self.assertEqual(1, line.count("startsWith(github.head_ref, 'phase95/6-products')"), line)
+            self.assertEqual(1, line.count("phase95/"), line)
+        for branch in PRODUCT_BRANCHES + ("phase95/18-control", "phase95/60-products", "main", ""):
+            self.assertEqual(branch in PRODUCT_BRANCHES,
+                             evaluate("startsWith(github.head_ref, 'phase95/6-products')",
+                                      dict(github=dict(head_ref=branch))), branch)
+
     def test_android_needs_positive_retained_result_on_product_branch(self):
         job = self.docs["sdk-core-metadata-validation"]["jobs"]["sdk-core-metadata-result"]
         expr = EXPRESSION.fullmatch(job["outputs"]["android_route"].strip())[1]
@@ -541,8 +567,8 @@ class RecoveryWiringTest(unittest.TestCase):
         for required in ("true", ""):
             plan["outputs"]["sdk_workers_required"] = required
             self.assertEqual("blocked", evaluate(expr, dict(needs=rows)))
-        for flag in (True, False):
-            route = Route(self.docs, enabled14=flag, head_ref="phase95/6-products")
+        for branch, flag in itertools.product(PRODUCT_BRANCHES, (True, False)):
+            route = Route(self.docs, enabled14=flag, head_ref=branch)
             prior = ("sdk-core-metadata-validation", "sdk-core-metadata-plan")
             route.carried[prior] = dict(result="success", outputs=dict(sdk_workers_required="false"))
             route.run()

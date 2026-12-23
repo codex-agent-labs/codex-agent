@@ -19,6 +19,7 @@ import textwrap
 import unittest
 from unittest.mock import patch
 from ci.tests.upload_retry_shape import collapse
+from ci.tests.shared_check import EVENT, EXPANDED, REMOTE, expand
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,7 +35,7 @@ SELECTOR_JOBS = {
 
 class SdkCompletionWorkflowTest(unittest.TestCase):
     def setUp(self):
-        self.source = collapse((ROOT / ".github/workflows/product-validation.yml").read_text())
+        self.source = collapse(expand((ROOT / ".github/workflows/product-validation.yml").read_text()))
 
     def job(self, name):
         match = re.search(rf"(?ms)^  {re.escape(name)}:\n.*?(?=^  [a-z][a-z0-9-]*:|\Z)", self.source)
@@ -87,13 +88,14 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
         for name in ("sdk-workers-1", "sdk-workers-2", "sdk-catalog"):
             job = self.job(name)
             condition = re.search(r"(?ms)^    if: >-\n(.*?)(?=^    \S)", job)[1]
-            wrapper = re.fullmatch(r"\s*!inputs.fullReuseAcceptanceOnly && \((.*)\)\s*", condition, re.S)
+            wrapper = re.fullmatch(r"\s*" + re.escape(EXPANDED) + r" && \((.*)\)\s*", condition, re.S)
             self.assertIsNotNone(wrapper)
             condition = wrapper[1]
             clauses = [value.strip() for value in condition.split("&&")]
             self.assertEqual(["always()", "!cancelled()"], clauses[:2])
             if name == "sdk-catalog":
                 self.assertEqual("needs.plan.outputs.native_resume_full_reuse != 'true'", clauses.pop())
+            clauses += [EVENT, REMOTE]
             comparisons = []
             for clause in clauses[2:]:
                 comparison = re.fullmatch(r"([\w.-]+) == '([^']*)'", clause)
@@ -584,7 +586,7 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
                       self.parity_step("id: upload"))
         self.assertIn("plan-directory: ${{ runner.temp }}/sdk-parity-plan", self.parity_step("id: capture"))
         self.assertIn("path: ${{ runner.temp }}/sdk-parity-plan", source)
-        parent_source = collapse((ROOT / ".github/workflows/product-validation.yml").read_text())
+        parent_source = collapse(expand((ROOT / ".github/workflows/product-validation.yml").read_text()))
         self.assertRegex(parent_source, r"reuseCompletedParity:\n        description: [^\n]+\n        type: boolean\n        default: false")
         caller = collapse((ROOT / ".github/workflows/ci.yml").read_text())
         caller_selection = re.search(r"reuseCompletedParity: \$\{\{ (.*?) \}\}", caller)[1]
@@ -731,7 +733,7 @@ class SdkCompletionWorkflowTest(unittest.TestCase):
                 expression = re.search(r'(?ms)^    if: >-\n(.*?)(?=^    \S)', self.job(name))[1].strip()
                 expression = expression.removeprefix(prefix)
                 if name != 'sdk-completion':
-                    self.assertTrue(expression.startswith('!inputs.fullReuseAcceptanceOnly && ('))
+                    self.assertTrue(expression.startswith(('!inputs.fullReuseAcceptanceOnly && (', EXPANDED + ' && (')))
                     self.assertTrue(expression.endswith(')'))
             else:
                 self.assertFalse(condition.strip().startswith('!inputs.fullReuseAcceptanceOnly'))
@@ -1113,7 +1115,7 @@ if __name__ == "__main__":
 
 class RetainedAndroidParentWorkflowTest(unittest.TestCase):
     def setUp(self):
-        self.parent = collapse((ROOT / '.github/workflows/product-validation.yml').read_text())
+        self.parent = collapse(expand((ROOT / '.github/workflows/product-validation.yml').read_text()))
         self.child = collapse((ROOT / '.github/workflows/sdk-consumer-validation.yml').read_text())
 
     def test_retained_route_is_only_existing_authorized_native_selection(self):
@@ -1236,7 +1238,7 @@ class RetainedAndroidParentWorkflowTest(unittest.TestCase):
 
 class SharedCanonicalWorkflowTest(unittest.TestCase):
     def test_only_exact_authorized_native_node_selection_filters_the_original_matrix(self):
-        parent=collapse((ROOT/'.github/workflows/product-validation.yml').read_text())
+        parent=collapse(expand((ROOT/'.github/workflows/product-validation.yml').read_text()))
         step=parent.split('      - id: product-selection\n',1)[1].split('      - name: Require unchanged Contract ownership',1)[0]
         script=textwrap.dedent(step.split("          python3 - <<'PY'\n",1)[1].split('          PY',1)[0])
         rows=[dict(lane=name,build=True,test=True,metadata=True) for name in ('portable','node-js','node-wasm')]
@@ -1259,7 +1261,7 @@ class SharedCanonicalWorkflowTest(unittest.TestCase):
                     self.assertEqual(expected,selected)
 
     def test_node_only_requires_m11_and_uses_one_shared_upload_without_legacy_carriers(self):
-        parent=collapse((ROOT/'.github/workflows/product-validation.yml').read_text())
+        parent=collapse(expand((ROOT/'.github/workflows/product-validation.yml').read_text()))
         parity=parent.split('  sdk-parity:\n',1)[1].split('  merge-gate:\n',1)[0]
         self.assertIn("needs.plan.outputs.native_wrappers == 'true' || needs.plan.outputs.retained_node_js == 'true'",parity)
         self.assertIn('importedOnly: true',parity)

@@ -627,7 +627,8 @@ class StrictOnlineSeedTest(unittest.TestCase):
         trigger = action.split("CODEX_SDK_MODULE_CACHE_RESTORED=true")[0].rsplit("    - ", 1)[1]
         self.assertIn("inputs.product-worker == 'true'", trigger)
         self.assertIn("inputs.cache-read-only == 'true'", trigger)
-        self.assertIn("steps.gradle-main-read.outputs.cache-hit == 'true'", trigger)
+        self.assertIn("(steps.gradle-seed-read.outputs.cache-hit == 'true' || "
+                      "steps.gradle-main-read.outputs.cache-hit == 'true')", trigger)
         self.assertIn('CODEX_SDK_MODULE_CACHE_RESTORED=true', action)
 
     def test_a_refused_seed_alternates_between_the_mirror_route_and_central(self):

@@ -6,6 +6,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from ci.tests.shared_check import expand
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,7 +56,7 @@ class WorkflowStaticBuildBoundaryTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.workflow = (ROOT / ".github/workflows/product-validation.yml").read_text(encoding="utf-8")
+        cls.workflow = expand((ROOT / ".github/workflows/product-validation.yml").read_text(encoding="utf-8"))
         cls.jobs = {}
         for name in ("workflow-lint", "workflow-source-checks", "workflow-build-logic"):
             match = re.search(

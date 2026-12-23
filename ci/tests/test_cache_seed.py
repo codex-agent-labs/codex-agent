@@ -631,7 +631,12 @@ class CacheSeedTest(unittest.TestCase):
         cache_job = promotion[promotion.index("  cache-seeds:"):promotion.index("  aggregate:")]
         for forbidden in ("./gradlew", "cargo build", "cargo test", "xcodebuild", "swift test"):
             self.assertNotIn(forbidden, cache_job)
-        for forbidden in ("/build", "DerivedData", ".cargo/target"):
+        # A build output directory, not a source path such as gradle/build-logic/build.gradle.kts.
+        output = r"/build(?![\w.-])"
+        for cached in ("~/project/build\n", "**/build/**", "app/build/libs"):
+            self.assertRegex(cached, output)
+        self.assertNotRegex(kmp + sccache + cache_job, output)
+        for forbidden in ("DerivedData", ".cargo/target"):
             self.assertNotIn(forbidden, kmp + sccache + cache_job)
 
 

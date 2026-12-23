@@ -59,6 +59,7 @@ from validation_reuse import (  # noqa: E402
     materialize,
     validate as validate_aggregate_reuse,
 )
+from ci.tests.shared_check import expand
 
 
 class RunLaneContractTest(unittest.TestCase):
@@ -110,7 +111,7 @@ class RunLaneContractTest(unittest.TestCase):
         )
         self.assertEqual(1, len(references))
         self.assertEqual("reuse-authority", references[0])
-        product = (CI_ROOT.parent / ".github/workflows/product-validation.yml").read_text()
+        product = expand((CI_ROOT.parent / ".github/workflows/product-validation.yml").read_text())
         self.assertIn("uses: codex-agent-labs/codex-agent/.github/actions/resolve-product-publication@reuse-authority", product)
         self.assertIn("publisher_sha: ${{ steps.publication.outputs.publisher-sha }}", product)
         self.assertIn("trustedWorkflowSha: ${{ needs.plan.outputs.publisher_sha }}", product)
@@ -142,9 +143,9 @@ class RunLaneContractTest(unittest.TestCase):
         self.assertNotIn("./gradlew", product_caller)
 
     def test_remote_product_jobs_are_guarded_before_materialization(self) -> None:
-        workflow = (CI_ROOT.parent / ".github/workflows/product-validation.yml").read_text(
+        workflow = expand((CI_ROOT.parent / ".github/workflows/product-validation.yml").read_text(
             encoding="utf-8"
-        )
+        ))
 
         def job(name: str) -> str:
             match = re.search(
@@ -391,7 +392,7 @@ class RunLaneContractTest(unittest.TestCase):
         positions = [job.index(value) for value in ordered]
         self.assertEqual(sorted(positions), positions)
         self.assertIn("codex-agent-contract-phase-state-${{ fromJSON(inputs.planOutputs).validation_tree }}", job)
-        parent = (CI_ROOT.parent / ".github/workflows/product-validation.yml").read_text()
+        parent = expand((CI_ROOT.parent / ".github/workflows/product-validation.yml").read_text())
         merge_gate = parent.split("\n  merge-gate:\n", 1)[1]
         self.assertIn("contract-validation", merge_gate.split("\n    runs-on:", 1)[0])
 
@@ -544,7 +545,7 @@ class RunLaneContractTest(unittest.TestCase):
     def test_native_wrapper_workflow_is_sdk_owned_and_authorized_before_invocation(self) -> None:
         workflows = CI_ROOT.parent / '.github/workflows'
         desktop = (workflows / 'desktop-runtime-evidence.yml').read_text()
-        parent = (workflows / 'product-validation.yml').read_text()
+        parent = expand((workflows / 'product-validation.yml').read_text())
         # retained-apple-source (2ef368af) now sits between sdk-native-wrappers and apple.
         self.assertLess(parent.index('\n  sdk-native-wrappers:'), parent.index('\n  retained-apple-source:'))
         self.assertLess(parent.index('\n  retained-apple-source:'), parent.index('\n  apple:'))
@@ -664,7 +665,7 @@ class RunLaneContractTest(unittest.TestCase):
 
     def test_sdk_parity_owns_m8_through_m11_and_merge_gate_consumes_exact_handoff(self) -> None:
         workflows = CI_ROOT.parent / ".github/workflows"
-        parent = (workflows / "product-validation.yml").read_text(encoding="utf-8")
+        parent = expand((workflows / "product-validation.yml").read_text(encoding="utf-8"))
         parity = (workflows / "sdk-binding-parity.yml").read_text(encoding="utf-8")
         caller = parent.split("\n  sdk-parity:", 1)[1].split("\n  merge-gate:", 1)[0]
         merge_gate = parent.split("\n  merge-gate:", 1)[1]
@@ -1367,7 +1368,7 @@ class ImpactPlanTest(GitFixture):
         for job in ("kotlin-tests", "swift-tests", "package", "privacy-metrics"):
             self.assertIn(f"\n  {job}:\n", apple)
 
-        workflow = (CI_ROOT.parent / ".github/workflows/product-validation.yml").read_text(encoding="utf-8")
+        workflow = expand((CI_ROOT.parent / ".github/workflows/product-validation.yml").read_text(encoding="utf-8"))
         sdk_consumers = (CI_ROOT.parent / ".github/workflows/sdk-consumer-validation.yml").read_text(
             encoding="utf-8"
         )

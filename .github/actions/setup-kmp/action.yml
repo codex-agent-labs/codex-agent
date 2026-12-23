@@ -21,6 +21,8 @@ outputs:
     value: ${{ steps.cache-policy.outputs.write }}
   gradle-main-cache-key:
     value: ${{ steps.cache-keys.outputs.gradle-main-key }}
+  gradle-seed-cache-key:
+    value: ${{ steps.gradle-seed-key.outputs.key }}
   konan-main-cache-key:
     value: ${{ steps.cache-keys.outputs.konan-main-key }}
   konan-cache-hit:
@@ -71,12 +73,28 @@ runs:
           "$fingerprint" "$gradle" "$konan" "$RUNNER_OS" "$RUNNER_ARCH" "$fingerprint" \
           "${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', 'gradle.properties') }}" \
           "$PR_NUMBER" >> "$GITHUB_OUTPUT"
+    # 9.5.8 seed bundle: exact key only, never a prefix. The strict seed re-verifies every restored
+    # artifact, offline first; a miss or an incomplete entry only means it fetches as before.
+    - id: gradle-seed-key
+      if: inputs.product-worker == 'true'
+      shell: bash
+      run: |
+        printf 'key=gradle-seed-v1-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" \
+          "${{ hashFiles('gradle/build-logic/build.gradle.kts', 'gradle/build-logic/settings.gradle.kts', 'gradle/libs.versions.toml', '.github/actions/sdk-ios-binary-worker/verification-metadata.xml', 'gradle/wrapper/gradle-wrapper.properties', 'gradle.properties') }}" >> "$GITHUB_OUTPUT"
+    - id: gradle-seed-read
+      if: inputs.product-worker == 'true'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ~/.gradle/caches/modules-2
+        key: ${{ steps.gradle-seed-key.outputs.key }}
+    # Exactly one entry lands in modules-2.
     - id: gradle-main-read
+      if: inputs.product-worker != 'true' || steps.gradle-seed-read.outputs.cache-hit != 'true'
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ~/.gradle/caches/modules-2
         key: ${{ steps.cache-keys.outputs.gradle-main-key }}
-    - if: inputs.product-worker == 'true' && inputs.cache-read-only == 'true' && steps.gradle-main-read.outputs.cache-hit == 'true'
+    - if: inputs.product-worker == 'true' && inputs.cache-read-only == 'true' && (steps.gradle-seed-read.outputs.cache-hit == 'true' || steps.gradle-main-read.outputs.cache-hit == 'true')
       shell: bash
       run: echo 'CODEX_SDK_MODULE_CACHE_RESTORED=true' >> "$GITHUB_ENV"
     - if: inputs.product-worker != 'true'
