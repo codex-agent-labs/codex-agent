@@ -87,7 +87,7 @@ from .restore import (
     store_local_object,
     verify_object,
 )
-from .selection import _inventory_owners, _normalized_paths, metadata_recipe_inventory
+from .selection import _inventory_owners, _normalized_paths
 
 
 SOURCES = ("stable", "promoted-main", "same-pr", "local")
@@ -1147,8 +1147,7 @@ def _phase_git_inventories(root, revision, instances):
         raise ValueError("Unknown product phase instance")
     owned = {instance: [] for instance in instances}
     try:
-        entries = tree_entries(Path(root), revision)
-        for path in _normalized_paths(path for path, _ in entries):
+        for path in _normalized_paths(path for path, _ in tree_entries(Path(root), revision)):
             selected = _inventory_owners(path)
             for instance in (owned if selected is None else owned.keys() & selected):
                 owned[instance].append(path)
@@ -1157,9 +1156,7 @@ def _phase_git_inventories(root, revision, instances):
     except subprocess.CalledProcessError as error:
         raise ValueError("Repository revision cannot be inventoried") from error
     by_path = {record["relativePath"]: record for record in records}
-    tree = dict(entries)
-    return {instance: metadata_recipe_inventory([dict(by_path[path]) for path in paths], tree=tree)
-            for instance, paths in owned.items()}
+    return {instance: [dict(by_path[path]) for path in paths] for instance, paths in owned.items()}
 
 
 @verification_scoped

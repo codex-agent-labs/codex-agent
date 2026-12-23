@@ -188,7 +188,6 @@ runs:
         } >> "$GITHUB_ENV"
     - id: environment
       env:
-        LANE: ${{ inputs.lane }}
         NODE_REQUESTED: ${{ inputs.node-version }}
         RUST_REQUESTED: ${{ inputs.rust-version }}
         XCODE_REQUESTED: ${{ inputs.xcode-version }}
@@ -227,8 +226,6 @@ runs:
           test -n "$value"
           case "$value" in *$'\n'*|*$'\r'*) exit 1 ;; esac
         done
-        platform_inputs=$(python3 -B ci/runner_identity.py lane-inputs --lane "$LANE")
-        [[ "$platform_inputs" = unavailable || "$platform_inputs" =~ ^sha256:[a-f0-9]{64}$ ]]
         image=${ImageOS:-unavailable}
         image_version=${ImageVersion:-unavailable}
         {
@@ -236,16 +233,16 @@ runs:
             "$RUNNER_OS" "$RUNNER_ARCH" "$image" "$image_version"
           printf 'gradle=%s\nkotlin-plugin=%s\njava-runtime=%s\njava-vendor=%s\n' \
             "$gradle" "$kotlin" "$java_runtime" "$java_vendor"
-          printf 'node=%s\nrustc=%s\ncargo=%s\nxcode=%s\nswift=%s\nplatform-inputs=%s\n' \
-            "$node" "$rustc" "$cargo" "$xcode" "$swift" "$platform_inputs"
+          printf 'node=%s\nrustc=%s\ncargo=%s\nxcode=%s\nswift=%s\n' \
+            "$node" "$rustc" "$cargo" "$xcode" "$swift"
         } >> "$GITHUB_OUTPUT"
         {
           printf 'CODEX_CI_RUNNER_OS=%s\nCODEX_CI_RUNNER_ARCH=%s\nCODEX_CI_RUNNER_IMAGE=%s\nCODEX_CI_RUNNER_IMAGE_VERSION=%s\n' \
             "$RUNNER_OS" "$RUNNER_ARCH" "$image" "$image_version"
           printf 'CODEX_CI_GRADLE=%s\nCODEX_CI_KOTLIN_PLUGIN=%s\nCODEX_CI_JAVA_RUNTIME=%s\nCODEX_CI_JAVA_VENDOR=%s\n' \
             "$gradle" "$kotlin" "$java_runtime" "$java_vendor"
-          printf 'CODEX_CI_NODE=%s\nCODEX_CI_RUSTC=%s\nCODEX_CI_CARGO=%s\nCODEX_CI_XCODE=%s\nCODEX_CI_SWIFT=%s\nCODEX_CI_PLATFORM_INPUTS=%s\n' \
-            "$node" "$rustc" "$cargo" "$xcode" "$swift" "$platform_inputs"
+          printf 'CODEX_CI_NODE=%s\nCODEX_CI_RUSTC=%s\nCODEX_CI_CARGO=%s\nCODEX_CI_XCODE=%s\nCODEX_CI_SWIFT=%s\n' \
+            "$node" "$rustc" "$cargo" "$xcode" "$swift"
         } >> "$GITHUB_ENV"
     - name: Capture the exact auxiliary producer identity
       if: inputs.record-producer-role != ''
@@ -286,7 +283,6 @@ runs:
         CARGO_VERSION: ${{ steps.environment.outputs.cargo }}
         XCODE_VERSION: ${{ steps.environment.outputs.xcode }}
         SWIFT_VERSION: ${{ steps.environment.outputs.swift }}
-        PLATFORM_INPUTS: ${{ steps.environment.outputs.platform-inputs }}
         X64_PRODUCER_IDENTITY: ${{ steps.producer-identities.outputs.x64_digest }}
       shell: bash
       run: |
@@ -316,7 +312,7 @@ runs:
           --toolchain "gradle=$GRADLE_VERSION" --toolchain "kotlinPlugin=$KOTLIN_PLUGIN_VERSION" \
           --toolchain "javaRuntime=$JAVA_RUNTIME" --toolchain "javaVendor=$JAVA_VENDOR" \
           --toolchain "node=$NODE_VERSION" --toolchain "rustc=$RUST_VERSION" --toolchain "cargo=$CARGO_VERSION" \
-          --toolchain "xcode=$XCODE_VERSION" --toolchain "swift=$SWIFT_VERSION" --toolchain "platformInputs=$PLATFORM_INPUTS" \
+          --toolchain "xcode=$XCODE_VERSION" --toolchain "swift=$SWIFT_VERSION" \
           "${producer_toolchain[@]}"
     - name: Verify transported full-reuse producer identities
       if: steps.reuse.outputs.reused == 'true' && inputs.producer-identities != ''
@@ -352,7 +348,6 @@ runs:
         CARGO_VERSION: ${{ steps.environment.outputs.cargo }}
         XCODE_VERSION: ${{ steps.environment.outputs.xcode }}
         SWIFT_VERSION: ${{ steps.environment.outputs.swift }}
-        PLATFORM_INPUTS: ${{ steps.environment.outputs.platform-inputs }}
         PRODUCTION_PREPARED: ${{ inputs.production-prepared }}
         X64_PRODUCER_IDENTITY: ${{ steps.producer-identities.outputs.x64_digest }}
       shell: bash
@@ -386,7 +381,7 @@ runs:
           --toolchain "gradle=$GRADLE_VERSION" --toolchain "kotlinPlugin=$KOTLIN_PLUGIN_VERSION" \
           --toolchain "javaRuntime=$JAVA_RUNTIME" --toolchain "javaVendor=$JAVA_VENDOR" \
           --toolchain "node=$NODE_VERSION" --toolchain "rustc=$RUST_VERSION" --toolchain "cargo=$CARGO_VERSION" \
-          --toolchain "xcode=$XCODE_VERSION" --toolchain "swift=$SWIFT_VERSION" --toolchain "platformInputs=$PLATFORM_INPUTS" \
+          --toolchain "xcode=$XCODE_VERSION" --toolchain "swift=$SWIFT_VERSION" \
           "${producer_toolchain[@]}"
     - name: Verify transported production-reuse producer identities
       if: >-
