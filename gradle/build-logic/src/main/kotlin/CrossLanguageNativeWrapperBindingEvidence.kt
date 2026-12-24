@@ -484,38 +484,6 @@ private fun deriveCrossLanguageNativeWrapperHostConsumerProofs(
     return proofs to artifacts.sortedBy(CrossLanguageBindingArtifactIdentity::id)
 }
 
-// Imported host verifiers use disjoint scratch directories. Their shared
-// originals belong to the enclosing task. Never unwind it with active readers.
-internal fun <T, R> verifyInHostOrder(items: List<T>, width: Int, verify: (T) -> R): List<R> {
-    require(width == 1 || width == 2) { "Invalid parity host width" }
-    if (width == 1) return items.map(verify)
-    val pool = java.util.concurrent.Executors.newFixedThreadPool(width)
-    val futures = try {
-        items.map { item -> pool.submit(java.util.concurrent.Callable { verify(item) }) }
-    } finally {
-        pool.shutdown()
-        var interrupted = false
-        while (!pool.isTerminated) {
-            try {
-                pool.awaitTermination(1, java.util.concurrent.TimeUnit.MINUTES)
-            } catch (_: InterruptedException) {
-                interrupted = true
-            }
-        }
-        if (interrupted || Thread.currentThread().isInterrupted) {
-            Thread.currentThread().interrupt()
-            throw InterruptedException("Interrupted while checking imported hosts")
-        }
-    }
-    return futures.map { future ->
-        try {
-            future.get()
-        } catch (failure: java.util.concurrent.ExecutionException) {
-            throw (failure.cause ?: failure)
-        }
-    }
-}
-
 private fun deriveImportedNativeWrapperHostConsumerProofs(
     input: CrossLanguageNativeWrapperEvidenceInput,
     originals: ImportedNativeWrapperParityHosts,
@@ -525,12 +493,8 @@ private fun deriveImportedNativeWrapperHostConsumerProofs(
         originals.validationReceipts.list()?.toSet() == specs.keys.map { "$it.json" }.toSet()) {
         "Imported native parity requires exactly five original validation stages and receipts"
     }
-    val width = when (System.getProperty("codexAgent.parityHosts", "1")) {
-        "1" -> 1
-        "2" -> 2
-        else -> error("Invalid parity host width")
-    }
-    val results = verifyInHostOrder(specs.toSortedMap().entries.toList(), width) { (classifier, spec) ->
+    val artifacts = mutableListOf<CrossLanguageBindingArtifactIdentity>()
+    val proofs = specs.toSortedMap().map { (classifier, spec) ->
         val stage = originals.validationStages.resolve(classifier)
         val receipt = originals.validationReceipts.resolve("$classifier.json")
         // Reuse the complete installed-package/capability/scenario gate, never
@@ -547,7 +511,7 @@ private fun deriveImportedNativeWrapperHostConsumerProofs(
         val producer = receipt.readReleaseObject().releaseObject("producer")
         val host = installed.resolve("evidence/${input.language.id}/$classifier.tsv")
         val toolchain = installed.resolve("evidence/${input.language.id}/toolchain.tsv")
-        val files = listOf(
+        artifacts += listOf(
             CrossLanguageBindingArtifactIdentity("${input.language.id}-host-consumer-$classifier", host.releaseDigest()),
             CrossLanguageBindingArtifactIdentity("${input.language.id}-host-phase-receipt-$classifier", receipt.releaseDigest()),
             CrossLanguageBindingArtifactIdentity("${input.language.id}-host-toolchain-$classifier", toolchain.releaseDigest()),
@@ -558,10 +522,8 @@ private fun deriveImportedNativeWrapperHostConsumerProofs(
             packageSha256 = row[2], nativeLibrarySha256 = row[3], testId = row[4],
             status = CrossLanguageBindingTestStatus.PASSED,
             candidateCommit = producer.releaseString("commit"), candidateTree = producer.releaseString("tree"),
-        ) to files
+        )
     }
-    val proofs = results.map { it.first }
-    val artifacts = results.flatMap { it.second }
     val originalPackages = nativeWrapperPackageArtifacts(input.language,
         originals.packageStage.resolve("outputs/${input.language.id}"))
     check(input.packageArtifacts.mapValues { it.value.releaseDigest() } ==
