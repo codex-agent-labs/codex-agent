@@ -213,11 +213,80 @@ jobs:
           artifact-ids: ${{ inputs.planArtifactId }}
           merge-multiple: true
           path: build/ci/plan
+      # attach-evidence replaces the ordinary lane upload, so a repeated attempt can no longer read the
+      # ID its android job reported. Take the first unmodified copy this job preserved after that android job
+      # finished. Carried jobs keep their original times; artifact IDs are not in time order.
+      - name: Select the unmodified Android lane upload
+        id: android-input
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ inputs.artifactId }}
+          CI_RUN_ID: ${{ inputs.ciRunId }}
+          APK_CONSUMER: ${{ inputs.apkConsumer }}
+          CANDIDATE_COMMIT: ${{ inputs.candidateCommit }}
+        run: |
+          python3 -I -B - <<'PY'
+          import datetime, json, os, re, subprocess
+          e = os.environ
+          base = f"repos/{e['GITHUB_REPOSITORY']}/actions/"
+          run, attempt, chosen = e['CI_RUN_ID'], int(e['GITHUB_RUN_ATTEMPT']), e['ARTIFACT_ID']
+          if not all(re.fullmatch('[1-9][0-9]*', value) for value in (run, chosen)):
+              raise ValueError('Invalid Android upload selector')
+          def get(path, missing=False):
+              done = subprocess.run(['gh', 'api', base + path], capture_output=True, text=True, timeout=120)
+              if done.returncode:
+                  if missing and re.search(r'\(HTTP 404\)', done.stderr):
+                      return None
+                  raise ValueError('GitHub read failed for ' + path)
+              return json.loads(done.stdout)
+          def utc(text):
+              return datetime.datetime.fromisoformat(text.replace('Z', '+00:00'))
+          def jobs(number):
+              rows, page = [], 1
+              while True:
+                  part = get(f'runs/{run}/attempts/{number}/jobs?per_page=40&page={page}')
+                  rows += part['jobs']
+                  if not part['jobs'] or len(rows) >= part['total_count']:
+                      return rows
+                  page += 1
+          def usable(row):
+              return row['expired'] is False and row['size_in_bytes'] > 0 and str(row['workflow_run']['id']) == run
+          if e['APK_CONSUMER'] != 'true' and run == e['GITHUB_RUN_ID'] and attempt > 1:
+              reported = get('artifacts/' + chosen, missing=True)
+              if reported is None:
+                  builds = [j for j in jobs(attempt) if j['name'].split(' / ')[-1] == 'android']
+                  if len(builds) != 1 or builds[0]['conclusion'] != 'success':
+                      raise ValueError('Android lane producer is ambiguous')
+                  built = utc(builds[0]['completed_at'])
+                  for earlier in range(1, attempt):
+                      name = f"codex-agent-preserved-android-{e['CANDIDATE_COMMIT']}-attempt-{earlier}"
+                      rows = get(f'runs/{run}/artifacts?per_page=100&name={name}')['artifacts']
+                      if not rows:
+                          continue
+                      owners = [j for j in jobs(earlier)
+                                if j['name'].endswith('android-runtime-evidence / firebase-arm64-runtime')]
+                      if len(rows) != 1 or len(owners) != 1 or rows[0]['name'] != name or not usable(rows[0]):
+                          raise ValueError('Preserved Android lane is ambiguous')
+                      owner, row = owners[0], rows[0]
+                      if owner['run_attempt'] != earlier or owner['conclusion'] != 'success':
+                          continue
+                      if not utc(owner['started_at']) <= utc(row['created_at']) <= utc(owner['completed_at']):
+                          raise ValueError('Preserved Android lane is outside its protected job')
+                      if utc(owner['started_at']) < built:
+                          continue  # an earlier android build, not the one this attempt reports
+                      chosen = str(row['id'])
+                      break
+                  else:
+                      raise ValueError('Android lane upload is gone and no attempt preserved it')
+          with open(e['GITHUB_OUTPUT'], 'a') as out:
+              print('artifact-id=' + chosen, file=out)
+          print('Android lane upload', chosen, 'reported' if chosen == e['ARTIFACT_ID'] else 'preserved')
+          PY
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           run-id: ${{ inputs.ciRunId }}
           github-token: ${{ github.token }}
-          artifact-ids: ${{ inputs.artifactId }}
+          artifact-ids: ${{ steps.android-input.outputs.artifact-id }}
           merge-multiple: true
           path: build/ci/android
       - id: evidence
@@ -306,7 +375,7 @@ jobs:
           APK_CONSUMER: ${{ inputs.apkConsumer }}
           PUBLISHER_SHA: ${{ steps.publication.outputs.publisher-sha }}
           PLAN_ARTIFACT_ID: ${{ inputs.planArtifactId }}
-          ARTIFACT_ID: ${{ inputs.artifactId }}
+          ARTIFACT_ID: ${{ steps.android-input.outputs.artifact-id }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
           WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GOOGLE_WORKLOAD_IDENTITY_PROVIDER }}
           GOOGLE_SERVICE_ACCOUNT: ${{ vars.GOOGLE_SERVICE_ACCOUNT }}
@@ -370,7 +439,7 @@ jobs:
           APK_CONSUMER: ${{ inputs.apkConsumer }}
           PUBLISHER_SHA: ${{ steps.publication.outputs.publisher-sha }}
           PLAN_ARTIFACT_ID: ${{ inputs.planArtifactId }}
-          ARTIFACT_ID: ${{ inputs.artifactId }}
+          ARTIFACT_ID: ${{ steps.android-input.outputs.artifact-id }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
           WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GOOGLE_WORKLOAD_IDENTITY_PROVIDER }}
           GOOGLE_SERVICE_ACCOUNT: ${{ vars.GOOGLE_SERVICE_ACCOUNT }}
@@ -412,7 +481,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
-          overwrite: false
+          overwrite: ${{ github.run_attempt != '1' }}
           name: codex-agent-ci-android-firebase-${{ inputs.candidateCommit }}
           path: build/ci/firebase
           compression-level: 0
@@ -428,7 +497,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
-          overwrite: false
+          overwrite: ${{ github.run_attempt != '1' }}
           name: codex-agent-ci-android-firebase-${{ inputs.candidateCommit }}
           path: build/ci/firebase
           compression-level: 0
@@ -550,7 +619,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
-          overwrite: ${{ !inputs.apkConsumer }}
+          overwrite: ${{ !inputs.apkConsumer || github.run_attempt != '1' }}
           name: ${{ format('codex-agent-ci-android-{0}', needs.firebase-arm64-runtime.outputs.candidate_tree) }}
           path: ${{ inputs.apkConsumer && 'build/ci/android-final' || 'build/ci/android' }}
           compression-level: 0
@@ -566,7 +635,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           if-no-files-found: error
-          overwrite: ${{ !inputs.apkConsumer }}
+          overwrite: ${{ !inputs.apkConsumer || github.run_attempt != '1' }}
           name: ${{ format('codex-agent-ci-android-{0}', needs.firebase-arm64-runtime.outputs.candidate_tree) }}
           path: ${{ inputs.apkConsumer && 'build/ci/android-final' || 'build/ci/android' }}
           compression-level: 0

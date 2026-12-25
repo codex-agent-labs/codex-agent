@@ -222,17 +222,22 @@ class ReleaseWorkflowContractTest {
         assertTrue(lane.indexOf("PYTHONDONTWRITEBYTECODE=1") in 0 until lane.indexOf("python3 "))
         assertFalse(" && test -n " in combined)
         assertTrue("name: codex-agent-protected-candidate-diagnostics-" in workflows.getValue("release-candidate.yml"))
-        val apkOverwrite = "overwrite: ${'$'}{{ !inputs.apkConsumer }}"
+        val apkOverwrite = "overwrite: ${'$'}{{ !inputs.apkConsumer || github.run_attempt != '1' }}"
         val conditionalOverwrites = combined.lineSequence().count { it.trim() == apkOverwrite }
         assertEquals(1, conditionalOverwrites)
         assertTrue(apkOverwrite in workflows.getValue("android-runtime-evidence.yml"))
+        // The first attempt must not replace a result; a repeat replaces only its own earlier upload.
+        val repeatedOverwrite = "overwrite: ${'$'}{{ github.run_attempt != '1' }}"
+        val repeatedOverwrites = combined.lineSequence().count { it.trim() == repeatedOverwrite }
+        assertEquals(1, repeatedOverwrites)
+        assertTrue(repeatedOverwrite in workflows.getValue("android-runtime-evidence.yml"))
         val runtimeToolingOverwrite = "overwrite: ${'$'}{{ inputs.tooling-purpose != 'runtime-package' }}"
         val runtimeToolingOverwrites = combined.lineSequence().count { it.trim() == runtimeToolingOverwrite }
         assertEquals(1, runtimeToolingOverwrites)
         assertTrue(runtimeToolingOverwrite in lane.substringAfter("\n    - id: upload_lane\n")
             .substringBefore("\n    - name:"))
         assertEquals(uploads, Regex("(?m)^\\s+overwrite: (?:true|false)$").findAll(combined).count() +
-            conditionalOverwrites + runtimeToolingOverwrites)
+            conditionalOverwrites + repeatedOverwrites + runtimeToolingOverwrites)
     }
 
     @Test
