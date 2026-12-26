@@ -74,11 +74,14 @@ class CSharpBinaryPhaseTest(unittest.TestCase):
               patch.object(worker, "_runtime_worker_command", side_effect=self.command),
               patch.object(worker, "verify_sdk_dotnet_toolchain") as toolchain,
               patch.object(worker, "_request_inventory", return_value={}),
+              patch("products.gradle_bootstrap.authenticated_root_pins") as pins,
               patch.object(worker.subprocess, "run", side_effect=self.process)):
             result = worker.execute(self.plan, producer=self.producer, sdk_version="0.8.0",
                 contract_metadata=self.contract, verified_contract_handoff=self.handoff,
                 compatibility_request=self.request, repository_root=self.root,
                 destination=self.destination, environ={"SAFE": "yes"})
+            pins.return_value.__enter__.assert_called_once()
+            pins.return_value.__exit__.assert_called_once()
             toolchain.assert_called_once_with(self.dotnet_profile)
             return result
 

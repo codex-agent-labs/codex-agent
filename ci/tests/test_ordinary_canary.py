@@ -156,7 +156,11 @@ class ExpiryTest(unittest.TestCase):
 
     def test_the_repository_pins_include_the_aggregate_handoff_original(self) -> None:
         pins = canary.pinned_artifact_ids()
-        self.assertTrue(any(path.startswith(".github/workflows/ci.yml:") for path in pins[16853500809]))
+        # The cold caller no longer selects the S95 aggregate. The read-only
+        # proof workflow still uses it and therefore still requires expiry checks.
+        self.assertTrue(any(path.startswith(".github/workflows/portable-reuse-proof.yml:")
+                            for path in pins[16853500809]))
+        self.assertFalse(any(path.startswith(".github/workflows/ci.yml:") for path in pins[16853500809]))
         self.assertTrue(pins.keys().isdisjoint({12020869488, 12433452038, 12521408629}))
 
 
