@@ -662,6 +662,29 @@ class CompletedFrozenReuseTest(unittest.TestCase):
             for identity in cap.completed_phases():
                 self.assertLessEqual(set(phase_instance_dependencies(identity)), set(cap.completed_phases()))
 
+    def test_claimed_authorities_reject_corruption(self):
+        for fault in ("duplicate", "order", "malformed", "bad-schema", "unknown-field"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                cap, _ = self.fetched(root)
+                rows = copy.deepcopy(self.spec["request"]["phaseAuthorities"])
+                if fault == "duplicate":
+                    rows[-1] = rows[-2]
+                elif fault == "order":
+                    rows[-2:] = rows[-2:][::-1]
+                elif fault == "malformed":
+                    rows[-1]["flagsDigest"] = "invalid"
+                elif fault == "bad-schema":
+                    rows[-1]["outputSchemaVersion"] = True
+                else:
+                    rows[-1]["other"] = 1
+                with patch.object(inventory, "tree_entries", side_effect=({}, {})), \
+                        patch.object(product_reuse, "_authorities", return_value=(rows, None)), \
+                        patch.object(product_reuse, "_versions", return_value=self.spec["request"]["versions"]), \
+                        self.assertRaises(ValueError):
+                    qualification._restrict_completed_reuse(cap, root, "e" * 40)
+                self.assertEqual(50, len(cap.completed_phases()))
+
     def test_requalification_rejects_trust_version_authority_and_contract_changes(self):
         cases = (
             ({"gradle/release/keys/new.pub": "100644 blob new"}, False, False, "public trust"),
@@ -740,6 +763,33 @@ class CompletedFrozenReuseTest(unittest.TestCase):
                       if product_reuse._identity(authority) in phases], None)), \
                 patch.object(product_reuse, "_versions", return_value=spec["request"]["versions"]):
             root = Path(temporary).resolve()
+            # A schema-4 observation may replace a historical dependency only if
+            # its current authority still matches. Neither pass may re-add it.
+            for edited in (package, changed):
+                rows = copy.deepcopy(spec["request"]["phaseAuthorities"])
+                next(item for item in rows if product_reuse._identity(item) == edited)["flagsDigest"] = POLICY
+                with self.subTest(authority=edited), \
+                        patch.object(product_reuse, "_authorities", return_value=(rows, None)):
+                    candidate = copy.copy(cap)
+                    with self.assertRaises(qualification.QualificationInputsChanged):
+                        qualification._restrict_completed_reuse(candidate, root, current_revision)
+            # Even a predecessor observed only by the SDK source, absent from
+            # the native claims, must still have its source authority today.
+            for edited in (False, True):
+                def observed_authorities(_root, revision, phases):
+                    rows = [copy.deepcopy(authority) for authority in spec["request"]["phaseAuthorities"]
+                            if product_reuse._identity(authority) in phases]
+                    if edited and changed in phases and revision == current_revision:
+                        next(item for item in rows if product_reuse._identity(item) == changed)["flagsDigest"] = POLICY
+                    return rows, None
+
+                with self.subTest(observationOnly=edited), \
+                        patch.object(product_reuse, "_authorities", side_effect=observed_authorities):
+                    candidate = copy.copy(cap)
+                    candidate._eligible = frozenset(candidate.completed_phases()) - {changed}
+                    qualification._restrict_completed_reuse(candidate, root, current_revision)
+                    self.assertNotIn(changed, candidate.completed_phases())
+                    self.assertEqual(not edited, package in candidate.completed_phases())
             removed = qualification._restrict_completed_reuse(cap, root, current_revision)
             self.assertIn(changed, removed)
             self.assertIn(package, cap.completed_phases())

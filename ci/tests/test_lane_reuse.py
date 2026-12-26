@@ -238,7 +238,10 @@ class IndexedCandidateTest(unittest.TestCase):
 
 LANE = "ios-rust-device"
 PLAN_TREE = "b" * 40
-TOOLCHAIN = {"cargo": "cargo 1.95.0", "rustc": "release=1.95.0", "xcode": "Xcode 26.6"}
+TOOLCHAIN = {"gradle": "9.4.1", "kotlinPlugin": "2.3.10", "javaRuntime": "17.0.21+9", "javaVendor": "Adoptium",
+             "node": "unavailable", "swift": "Apple Swift 6", "cargo": "cargo 1.95.0",
+             "rustc": "release=1.95.0;commit=" + "a" * 40 + ";host=aarch64-apple-darwin",
+             "xcode": "Xcode 26.6", "platformInputs": "sha256:" + "1" * 64}
 RUNNER = {"arch": "ARM64", "image": "macos26", "imageVersion": "20261117.0516.1", "os": "macOS"}
 INVENTORY = {"production": b"100644 blob p\tsrc/lib.rs\n", "test": b"100644 blob t\ttests/a.rs\n",
              "metadata": b"100644 blob m\tCargo.toml\n"}
@@ -382,7 +385,18 @@ class ReceiptPrefilterTest(unittest.TestCase):
             "promoted-other-pr": (self.artifact(receipt=self.receipt(name, pullRequest=7), promoted=True),
                                   (False, False), (True, True)),
             "incompatible-runner": (self.artifact(receipt=self.receipt(
+                name, runner={**RUNNER, "image": "macos15"}), name=name),
+                (True, True), (False, False)),
+            # D8: an image rollout alone is provenance; every byte-relevant tool is bound in the toolchain.
+            "image-version-rollout": (self.artifact(receipt=self.receipt(
                 name, runner={**RUNNER, "imageVersion": "20260728.0273.1"}), name=name),
+                (False, False), (True, True)),
+            "missing-image-version": (self.artifact(receipt=self.receipt(
+                name, runner={key: value for key, value in RUNNER.items() if key != "imageVersion"}), name=name),
+                (True, True), (False, False)),
+            "incompatible-c-compiler": (self.artifact(receipt=self.receipt(
+                name, toolchain={**TOOLCHAIN, "platformInputs": "sha256:" + "2" * 64,
+                                 "validationActions": "build,metadata,test"}), name=name),
                 (True, True), (False, False)),
             "incompatible-toolchain": (self.artifact(receipt=self.receipt(
                 name, toolchain={**TOOLCHAIN, "cargo": "cargo 1.94.0", "validationActions": "build,metadata,test"}),
@@ -413,6 +427,28 @@ class ReceiptPrefilterTest(unittest.TestCase):
         }
 
     # -- properties -----------------------------------------------------------------------------
+    def test_an_image_rollout_cannot_rely_on_two_equally_incomplete_observations(self):
+        name = f"codex-agent-ci-{LANE}-" + "9" * 40
+        for key in (*TOOLCHAIN, "imageVersion"):
+            if key == "node":
+                continue
+            with self.subTest(key=key):
+                before = {**RUNNER, "imageVersion": "20260728.0273.1"}
+                values = dict(TOOLCHAIN)
+                (before if key == "imageVersion" else values)[key] = "unavailable"
+                with patch.dict(TOOLCHAIN, values):
+                    row = self.artifact(receipt=self.receipt(name, runner=before), name=name)
+                    self.assertTrue(self.verdict(row, "full")[0])
+                    self.assertFalse(self.wrapped_restore([row], "full", "unavailable-" + key)["reused"])
+
+    def test_a_rollout_preserves_original_image_provenance(self):
+        name = f"codex-agent-ci-{LANE}-" + "9" * 40
+        before = {**RUNNER, "imageVersion": "20260728.0273.1"}
+        row = self.artifact(receipt=self.receipt(name, runner=before), name=name)
+        self.assertTrue(self.wrapped_restore([row], "full", "rollover")["reused"])
+        receipt = json.loads((self.root / "rollover/lane-receipt.json").read_bytes())
+        self.assertEqual(before, receipt["runner"])
+
     def test_every_skip_is_a_legacy_rejection_over_fixture_receipts(self):
         for label, (row, expected_skip, expected_admission) in self.variants().items():
             for index, mode in enumerate(("full", "production")):
