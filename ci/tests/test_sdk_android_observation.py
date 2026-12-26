@@ -3,6 +3,9 @@
 import json
 from pathlib import Path
 import subprocess
+import sys
+import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -175,9 +178,73 @@ class AndroidObservationTest(unittest.TestCase):
         self.assertLess(workflow.index("Require the exact protected submission"), workflow.index("Record evidence against"))
         self.assertNotIn("name: ${{ !inputs.", workflow)
         self.assertEqual(2, workflow.count("artifact-ids: ${{ inputs.planArtifactId }}"))
-        self.assertEqual(1, workflow.count("artifact-ids: ${{ inputs.artifactId }}"))
+        self.assertNotIn("artifact-ids: ${{ inputs.artifactId }}", workflow)
+        self.assertEqual(1, workflow.count("artifact-ids: ${{ steps.android-input.outputs.artifact-id }}"))
+        self.assertLess(workflow.index("Verify exact trusted checkout"), workflow.index("id: android-input"))
+        self.assertEqual(2, workflow.count("overwrite: ${{ github.run_attempt != '1' }}\n"
+                                           "          name: codex-agent-ci-android-firebase-"))
         self.assertIn("artifact-ids: ${{ needs.firebase-arm64-runtime.outputs.preserved_input_id }}", workflow)
         self.assertIn("artifact-ids: ${{ needs.firebase-arm64-runtime.outputs.raw_artifact_id }}", workflow)
+
+    def test_repeat_selects_the_preserved_lane_only_after_attach_replaced_it(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/android-runtime-evidence.yml").read_text()
+        step = workflow[workflow.index("        id: android-input\n"):]
+        script = step[step.index("<<'PY'\n") + len("<<'PY'\n"):]
+        script = textwrap.dedent(script[:script.index("\n          PY\n") + 1])
+        commit, base = "c" * 40, "repos/o/r/actions/"
+        name = "codex-agent-preserved-android-" + commit + "-attempt-"
+        job = {"name": "product-validation / android-runtime-evidence / firebase-arm64-runtime", "conclusion": "success",
+               "started_at": "2026-12-24T04:50:00Z", "completed_at": "2026-12-24T04:57:00Z"}
+
+        def upload(attempt, ident, **changes):
+            return {"id": ident, "name": name + str(attempt), "expired": False, "size_in_bytes": 5,
+                    "workflow_run": {"id": 7}, "created_at": "2026-12-24T04:54:16Z", **changes}
+
+        built = {"name": "product-validation / android", "conclusion": "success", "completed_at": "2026-12-24T02:09:10Z"}
+
+        def select(attempt, uploads=(), jobs=None, reported=False, apk="false", android=(built,)):
+            replies = {base + "artifacts/11": {"id": 11}} if reported else {}
+            replies[base + f"runs/7/attempts/{attempt}/jobs?per_page=40&page=1"] = {
+                "total_count": len(android), "jobs": list(android)}
+            for n in range(1, attempt):
+                rows = [row for row in uploads if row["name"] == name + str(n)]
+                replies[base + f"runs/7/artifacts?per_page=100&name={name}{n}"] = {"artifacts": rows}
+                listed = [dict(job, run_attempt=n, **(jobs or {}).get(n, {}))]
+                replies[base + f"runs/7/attempts/{n}/jobs?per_page=40&page=1"] = {"total_count": 1, "jobs": listed}
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "replies.json").write_text(json.dumps(replies))
+                (root / "gh").write_text("#!" + sys.executable + "\nimport json, sys\n"
+                    f"rows = json.load(open({str(root / 'replies.json')!r}))\n"
+                    "if sys.argv[2] not in rows:\n    sys.exit('gh: Not Found (HTTP 404)')\n"
+                    "print(json.dumps(rows[sys.argv[2]]))\n")
+                (root / "gh").chmod(0o700)
+                done = subprocess.run([sys.executable, "-I", "-B", "-c", script], capture_output=True, text=True, env={
+                    "PATH": str(root), "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "7", "CI_RUN_ID": "7",
+                    "GITHUB_RUN_ATTEMPT": str(attempt), "ARTIFACT_ID": "11", "APK_CONSUMER": apk,
+                    "CANDIDATE_COMMIT": commit, "GITHUB_OUTPUT": str(root / "out")})
+                return (root / "out").read_text().strip() if done.returncode == 0 else done.stderr.splitlines()[-1]
+
+        self.assertEqual("artifact-id=11", select(1))
+        self.assertEqual("artifact-id=11", select(2, apk="true"))
+        self.assertEqual("artifact-id=11", select(2, [upload(1, 21)], reported=True))
+        self.assertEqual("artifact-id=21", select(2, [upload(1, 21)]))
+        self.assertEqual("artifact-id=21", select(4, [upload(1, 21), upload(3, 23)]))
+        self.assertEqual("artifact-id=22", select(3, [upload(1, 21), upload(2, 22)], {1: {"conclusion": "failure"}}))
+        # android was rebuilt in attempt 2, so the copy attempt 1 preserved holds another build.
+        second = {2: {"started_at": "2026-12-24T07:00:00Z", "completed_at": "2026-12-24T07:06:00Z"}}
+        rebuilt = [dict(built, completed_at="2026-12-24T06:30:00Z")]
+        copies = [upload(1, 21), upload(2, 9, created_at="2026-12-24T07:03:00Z")]
+        self.assertEqual("artifact-id=9", select(3, copies, second, android=rebuilt))
+        self.assertIn("no attempt preserved it", select(2, [upload(1, 21)], android=rebuilt))
+        for android in ((), (built, built), (dict(built, conclusion="failure"),)):
+            self.assertIn("producer is ambiguous", select(2, [upload(1, 21)], android=android))
+        self.assertIn("no attempt preserved it", select(2))
+        self.assertIn("no attempt preserved it", select(2, [upload(1, 21)], {1: {"conclusion": "failure"}}))
+        self.assertIn("ambiguous", select(2, [upload(1, 21), upload(1, 22)]))
+        self.assertIn("ambiguous", select(2, [upload(1, 21, expired=True)]))
+        self.assertIn("ambiguous", select(2, [upload(1, 21, workflow_run={"id": 8})]))
+        self.assertIn("outside its protected job", select(2, [upload(1, 21, created_at="2026-12-24T05:10:00Z")]))
 
 
 if __name__ == "__main__":
