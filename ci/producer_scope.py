@@ -37,7 +37,7 @@ MAIN = "main"
 PINNED_PULL_REQUEST = 31
 # Reviewed PRs whose campaigns may supply owner-pinned originals. Every consumer still binds
 # the exact pinned run, job, upload digest and workflow; this list only bounds the PR.
-OWNER_PULL_REQUESTS = frozenset({PINNED_PULL_REQUEST, 40, 56})
+OWNER_PULL_REQUESTS = frozenset({PINNED_PULL_REQUEST, 40})
 CI_WORKFLOW = ".github/workflows/ci.yml"
 PRODUCER_EVENTS = frozenset({"pull_request", "merge_group", "workflow_dispatch"})
 CONSUMER_EVENTS = frozenset({"pull_request", "merge_group"})

@@ -40,7 +40,6 @@ gradle/build-logic/src/main/kotlin/codexagent.core-verification.gradle.kts
 gradle/build-logic/src/main/kotlin/codexagent.root-release.gradle.kts
 gradle/libs.versions.toml
 gradle/release/versions/contract.txt
-gradle/verification-metadata.xml
 gradle/wrapper/**
 gradlew
 gradlew.bat
