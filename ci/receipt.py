@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import zipfile
@@ -139,6 +140,44 @@ def create_receipt(arguments: argparse.Namespace) -> None:
     write_json(output_root / "lane-receipt.json", receipt)
 
 
+# An image version is provenance when *both* toolchain observations are
+# complete and identical. Any unknown caller keeps exact runner matching.
+_APPLE_RUST = {
+    "ios-rust-device", "ios-rust-simulator", "ios-native-tests", "ios-framework-device",
+    "ios-framework-simulator", "ios-kotlin-tests", "ios-swift-tests", "ios-package",
+    "ios-privacy-metrics", "consumer-common", "consumer-ios-device", "consumer-ios-simulator",
+}
+_APPLE = _APPLE_RUST | {"ios-swift-build"}
+_NODE = {"contracts", "consumer-node-js", "consumer-node-wasm", "consumer-common"}
+_LINUX = {"android", "consumer-android", "consumer-desktop", "consumer-node-js", "consumer-node-wasm", "contracts"}
+
+
+def _runner_matches(recorded, current, lane, tools):
+    if recorded == current:
+        return True
+    if (set(recorded) != {"os", "arch", "image", "imageVersion"} or set(current) != set(recorded)
+            or any(recorded[k] != current[k] for k in ("os", "arch", "image"))
+            or any(not isinstance(v, str) or not v.strip() or v == "unavailable" or not v.isprintable()
+                   for v in (*recorded.values(), *current.values()))):
+        return False
+    if lane not in _APPLE | _LINUX or current["os"] != ("macOS" if lane in _APPLE else "Linux"):
+        return False
+    required = {"gradle", "kotlinPlugin", "javaRuntime", "javaVendor", "platformInputs"}
+    if not tools or set(tools) != required | {"node", "xcode", "swift", "rustc", "cargo"}:
+        return False
+    if lane in _APPLE:
+        required.update(("xcode", "swift"))
+    if lane in _APPLE_RUST:
+        required.update(("rustc", "cargo"))
+    if lane in _NODE:
+        required.add("node")
+    return (all(isinstance(v, str) and v.isprintable() and v.strip() for v in tools.values())
+            and all(tools[name] != "unavailable" for name in required)
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", tools["platformInputs"]) is not None
+            and (lane not in _APPLE_RUST or re.fullmatch(
+                r"release=[^;]+;commit=[0-9a-f]{40};host=[^;]+", tools["rustc"]) is not None))
+
+
 def validate_receipt(
     receipt_path: Path,
     plan_path: Path,
@@ -190,7 +229,7 @@ def validate_receipt(
         not isinstance(receipt_runner, dict)
         or not receipt_runner
         or not all(isinstance(key, str) and key and isinstance(item, str) and item for key, item in receipt_runner.items())
-        or runner is not None and receipt_runner != runner
+        or runner is not None and not _runner_matches(receipt_runner, runner, receipt_lane, toolchain)
     ):
         raise ValueError("Lane receipt runner identity mismatch")
     receipt_toolchain = receipt["toolchain"]
