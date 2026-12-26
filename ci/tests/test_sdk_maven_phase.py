@@ -36,6 +36,7 @@ class MavenPhaseTest(unittest.TestCase):
             return_value={"FIXTURE": "true"}))
         self.enterContext(patch.object(worker, "_request_inventory", side_effect=lambda path: {path: sha256_file(path)}))
         self.process = self.enterContext(patch.object(worker.subprocess, "run", side_effect=self.produce))
+        self.pins = self.enterContext(patch("products.gradle_bootstrap.authenticated_root_pins"))
         self.android_seed = self.enterContext(patch('products.gradle_bootstrap.seed_sdk_maven_binary_dependencies'))
 
     def record(self, product, component, phase, target, filename="outputs/data.bin", kind="maven"):
@@ -122,9 +123,13 @@ class MavenPhaseTest(unittest.TestCase):
                         if (component, phase) == ("sdk-android", "binary"):
                             self.assertEqual(str(fixture.archive), fields["codexAgent.codexArchiveFile"])
                         if phase == 'binary':
+                            fixture.pins.return_value.__enter__.assert_called_once()
+                            fixture.pins.return_value.__exit__.assert_called_once()
+                            self.assertEqual(fields, fixture.pins.call_args.args[2])
                             fixture.android_seed.assert_called_once()
                             self.assertEqual(fields, fixture.android_seed.call_args.args[-1])
                         else:
+                            fixture.pins.assert_not_called()
                             fixture.android_seed.assert_not_called()
                         self.assertTrue(all(name not in fields for name in (
                             "codexAgent.codexVersion", "codexAgent.codexArchiveSha256", "codexAgent.codexBinarySha256")))

@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 KEY = "sha256:" + "a" * 64
 TREE = "b" * 40
 SDK_RECOVERY_SOURCE = "3f0ad7552e45ab2047dd8751d3c89d20de2e9d15"
+SIGNED_RUNTIME_CALLER = "e654211a41a1c4cb48500c3a9f77eda644642e77"
 
 
 class SdkIosBinaryWorkerWiringTest(unittest.TestCase):
@@ -279,13 +280,18 @@ class SdkIosBinaryWorkerWiringTest(unittest.TestCase):
         self.assertEqual({**{key: original[key] for key in ('artifactId', 'artifactSha256')},
                           'originalProducer': original['producer'],
                           'trustedWorkflowSha': original['workflowSha']}, locator)
+        signed = subprocess.check_output(
+            ['git', 'show', SIGNED_RUNTIME_CALLER + ':.github/workflows/ci.yml'], cwd=ROOT, text=True)
+        signed_locator = json.loads(re.search(
+            r"^      runtimeAggregateHandoffRecovery: '([^']+)'$", signed, re.MULTILINE)[1])
+        signed_source = json.loads(subprocess.check_output(
+            ['git', 'show', SIGNED_RUNTIME_CALLER + ':ci/tests/data/requalified-frozen-reuse.json'],
+            cwd=ROOT))['requalification']['signedSource']
+        self.assertEqual({**{key: signed_source[key] for key in ('artifactId', 'artifactSha256')},
+                          'originalProducer': signed_source['producer'],
+                          'trustedWorkflowSha': signed_source['workflowSha']}, signed_locator)
         current = (ROOT / '.github/workflows/ci.yml').read_text()
-        current_locator = json.loads(re.search(
-            r"^      runtimeAggregateHandoffRecovery: '([^']+)'$", current, re.MULTILINE)[1])
-        current_source = json.loads((ROOT / 'ci/tests/data/requalified-frozen-reuse.json').read_bytes())['requalification']['signedSource']
-        self.assertEqual({**{key: current_source[key] for key in ('artifactId', 'artifactSha256')},
-                          'originalProducer': current_source['producer'],
-                          'trustedWorkflowSha': current_source['workflowSha']}, current_locator)
+        self.assertEqual(["''"], re.findall(r"^      runtimeAggregateHandoffRecovery: (.*)$", current, re.MULTILINE))
         inputs = self.job('sdk-inputs')
         # Execute the real writer/strict reader with the preserved caller locator.
         block = re.search(
