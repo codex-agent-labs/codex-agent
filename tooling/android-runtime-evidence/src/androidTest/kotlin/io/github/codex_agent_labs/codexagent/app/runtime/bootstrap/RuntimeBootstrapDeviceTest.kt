@@ -203,3 +203,5 @@ class RuntimeBootstrapDeviceTest {
         return false
     }
 }
+
+// Diagnostic trial input. Never merged.
