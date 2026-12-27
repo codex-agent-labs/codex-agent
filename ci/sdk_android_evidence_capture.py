@@ -523,7 +523,10 @@ def produce(root, plan, policy, destination):
     with tempfile.TemporaryDirectory(prefix="android-apk-", dir=diagnostics.parent) as temporary:
         prepared = Path(temporary).resolve()
         started = time.monotonic()
-        with (diagnostics / "apk-build.log").open("xb") as log:
+        from products.gradle_bootstrap import authenticated_root_pins
+        properties = dict(arg[2:].split("=", 1) for arg in argv if arg.startswith("-P"))
+        with (diagnostics / "apk-build.log").open("xb") as log, authenticated_root_pins(
+                root, producer["commit"], properties, os.environ, apk=policy):
             exit_code, executed = run_unverified_root_build(argv, cwd=root, environment=dict(os.environ), log=log)
         receipts = {phase: before[Path(policy[phase + "Receipt"])] for phase in ("binary", "package")}
         write_canonical_json(diagnostics / "apk-execution.json", {

@@ -495,14 +495,14 @@ class CompletedSdkControlsTest(unittest.TestCase):
         """PR 40 supplies PR 40's pins; an unlisted PR stops before any GitHub read."""
         import producer_scope
         import product_reuse
-        self.assertEqual({31, 40}, producer_scope.OWNER_PULL_REQUESTS)
+        self.assertEqual({31, 40, 47}, producer_scope.OWNER_PULL_REQUESTS)
         lookup = product_reuse._observe_ci_producer_jobs
         original = {'jobId': 71, 'workflowSha': 'a' * 40, 'artifactId': 72, 'artifactSha256': 'sha256:' + 'b' * 64}
         job = {'id': 71, 'name': 'product-validation / sdk-csharp-binary-desktop',
                'started_at': '2026-01-01T01:00:00Z', 'completed_at': '2026-01-01T01:02:00Z'}
         artifact = {'id': 72, 'created_at': '2026-01-01T01:01:00Z'}
         source = {'jobName': 'product-validation / sdk-collect-4', 'jobId': 71, 'workflowSha': 'a' * 40}
-        for number, admitted in ((31, True), (40, True), (39, False), (41, False)):
+        for number, admitted in ((31, True), (40, True), (47, True), (39, False), (41, False)):
             receipt = deepcopy(self.receipt)
             receipt['producer'].update(workflowPath='.github/workflows/ci.yml', pullRequest=number)
             with self.subTest(number=number), \

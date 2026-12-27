@@ -123,7 +123,7 @@ class RuntimeSourceTestVerificationTest {
             33 to runtimeDesktopTests("commonTest", "desktopTest", "jvmTest"),
             34 to runtimeDesktopTests("commonTest", "webTest", "jsTest"),
             21 to runtimeDesktopTests("commonTest", "webTest", "wasmJsTest"),
-            244 to runtimeDesktopTests("commonTest", "desktopTest", "nativeTest"),
+            245 to runtimeDesktopTests("commonTest", "desktopTest", "nativeTest"),
         ).forEach { (size, ids) -> assertEquals(size, ids.size, ids.joinToString("\n")) }
         val native = runtimeDesktopTests("commonTest", "desktopTest", "nativeTest")
         val lifecycle = native.filter { it.startsWith("$DESKTOP_RUNTIME_TEST_CLASS#") }.toSet()

@@ -5,6 +5,7 @@
 
 package io.github.codex_agent_labs.codexagent.capi
 
+import io.github.codex_agent_labs.codexagent.agent.AgentConversationState
 import io.github.codex_agent_labs.codexagent.agent.AgentConversationStatus
 import io.github.codex_agent_labs.codexagent.agent.AgentMessage
 import io.github.codex_agent_labs.codexagent.agent.AgentTurnProgress
@@ -17,6 +18,7 @@ import kotlinx.cinterop.ULongVar
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.value
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -62,7 +64,7 @@ public fun codexAgentConversationCanStartTurnGet(
     conversation: COpaquePointer?,
     outSnapshot: CPointer<COpaquePointerVar>?,
 ): Int = conversationBooleanStateFlowGet(context, conversation, outSnapshot) {
-    it.core.canStartTurn.value
+    it.core.canStartTurn
 }
 
 @CName("codex_agent_conversation_can_reload_get")
@@ -71,7 +73,7 @@ public fun codexAgentConversationCanReloadGet(
     conversation: COpaquePointer?,
     outSnapshot: CPointer<COpaquePointerVar>?,
 ): Int = conversationBooleanStateFlowGet(context, conversation, outSnapshot) {
-    it.core.canReload.value
+    it.core.canReload
 }
 
 @CName("codex_agent_conversation_can_cancel_turn_get")
@@ -80,7 +82,7 @@ public fun codexAgentConversationCanCancelTurnGet(
     conversation: COpaquePointer?,
     outSnapshot: CPointer<COpaquePointerVar>?,
 ): Int = conversationBooleanStateFlowGet(context, conversation, outSnapshot) {
-    it.core.canCancelTurn.value
+    it.core.canCancelTurn
 }
 
 @CName("codex_agent_conversation_can_run_shell_command_get")
@@ -89,7 +91,7 @@ public fun codexAgentConversationCanRunShellCommandGet(
     conversation: COpaquePointer?,
     outSnapshot: CPointer<COpaquePointerVar>?,
 ): Int = conversationBooleanStateFlowGet(context, conversation, outSnapshot) {
-    it.core.canRunShellCommand.value
+    it.core.canRunShellCommand
 }
 
 @CName("codex_agent_conversation_is_turn_active_get")
@@ -98,7 +100,7 @@ public fun codexAgentConversationIsTurnActiveGet(
     conversation: COpaquePointer?,
     outSnapshot: CPointer<COpaquePointerVar>?,
 ): Int = conversationBooleanStateFlowGet(context, conversation, outSnapshot) {
-    it.core.isTurnActive.value
+    it.core.isTurnActive
 }
 
 @CName("codex_agent_conversation_current_messages_subscribe")
@@ -121,7 +123,7 @@ public fun codexAgentConversationCurrentMessagesSubscribe(
     callback,
     userData,
     outSubscription,
-    states = { wrapper -> wrapper.lifecycleAware(wrapper.core.currentMessages) },
+    states = { wrapper -> conversationSnapshots(wrapper.core.currentMessages, wrapper.core.state) },
     snapshot = { contextPointer, value ->
         createSnapshot(
             contextPointer,
@@ -150,7 +152,7 @@ public fun codexAgentConversationActiveTurnProgressSubscribe(
     callback,
     userData,
     outSubscription,
-    states = { wrapper -> wrapper.lifecycleAware(wrapper.core.activeTurnProgress) },
+    states = { wrapper -> conversationSnapshots(wrapper.core.activeTurnProgress, wrapper.core.state) },
     snapshot = { contextPointer, value ->
         createSnapshot(
             contextPointer,
@@ -309,9 +311,10 @@ private fun conversationBooleanStateFlowGet(
     context: COpaquePointer?,
     conversation: COpaquePointer?,
     outSnapshot: CPointer<COpaquePointerVar>?,
-    value: (CodexAgentCConversation) -> Boolean,
+    states: (CodexAgentCConversation) -> StateFlow<Boolean>,
 ): Int = conversationStateFlowGet(context, conversation, outSnapshot) { contextPointer, wrapper ->
-    createCodexAgentCBooleanStateSnapshot(contextPointer, value(wrapper))
+    val snapshot = conversationSnapshot(states(wrapper), wrapper.core.state) { false }
+    createCodexAgentCBooleanStateSnapshot(contextPointer, snapshot.first)
 }
 
 private fun <T> conversationStateFlowSubscribe(
@@ -354,26 +357,40 @@ private fun conversationBooleanStateFlowSubscribe(
     callback: CodexAgentCStateCallback?,
     userData: COpaquePointer?,
     outSubscription: CPointer<COpaquePointerVar>?,
-    states: (CodexAgentCConversation) -> Flow<Boolean>,
+    states: (CodexAgentCConversation) -> StateFlow<Boolean>,
 ): Int = conversationStateFlowSubscribe(
     context,
     conversation,
     callback,
     userData,
     outSubscription,
-    states = { wrapper -> wrapper.booleanLifecycleAware(states(wrapper)) },
+    states = { wrapper -> conversationBooleanSnapshots(states(wrapper), wrapper.core.state) },
     snapshot = ::createCodexAgentCBooleanStateSnapshot,
 )
 
-private fun <T> CodexAgentCConversation.lifecycleAware(states: Flow<T>): Flow<Pair<T, Boolean>> =
-    combine(states, core.state) { value, state ->
-        val terminal = state.status == AgentConversationStatus.CLOSED
-        value to terminal
-    }.distinctUntilChanged()
+internal fun conversationBooleanSnapshots(
+    values: StateFlow<Boolean>,
+    state: StateFlow<AgentConversationState>,
+): Flow<Pair<Boolean, Boolean>> = conversationSnapshots(values, state) { false }
 
-private fun CodexAgentCConversation.booleanLifecycleAware(
-    states: Flow<Boolean>,
-): Flow<Pair<Boolean, Boolean>> = combine(states, core.state) { value, state ->
-    val terminal = state.status == AgentConversationStatus.CLOSED
-    (if (terminal) false else value) to terminal
+private fun <T> conversationSnapshots(
+    values: StateFlow<T>,
+    state: StateFlow<AgentConversationState>,
+    closedValue: () -> T = { values.value },
+): Flow<Pair<T, Boolean>> = combine(values, state) { _, _ ->
+    // The two collectors can wake in either order. Use them only to trigger a fresh read.
+    conversationSnapshot(values, state, closedValue)
 }.distinctUntilChanged()
+
+private inline fun <T> conversationSnapshot(
+    values: StateFlow<T>,
+    state: StateFlow<AgentConversationState>,
+    closedValue: () -> T,
+): Pair<T, Boolean> {
+    // CLOSED is irreversible. Reading the value first makes the pair valid at that read
+    // if still open. On close, flags are false even before their own flows update.
+    // Close preserves messages (including pending ones) and progress. Read them again
+    // in case the last update and close happened between the two reads.
+    val value = values.value
+    return if (state.value.status == AgentConversationStatus.CLOSED) closedValue() to true else value to false
+}
