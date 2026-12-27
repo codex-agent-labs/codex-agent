@@ -5,18 +5,20 @@
 
 package io.github.codex_agent_labs.codexagent.capi
 
+import io.github.codex_agent_labs.codexagent.agent.AgentConversationState
 import io.github.codex_agent_labs.codexagent.agent.AgentConversationStatus
 import io.github.codex_agent_labs.codexagent.agent.AgentTurnRequest
 import io.github.codex_agent_labs.codexagent.agent.CodexConversation
 import io.github.codex_agent_labs.codexagent.agent.CodexHostState
+import io.github.codex_agent_labs.codexagent.agent.ConversationId
 import io.github.codex_agent_labs.codexagent.agent.CodexPathWorkspaceSelection
 import io.github.codex_agent_labs.codexagent.agent.CodexRuntimeFeature
 import kotlin.concurrent.atomics.AtomicInt
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.COpaquePointerVar
@@ -35,7 +37,14 @@ import kotlinx.cinterop.pointed
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.value
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -46,6 +55,51 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
 class CodexAgentCConversationDerivedFlowsTest {
+    @Test
+    fun closeProducesOneTerminalBooleanWhicheverCollectorWakesFirst() {
+        for (valueFirst in listOf(true, false)) {
+            val queue = mutableListOf<Runnable>()
+            val dispatcher = object : CoroutineDispatcher() {
+                override fun dispatch(context: CoroutineContext, block: Runnable) {
+                    queue.add(block)
+                }
+            }
+            fun drain(held: Int = 0) {
+                var remaining = 100
+                while (queue.size > held) {
+                    check(remaining-- > 0) { "Derived flow did not settle" }
+                    queue.removeAt(held).run()
+                }
+            }
+            val scope = CoroutineScope(dispatcher)
+            val state = MutableStateFlow(
+                AgentConversationState(status = AgentConversationStatus.READY, conversationId = ConversationId("test")),
+            )
+            val values = MutableStateFlow(state.value.canReload)
+            val events = mutableListOf<Pair<Boolean, Boolean>>()
+            try {
+                scope.launch { conversationBooleanSnapshots(values, state).toList(events) }
+                drain()
+                assertEquals(listOf(true to false), events)
+                state.value = state.value.copy(status = AgentConversationStatus.CLOSED)
+                if (valueFirst) {
+                    // Hold the CLOSED wakeup and let the derived false reach the transform first.
+                    assertEquals(1, queue.size)
+                    values.value = state.value.canReload
+                    drain(held = 1)
+                } else {
+                    drain()
+                    values.value = state.value.canReload
+                }
+                drain()
+                assertEquals(listOf(true to false, false to true), events)
+            } finally {
+                scope.cancel()
+                drain()
+            }
+        }
+    }
+
     @Test
     fun currentMessagesGetterSubscriptionAndProjectorsPreserveOrderedOwnedTransitions(): Unit = runBlocking {
         val fixture = derivedFlowFixture(setOf(CodexRuntimeFeature.SHELL_COMMANDS))
@@ -176,7 +230,10 @@ class CodexAgentCConversationDerivedFlowsTest {
                 }
                 receiveBoolean(graph.context, shell, false)
                 graph.conversation.close()
-                receiveClosedBoolean(graph.context, shell)
+                receiveBoolean(graph.context, shell, false, terminal = true)
+                assertBooleanGet(graph.context, false) {
+                    codexAgentConversationCanRunShellCommandGet(graph.context, graph.conversationHandle, it)
+                }
                 destroyAndQuiesceDerivedFlowSubscription(graph.context, shell)
             }
         } finally {
@@ -645,38 +702,6 @@ private suspend fun receiveBoolean(
     }
 }
 
-/**
- * The close step of a boolean derived flow. The C ABI combines the value flow with the state flow,
- * and the two are collected independently: close publishes the CLOSED state before the value, so
- * the value's new false can pair with the previous non-closed state first. That yields at most one
- * non-terminal false (later identical pairs are suppressed) before exactly one terminal false.
- * Every event keeps the full identity, status and value checks; anything else still fails.
- */
-private suspend fun receiveClosedBoolean(context: COpaquePointer, subscription: DerivedFlowSubscription) {
-    var interim = 0
-    while (true) {
-        val event = checkNotNull(withTimeoutOrNull(DERIVED_FLOW_TIMEOUT_MILLIS) {
-            subscription.observer.events.receive()
-        }) { "timed out waiting for the terminal derived-flow callback" }
-        assertEquals(context, event.context)
-        assertEquals(subscription.slot.pointed.value, event.subscription)
-        assertEquals(subscription.slot.pointed.value, event.publishedSubscription)
-        assertEquals(subscription.observer.userData, event.userData)
-        assertEquals(CODEX_AGENT_STATUS_OK, event.eventStatus)
-        val snapshot = assertNotNull(event.snapshot)
-        memScoped {
-            val value = alloc<IntVar>().also { it.value = -1 }
-            assertEquals(CODEX_AGENT_STATUS_OK, codexAgentStateBooleanValue(context, snapshot, value.ptr))
-            assertEquals(0, value.value)
-            destroyDerivedFlowSnapshot(context, snapshot)
-        }
-        if (event.terminal == 1) return
-        assertEquals(0, event.terminal)
-        interim += 1
-        assertTrue(interim <= 1, "more than one non-terminal event after close")
-    }
-}
-
 private suspend fun receiveMessages(
     context: COpaquePointer,
     subscription: DerivedFlowSubscription,
@@ -992,7 +1017,10 @@ private suspend fun verifyDerivedBooleanFlow(
                 getter(graph.context, graph.conversationHandle, it)
             }
             graph.conversation.close()
-            receiveClosedBoolean(graph.context, subscription)
+            receiveBoolean(graph.context, subscription, false, terminal = true)
+            assertBooleanGet(graph.context, false) {
+                getter(graph.context, graph.conversationHandle, it)
+            }
             destroyAndQuiesceDerivedFlowSubscription(graph.context, subscription)
         }
     } finally {

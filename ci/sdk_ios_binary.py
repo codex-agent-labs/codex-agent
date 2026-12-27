@@ -210,9 +210,11 @@ def execute(
     started = time.monotonic_ns()
     return_code, launch_error = None, None
     try:
-        with (destination / "gradle.log").open("xb") as log:
+        from products.gradle_bootstrap import AUTHENTICATED_ROOT_PINS, authenticated_root_pins
+        with (destination / "gradle.log").open("xb") as log, authenticated_root_pins(
+                root, producer["commit"], fields, environment) as pins_digest:
             process = subprocess.run(
-                command, cwd=root, env=environment, stdout=log,
+                command, cwd=root, env={**environment, AUTHENTICATED_ROOT_PINS: pins_digest}, stdout=log,
                 stderr=subprocess.STDOUT, check=False,
             )
             return_code = process.returncode

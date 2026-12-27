@@ -5,6 +5,7 @@ import org.gradle.api.file.Directory
 import org.gradle.api.file.RegularFile
 import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.TaskProvider
+import org.gradle.kotlin.dsl.extra
 import org.gradle.kotlin.dsl.register
 
 internal data class AppleRustSliceSelection(
@@ -128,6 +129,9 @@ internal fun Project.registerAppleRustSliceReuse(inputs: AppleRustSliceRegistrat
         nativeTestRustToolchain.set(inputs.compilerSettings.getValue("rustToolchain"))
         nativeTestRustSrcComponent.set("not-required")
         nativeTestCommands.set(commands); evidenceDirectory.set(inputs.evidenceDirectory)
+        if (rootProject.extra.properties["codexAgent.authenticatedSdkComponent"] == "sdk-ios") {
+            authenticatedRootPins.set(providers.environmentVariable(AUTHENTICATED_ROOT_PINS))
+        }
         provenanceFile.set(provenance); xcodeVersionFile.set(xcode); swiftVersionFile.set(swift)
         nativeInputs.from(inputs.nativeInputs); repositoryDirectory.set(repository)
         importedRustDirectory.set(imported); canonicalEvidenceFile.set(imported.map { it.file("ios-native-evidence.json") })
