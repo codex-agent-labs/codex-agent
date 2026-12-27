@@ -177,11 +177,7 @@ def execute(plan, *, producer, sdk_version, repository_root, destination, enviro
     started = time.monotonic_ns()
     return_code, launch_error = None, None
     try:
-        from contextlib import nullcontext
-        from products.gradle_bootstrap import authenticated_root_pins
-        pins = (authenticated_root_pins(root, current["commit"], fields, environment)
-                if phase == "binary" else nullcontext())
-        with (destination / "gradle.log").open("xb") as log, pins:
+        with (destination / "gradle.log").open("xb") as log:
             try:
                 result = subprocess.run(command, cwd=root, env=environment, stdout=log,
                                         stderr=subprocess.STDOUT, check=False)

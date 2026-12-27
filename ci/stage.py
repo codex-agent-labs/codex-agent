@@ -205,7 +205,6 @@ TOOLCHAIN_IDENTITY = {
     "cargo": "CODEX_CI_CARGO",
     "xcode": "CODEX_CI_XCODE",
     "swift": "CODEX_CI_SWIFT",
-    "platformInputs": "CODEX_CI_PLATFORM_INPUTS",
 }
 
 
