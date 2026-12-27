@@ -2,6 +2,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import javax.inject.Inject
 import kotlinx.serialization.json.JsonPrimitive
@@ -19,6 +20,7 @@ import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
@@ -26,6 +28,7 @@ import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 import org.gradle.process.ExecOperations
 import org.gradle.work.DisableCachingByDefault
+import org.w3c.dom.Element
 
 internal fun encodedNativeTestCommands(values: List<String>): List<AppleNativeTestCommand> = values.map { value ->
     val parts = value.split('\u001f')
@@ -200,6 +203,8 @@ abstract class ImportAppleRustEvidenceTask @Inject constructor(private val exec:
     @get:Input abstract val nativeTestRustToolchain: Property<String>
     @get:Input abstract val nativeTestRustSrcComponent: Property<String>
     @get:Input abstract val nativeTestCommands: ListProperty<String>
+    /** Digest of the worker's root pins extension; set only for the authenticated iOS SDK binary build. */
+    @get:Input @get:Optional abstract val authenticatedRootPins: Property<String>
     @get:InputDirectory @get:PathSensitive(PathSensitivity.NONE) abstract val evidenceDirectory: DirectoryProperty
     @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val provenanceFile: RegularFileProperty
     @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val xcodeVersionFile: RegularFileProperty
@@ -213,7 +218,9 @@ abstract class ImportAppleRustEvidenceTask @Inject constructor(private val exec:
 
     @TaskAction fun importEvidence() {
         val repository = repositoryDirectory.get().asFile.canonicalFile
-        val (commit, tree) = verifyAppleEvidenceCheckout(exec, repository, candidateCommit.get())
+        val (commit, tree, extendedRootPins) = inspectAppleEvidenceCheckout(
+            exec, repository, candidateCommit.get(), authenticatedRootPins.orNull,
+        )
         val evidence = evidenceDirectory.get().asFile
         val identities = appleRustSliceSpecs.associate { spec ->
             val (producerCommit, producerTree) = appleProofProducerIdentity(
@@ -246,7 +253,9 @@ abstract class ImportAppleRustEvidenceTask @Inject constructor(private val exec:
         canonicalEvidenceFile.get().asFile.atomicWriteJson(buildJsonObject {
             put("schemaVersion", JsonPrimitive(2)); put("protocol", JsonPrimitive("codex-agent-ios-native-evidence-v2"))
             put("result", JsonPrimitive("passed")); put("candidateCommit", JsonPrimitive(commit))
-            put("candidateTree", JsonPrimitive(tree)); put("cleanCheckout", JsonPrimitive(true))
+            put("candidateTree", JsonPrimitive(tree)); put("cleanCheckout", JsonPrimitive(!extendedRootPins))
+            // Readers require a clean checkout and exact fields, so this build-local receipt cannot stand in for one.
+            if (extendedRootPins) put("authenticatedRootPinsSha256", JsonPrimitive(authenticatedRootPins.get()))
             put("nativeInputsSha256", JsonPrimitive(identity.nativeInputsSha256))
             put("nativeProvenanceSha256", JsonPrimitive(identity.provenanceSha256))
             put("compilerSettingsSha256", JsonPrimitive(identity.compilerSettingsSha256))
@@ -267,20 +276,76 @@ abstract class ImportAppleRustEvidenceTask @Inject constructor(private val exec:
     }
 }
 
+internal const val ROOT_PINS_PATH = "gradle/verification-metadata.xml"
+internal const val AUTHENTICATED_ROOT_PINS = "CODEX_AGENT_AUTHENTICATED_ROOT_PINS_SHA256"
+
+/** True only for the committed pins plus appended pins of this project's own, already authenticated, modules. */
+internal fun extendsRootPins(committed: ByteArray, extended: ByteArray): Boolean {
+    fun sections(bytes: ByteArray): List<Element> {
+        val document = secureDocumentBuilderFactory(namespaceAware = true).apply { isIgnoringComments = true }
+            .newDocumentBuilder().parse(bytes.inputStream())
+        return document.documentElement.elements().also {
+            check(document.documentElement.localName == "verification-metadata" &&
+                it.map(Element::getLocalName) == listOf("configuration", "components")) { "Unexpected root pins layout" }
+        }
+    }
+    val (configuration, components) = sections(committed)
+    val (currentConfiguration, currentComponents) = sections(extended)
+    val original = components.elements()
+    val current = currentComponents.elements()
+    return configuration.isEqualNode(currentConfiguration) && current.size > original.size &&
+        original.indices.all { original[it].isEqualNode(current[it]) } &&
+        original.none { it.getAttribute("group") == "io.github.codex-agent-labs" } &&
+        current.drop(original.size).all {
+            it.localName == "component" && it.getAttribute("group") == "io.github.codex-agent-labs"
+        }
+}
+
+private fun Element.elements(): List<Element> =
+    (0 until childNodes.length).map(childNodes::item).filterIsInstance<Element>()
+
+internal data class AppleEvidenceCheckout(val commit: String, val tree: String, val extendedRootPins: Boolean)
+
 internal fun verifyAppleEvidenceCheckout(
     exec: ExecOperations,
     repository: File,
     expectedCommit: String,
-): Pair<String, String> {
+): Pair<String, String> = inspectAppleEvidenceCheckout(exec, repository, expectedCommit, null).let { it.commit to it.tree }
+
+/**
+ * A clean checkout. Only the authenticated iOS SDK binary import may pass [authenticatedRootPins]: its worker extends
+ * the root pins for that one Gradle run (authenticated_root_pins in ci/products/gradle_bootstrap.py). Then that file
+ * may differ, unstaged and with its committed mode, if it has exactly the announced digest and every committed pin.
+ */
+internal fun inspectAppleEvidenceCheckout(
+    exec: ExecOperations,
+    repository: File,
+    expectedCommit: String,
+    authenticatedRootPins: String?,
+): AppleEvidenceCheckout {
     check(expectedCommit.matches(Regex("[0-9a-f]{40}"))) { "Candidate commit must be 40 lowercase hexadecimal characters" }
-    fun git(vararg args: String): String {
+    fun gitBytes(vararg args: String): ByteArray {
         val output = ByteArrayOutputStream()
         exec.exec { workingDir(repository); commandLine("git", *args); standardOutput = output }.assertNormalExitValue()
-        return output.toString(UTF_8).trim()
+        return output.toByteArray()
     }
+    fun git(vararg args: String): String = gitBytes(*args).toString(UTF_8).trim()
     val commit = git("rev-parse", "HEAD^{commit}")
     check(commit == expectedCommit) { "Apple native evidence checkout commit mismatch" }
-    val status = git("status", "--porcelain=v1", "--untracked-files=normal")
-    check(status.isBlank()) { "Apple native evidence requires a clean checkout:\n$status" }
-    return commit to git("rev-parse", "$commit^{tree}")
+    // Raw records: trimming would drop the first status column, which tells staged from unstaged.
+    val status = gitBytes("status", "--porcelain=v1", "-z", "--untracked-files=normal").toString(UTF_8)
+    if (status.isNotEmpty()) {
+        val message = "Apple native evidence requires a clean checkout:\n${status.replace('\u0000', '\n')}"
+        val pins = repository.resolve(ROOT_PINS_PATH)
+        check(authenticatedRootPins != null && status == " M $ROOT_PINS_PATH\u0000" &&
+            Files.isRegularFile(pins.toPath(), LinkOption.NOFOLLOW_LINKS)) { message }
+        val (oldMode, newMode) = gitBytes("diff-files", "--raw", "-z", "--", ROOT_PINS_PATH).toString(UTF_8)
+            .removePrefix(":").split(' ')
+        val current = pins.readBytes()
+        check(oldMode == newMode && current.inputStream().releaseDigest() == authenticatedRootPins &&
+            extendsRootPins(gitBytes("cat-file", "blob", "$commit:$ROOT_PINS_PATH"), current)) {
+            "$message(the root pins are not the authenticated extension)"
+        }
+    }
+    return AppleEvidenceCheckout(commit, git("rev-parse", "$commit^{tree}"), extendedRootPins = status.isNotEmpty())
 }

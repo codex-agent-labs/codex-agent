@@ -126,6 +126,20 @@ class AppleVerifiedDistributionTest {
                 "1".repeat(40), "2".repeat(40), "3".repeat(40), "4".repeat(40),
             )
         }
+        // The receipt of a build that ran with extended root pins never counts as clean evidence.
+        val clean = nativeReceiptJson("3".repeat(40), "4".repeat(40))
+        val unclean = clean.replace("\"cleanCheckout\":true", "\"cleanCheckout\":false")
+        val pins = "\"authenticatedRootPinsSha256\":\"${"d".repeat(64)}\""
+        listOf(unclean, unclean.dropLast(1) + ",$pins}", clean.dropLast(1) + ",$pins}").forEach { text ->
+            assertFalse(text == clean)
+            current.writeText(text)
+            assertFailsWith<IllegalStateException> {
+                verifyAppleNativeEvidenceReceiptReuse(
+                    original, current,
+                    "1".repeat(40), "2".repeat(40), "3".repeat(40), "4".repeat(40),
+                )
+            }
+        }
         original.parentFile.deleteRecursively()
         current.parentFile.deleteRecursively()
     }

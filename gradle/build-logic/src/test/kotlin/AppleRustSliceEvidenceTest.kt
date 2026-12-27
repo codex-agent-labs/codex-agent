@@ -1,4 +1,5 @@
 import java.io.File
+import javax.inject.Inject
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -10,9 +11,138 @@ import org.gradle.api.file.Directory
 import org.gradle.api.file.RegularFile
 import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.TaskProvider
+import org.gradle.process.ExecOperations
 import org.gradle.testfixtures.ProjectBuilder
 
+internal abstract class RootPinsExec @Inject constructor(val operations: ExecOperations)
+
 class AppleRustSliceEvidenceTest {
+    @Test
+    fun `evidence checkout accepts only the announced extension of the committed root pins`() {
+        val repository = createTempDirectory("apple-root-pins").toFile()
+        try {
+            val exec = ProjectBuilder.builder().build().objects.newInstance(RootPinsExec::class.java).operations
+            fun git(vararg args: String): String {
+                val process = ProcessBuilder("git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args)
+                    .directory(repository).redirectErrorStream(true).start()
+                val output = process.inputStream.bufferedReader().readText()
+                check(process.waitFor() == 0) { output }
+                return output.trim()
+            }
+            fun component(group: String, digest: String) = "<component group=\"$group\" name=\"a\" version=\"1\">\n" +
+                "  <artifact name=\"a.jar\"><sha256 value=\"${digest.repeat(64)}\"/></artifact>\n</component>"
+            fun pins(components: String, signatures: String = "false") =
+                "<?xml version='1.0' encoding='utf-8'?>\n" +
+                    "<verification-metadata xmlns=\"https://schema.gradle.org/dependency-verification\">\n" +
+                    "<configuration><verify-metadata>true</verify-metadata>" +
+                    "<verify-signatures>$signatures</verify-signatures></configuration>\n" +
+                    "<components>\n$components\n</components></verification-metadata>"
+            val external = component("com.example", "1")
+            val own = component("io.github.codex-agent-labs", "2")
+            val file = repository.resolve("gradle/verification-metadata.xml").apply { parentFile.mkdirs() }
+            val committed = "<!-- reviewed -->\n".let { pins(external).replace("<components>", "$it<components>") }
+            file.writeText(committed)
+            git("init", "-q"); git("add", "."); git("commit", "-qm", "pins")
+            val head = git("rev-parse", "HEAD")
+            fun verify(digest: String?) = inspectAppleEvidenceCheckout(exec, repository, head, digest)
+            fun refused(label: String, digest: String? = file.releaseDigest()) {
+                val failure = assertFailsWith<IllegalStateException>(label) { verify(digest) }
+                assertTrue(failure.message.orEmpty().startsWith("Apple native evidence requires a clean checkout"), label)
+            }
+            val clean = AppleEvidenceCheckout(head, git("rev-parse", "HEAD^{tree}"), extendedRootPins = false)
+            assertEquals(clean, verify(null))
+            assertEquals(clean, verify("0".repeat(64)))
+            assertEquals(clean.commit to clean.tree, verifyAppleEvidenceCheckout(exec, repository, head))
+
+            val extended = pins("$external\n$own")
+            file.writeText(extended)
+            assertEquals(clean.copy(extendedRootPins = true), verify(file.releaseDigest()))
+            assertFailsWith<IllegalStateException>("Every other caller stays strict") {
+                verifyAppleEvidenceCheckout(exec, repository, head)
+            }
+            refused("unannounced", null)
+            assertTrue(file.setExecutable(true))
+            refused("executable")
+            assertTrue(file.setExecutable(false))
+            refused("other digest", "0".repeat(64))
+            mapOf(
+                "changed pin" to pins(component("com.example", "3") + "\n$own"),
+                "removed pin" to pins(own),
+                "foreign addition" to pins("$external\n$own\n" + component("org.example", "2")),
+                "reordered" to pins("$own\n$external"),
+                "weaker policy" to pins("$external\n$own", signatures = "true"),
+                "nothing added" to pins(external),
+            ).forEach { (label, text) -> file.writeText(text); refused(label) }
+
+            file.writeText(extended)
+            val other = repository.resolve("untracked.txt").apply { writeText("x") }
+            refused("untracked file")
+            other.delete()
+            assertEquals(clean.copy(extendedRootPins = true), verify(file.releaseDigest()))
+            git("add", ".")
+            refused("staged")
+            file.appendText("\n")
+            refused("staged and unstaged")
+            git("reset", "-q")
+            file.delete()
+            refused("deleted", "0".repeat(64))
+            file.writeText(committed)
+            assertEquals(clean, verify(null))
+        } finally {
+            repository.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `evidence checkout accepts the extension written by the actual worker code`() {
+        val repository = createTempDirectory("apple-worker-pins").toFile().canonicalFile
+        val source = File("../..").canonicalFile
+        val worker = """
+            import hashlib, subprocess, sys
+            from pathlib import Path
+            from unittest.mock import patch
+            source, root = sys.argv[1:]
+            sys.path[:0] = [source, source + "/ci"]
+            from products import gradle_bootstrap as g
+            def bundle(*args, **kwargs):
+                module = args[-1] / "maven/io/github/codex-agent-labs/codex-agent-core/0.8.0"
+                module.mkdir(parents=True)
+                (module / "core.jar").write_bytes(b"verified")
+                return {"mavenFiles": [{"path": "maven/io/github/codex-agent-labs/codex-agent-core/0.8.0/core.jar",
+                    "bytes": 8, "sha256": "sha256:" + hashlib.sha256(b"verified").hexdigest()}]}
+            properties = {"codexAgent." + name: name for name in ("contractPayload", "contractMetadataReceipt",
+                "contractAttestation", "contractAttestationSignature", "contractPublicKey")}
+            properties.update({"codexAgent.contractVersion": "0.8.0", "codexAgent.component": "sdk-ios"})
+            head = subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
+            with patch("products.contract_attestation.materialize_contract_payload", side_effect=bundle), \
+                    g.authenticated_root_pins(Path(root), head, properties, {}) as digest:
+                print(digest, flush=True)
+                sys.stdin.readline()
+        """.trimIndent()
+        try {
+            val exec = ProjectBuilder.builder().build().objects.newInstance(RootPinsExec::class.java).operations
+            fun git(vararg args: String) = ProcessBuilder(
+                "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args,
+            ).directory(repository).redirectErrorStream(true).start().let { process ->
+                val output = process.inputStream.bufferedReader().readText()
+                check(process.waitFor() == 0) { output }
+                output.trim()
+            }
+            source.resolve(ROOT_PINS_PATH).copyTo(repository.resolve(ROOT_PINS_PATH))
+            git("init", "-q"); git("add", "."); git("commit", "-qm", "pins")
+            val head = git("rev-parse", "HEAD")
+            val process = ProcessBuilder("python3", "-B", "-c", worker, source.path, repository.path)
+                .redirectError(ProcessBuilder.Redirect.INHERIT).start()
+            val digest = process.inputStream.bufferedReader().readLine()
+            assertTrue(inspectAppleEvidenceCheckout(exec, repository, head, digest).extendedRootPins)
+            process.outputStream.use { it.write('\n'.code) }
+            assertEquals(0, process.waitFor())
+            assertFalse(inspectAppleEvidenceCheckout(exec, repository, head, digest).extendedRootPins)
+        } finally {
+            repository.deleteRecursively()
+        }
+    }
+
     @Test
     fun `native compiler settings come from tracked provenance and require strings`() {
         val provenance = File("../../codex-agent-runtime-ios/native/provenance.json").readReleaseObject()
