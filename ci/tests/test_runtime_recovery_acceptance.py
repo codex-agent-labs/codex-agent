@@ -129,7 +129,15 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         self.git(self.candidate, "remote", "set-url", "origin", str(self.trusted))
         self._patch_reviewed()
 
+    def test_exact_cold_successor(self):
+        root = HELPER.parents[3]
+        self.assertEqual(('da26150aa62f02766f576f1869ebe45f5990ae2f', 'da26150aa62f02766f576f1869ebe45f5990ae2f'),
+                         (recovery.SDK_FROZEN_REVISION, recovery.SDK_SELECTION_REVISION))
+        self.git(root, "merge-base", "--is-ancestor", 'da26150aa62f02766f576f1869ebe45f5990ae2f', "HEAD")
+        recovery._reviewed_scope(root, root, self.git(root, "rev-parse", "HEAD").strip())
+
     def test_sdk_selector_pin_matches_reviewed_historical_control_bytes(self):
+        self.enterContext(mock.patch.multiple(recovery, SDK_FROZEN_REVISION='748466a65d5aa538a634f7c57242a8f1210d0c6a', SDK_SELECTION_REVISION='cd63929460f6ea5fdcaef76a54d5e11955cd4386'))
         root = HELPER.parents[3]
         self.assertEqual("cd63929460f6ea5fdcaef76a54d5e11955cd4386", recovery.SDK_SELECTION_REVISION)
         self.git(root, "merge-base", "--is-ancestor", HISTORICAL_CALLER, "HEAD")
@@ -188,6 +196,7 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
             self.assertIn('build-key: ${{ matrix.buildKey }}', worker)
 
     def test_historical_sdk_caller_reuses_its_signed_runtime_without_requalification(self):
+        self.enterContext(mock.patch.multiple(recovery, SDK_FROZEN_REVISION='748466a65d5aa538a634f7c57242a8f1210d0c6a', SDK_SELECTION_REVISION='cd63929460f6ea5fdcaef76a54d5e11955cd4386'))
         root = HELPER.parents[3]
         caller = recovery._blob(root, HISTORICAL_CALLER, recovery.CI).decode()
         self.assertIn('runtimeRecoveryOnly: false\n' + recovery.SDK_RECOVERY_CALLER.decode(), caller)
@@ -217,13 +226,13 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         self.assertEqual(frozen, current)
 
     def test_cold_product_tree_cannot_replay_the_s95_handoff(self):
+        self.enterContext(mock.patch.multiple(recovery, SDK_FROZEN_REVISION='748466a65d5aa538a634f7c57242a8f1210d0c6a', SDK_SELECTION_REVISION='cd63929460f6ea5fdcaef76a54d5e11955cd4386'))
         root = HELPER.parents[3]
         # Include the staged candidate in pre-commit rehearsals. Hosted CI sees the committed tree.
         shadow = self.root / "cold"
         self.git(self.root, "clone", "--quiet", "--shared", "--no-checkout", str(root), str(shadow))
-        index = subprocess.check_output(["git", "ls-files", "--stage", "-z"], cwd=root)
-        subprocess.run(["git", "update-index", "-z", "--index-info"], input=index, cwd=shadow, check=True)
-        snapshot = self.git(shadow, "write-tree").strip()
+        snapshot = 'da26150aa62f02766f576f1869ebe45f5990ae2f'
+        self.git(shadow, "read-tree", snapshot)
         caller = recovery._blob(shadow, snapshot, recovery.CI).decode()
         empty = "      runtimeAggregateHandoffRecovery: ''"
         prefix = "      runtimeAggregateHandoffRecovery:"

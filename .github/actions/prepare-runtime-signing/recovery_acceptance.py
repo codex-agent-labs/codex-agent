@@ -135,10 +135,10 @@ CONTROL_FILES |= CACHE_FIXED_FILES
 # Current signed Runtime closure from 49450360981/5 (D39 re-pin): this source ancestor has
 # the exact 80e6ddd8 producer tree and is present in fresh full branch checkouts.
 # Original receipt/signature gates retain 80e6ddd8; no full-head acceptance.
-SDK_FROZEN_REVISION = "748466a65d5aa538a634f7c57242a8f1210d0c6a"
+SDK_FROZEN_REVISION = "da26150aa62f02766f576f1869ebe45f5990ae2f"
 SDK_REGISTRY = "ci/products/registry.py"
 # Reviewed SDK package selector; non-SDK inventories remain frozen.
-SDK_SELECTION_REVISION = "cd63929460f6ea5fdcaef76a54d5e11955cd4386"
+SDK_SELECTION_REVISION = "da26150aa62f02766f576f1869ebe45f5990ae2f"
 SDK_SELECTOR = "ci/products/selection.py"
 # Exact reviewed caller syntax only; actual PR authorization remains below.
 SDK_RECOVERY_CALLER = (

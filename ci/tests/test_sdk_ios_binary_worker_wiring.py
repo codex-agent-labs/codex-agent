@@ -291,6 +291,12 @@ class SdkIosBinaryWorkerWiringTest(unittest.TestCase):
                           'originalProducer': signed_source['producer'],
                           'trustedWorkflowSha': signed_source['workflowSha']}, signed_locator)
         current = (ROOT / '.github/workflows/ci.yml').read_text()
+        now = json.loads((ROOT / "ci/tests/data/requalified-frozen-reuse.json").read_bytes())["requalification"]["signedSource"]
+        expected = dict(artifactId=now["artifactId"], artifactSha256=now["artifactSha256"],
+                        originalProducer=now["producer"], trustedWorkflowSha=now["workflowSha"])
+        self.assertEqual(["'"+json.dumps(expected,sort_keys=True,separators=(",",":"))+"'"],
+                         re.findall(r"^      runtimeAggregateHandoffRecovery: (.*)$", current, re.MULTILINE))
+        current = subprocess.check_output(["git", "show", "da26150aa62f02766f576f1869ebe45f5990ae2f:.github/workflows/ci.yml"], cwd=ROOT, text=True)
         self.assertEqual(["''"], re.findall(r"^      runtimeAggregateHandoffRecovery: (.*)$", current, re.MULTILINE))
         inputs = self.job('sdk-inputs')
         # Execute the real writer/strict reader with the preserved caller locator.
