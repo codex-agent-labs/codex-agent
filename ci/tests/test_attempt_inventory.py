@@ -714,7 +714,7 @@ REVIEWED = {
     "ci/tests/test_source_validation_reuse.py": "14f1b8e42da0e1eb7b07e345ff0a68a2e0e7ef36e4cd80ee4d608a8f96d1e8bb",
     "ci/tests/test_streamed_artifact.py": "9c1a4dba33a49ecfe737b7b7e69668bd14495c4a32d8be1bd927c2c5c9baebb0",
     "ci/tests/test_toolchain_capture_bootstrap.py": "7967e236d88c3c6b3f091d052476b0e665065d35987250876b62d6bc3993a76c",
-    "ci/tests/test_toolchain_pins.py": "ef464b2940af061fb58b853105f822c8467bfb311b50f524e375a4752727d13e",
+    "ci/tests/test_toolchain_pins.py": "d5c73b6ff8125ace798695fe345ef76eb72a8f3435ec5ad19349b1db27612b01",
     "ci/tests/test_tooling_attestation_workflow.py": "aae7f4b040fdd84689d084f2497433a0ce8ff5e1d65cdc39abc3db07ac2d98e0",
     "ci/tests/test_tooling_capture.py": "401ef57f0c9d3248cdcf46761be9b288613e2e440cacc39a2e4dffda2eb89adc",
     "ci/tests/test_tooling_discovery.py": "74d34f41564ffc37394ba9c2dd46d81fe3279103c33f8b20e2e72b8c3799aa71",
