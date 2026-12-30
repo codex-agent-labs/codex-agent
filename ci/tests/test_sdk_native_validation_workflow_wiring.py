@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 import os
+import re
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -164,6 +165,41 @@ class SdkNativeValidationWorkflowWiringTest(unittest.TestCase):
             block = next(part for part in worker.split("\n      - ") if f"./.github/actions/{action}\n" in part)
             self.assertIn("steps.retained.outputs.reused != 'true'", block)
         self.assertNotIn("if: steps.retained", self.job("sdk-collect-7"))
+
+    def test_metadata_starts_behind_a_lost_validation_that_the_built_in_retry_replaced(self):
+        # In a job-level if GitHub gives needs.*.result for ALL ancestors, not only the direct ones (run 52778591283).
+        parents = {name: re.findall(r"[a-z0-9-]+", (re.search(r"(?m)^    needs: (.*)$", body) or ["", ""])[1])
+                   for name, body in re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  \S|\Z)",
+                                                self.harness.workflow.split("\njobs:\n", 1)[1])}
+
+        def ancestors(name, seen):
+            for parent in parents[name]:
+                if parent not in seen:
+                    seen.add(parent)
+                    ancestors(parent, seen)
+            return seen
+        lost = "sdk-native-validation"
+        behind = ancestors("sdk-native-metadata", set())
+        self.assertLessEqual({lost, lost+"-retry-1", "sdk-collect-7"}, behind)
+
+        def starts(changes=(), outputs="true"):
+            results = {**dict.fromkeys(behind, "success"), lost: "cancelled", lost+"-retry-2": "skipped", **dict(changes)}
+            condition = self.job("sdk-native-metadata").split("    if: >-\n", 1)[1].split("    strategy:", 1)[0]
+            condition = " ".join(condition.split()).replace("always()", "True")
+            condition = condition.replace("inputs.fullReuseAcceptanceOnly", "False")
+            condition = condition.replace("needs.*.result", repr(sorted(results.values())))
+            condition = re.sub(r"needs\.([a-z0-9-]+)\.result", lambda m: repr(results[m[1]]), condition)
+            condition = re.sub(r"needs\.[a-z0-9-]+\.outputs\.[a-z_]+", repr(outputs), condition)
+            condition = re.sub(r"!(?!=)", " not ", condition).replace("&&", " and ").replace("||", " or ")
+            return eval(condition, {"__builtins__": {}}, {"contains": lambda rows, value: value in rows})
+        for result in ("cancelled", "abandoned", "success"):
+            self.assertTrue(starts({lost: result}))
+        self.assertTrue(starts({"sdk-inputs": "skipped"}))
+        self.assertFalse(starts(outputs="false"))
+        for parent in parents["sdk-native-metadata"]:
+            for result in ("failure", "cancelled", "abandoned", *(["skipped"] if parent != "sdk-inputs" else [])):
+                with self.subTest(parent=parent, result=result):
+                    self.assertFalse(starts({parent: result}))
 
     def test_collection_runs_after_failed_workers_and_merge_waits_for_final_gate(self):
         collector = self.job("sdk-collect-7")

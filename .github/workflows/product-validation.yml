@@ -8013,7 +8013,8 @@ jobs:
       attestations: write
     uses: codex-agent-labs/codex-agent/.github/workflows/reuse-qualification.yml@reuse-authority
     with:
-      sdk-preceding-checkpoint: auto
+      # A repeat may rebuild a result that an earlier attempt already signed; it is then qualified afresh.
+      sdk-preceding-checkpoint: ${{ (!startsWith(github.head_ref, 'phase95/6-products') || !inputs.sdkRecoveryOnly || github.run_attempt == '1') && 'auto' || '' }}
       sdk-checkpoint: ${{ needs.sdk-collect-7.outputs.checkpoint_inputs || '{}' }}
     secrets:
       authority_read_token: ${{ secrets.REUSE_AUTHORITY_READ_TOKEN }}
@@ -8120,13 +8121,15 @@ jobs:
 
   sdk-native-metadata:
     name: sdk-${{ matrix.component }}-metadata-${{ matrix.target }}
+    # Name each direct result: needs.*.result here also covers a lost validation that the built-in retry replaced.
     needs: [plan, sdk-plan, sdk-native-validation-result, sdk-native-metadata-plan, sdk-native-prepare, sdk-inputs]
     if: >-
       needs.plan.outputs.product_work_authorized == 'true' && (
       always() && needs.sdk-native-metadata-plan.result == 'success' &&
       needs.sdk-native-metadata-plan.outputs.sdk_workers_required == 'true' &&
-      needs.sdk-native-prepare.result == 'success' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'abandoned')
+      needs.plan.result == 'success' && needs.sdk-plan.result == 'success' &&
+      needs.sdk-native-validation-result.result == 'success' && needs.sdk-native-prepare.result == 'success' &&
+      (needs.sdk-inputs.result == 'success' || needs.sdk-inputs.result == 'skipped')
       )
     strategy:
       fail-fast: false
@@ -8297,7 +8300,8 @@ jobs:
       attestations: write
     uses: codex-agent-labs/codex-agent/.github/workflows/reuse-qualification.yml@reuse-authority
     with:
-      sdk-preceding-checkpoint: auto
+      # A repeat may rebuild a result that an earlier attempt already signed; it is then qualified afresh.
+      sdk-preceding-checkpoint: ${{ (!startsWith(github.head_ref, 'phase95/6-products') || !inputs.sdkRecoveryOnly || github.run_attempt == '1') && 'auto' || '' }}
       sdk-checkpoint: ${{ needs.sdk-collect-8.outputs.checkpoint_inputs || '{}' }}
     secrets:
       authority_read_token: ${{ secrets.REUSE_AUTHORITY_READ_TOKEN }}
