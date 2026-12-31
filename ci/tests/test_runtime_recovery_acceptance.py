@@ -122,7 +122,7 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
                      "reviewed", "cache_correction", "activation", "merge"):
             setattr(self, name, getattr(self.fixture, name))
         values = copy.deepcopy({name: getattr(self.fixture, name) for name in
-                                ("producer", "event", "environment", "run", "job", "tested")})
+                                ("producer", "event", "environment", "run", "job", "tested", "pull")})
         for name, value in values.items():
             setattr(self, name, value)
         self.environment["GITHUB_EVENT_PATH"] = str(self.event_path)
@@ -425,10 +425,12 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         self.environment = {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": repository["full_name"],
             "GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": self.merge,
             "GITHUB_REF": "refs/pull/31/merge", "GITHUB_EVENT_PATH": str(self.event_path)}
-        self.run = {"id": self.producer["runId"], "run_attempt": 1, "path": self.producer["workflowPath"],
+        self.run = {"id": self.producer["runId"], "run_attempt": self.producer["runAttempt"],
+            "path": self.producer["workflowPath"], "head_branch": "merged-anchor",
             "event": "pull_request", "repository": repository, "head_repository": repository,
             "head_sha": "d" * 40, "status": "completed", "conclusion": "failure",
-            "pull_requests": [{"number": 31, "base": {"sha": "b" * 40}, "head": {"sha": "d" * 40}}],
+            # GitHub drops the live association once the anchor's PR is merged.
+            "pull_requests": [],
             "referenced_workflows": [{"path": repository["full_name"]
                 + "/.github/workflows/product-validation.yml@" + recovery.BASELINE_WORKFLOW,
                 "sha": recovery.BASELINE_WORKFLOW}]}
@@ -437,9 +439,14 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
             "status": "completed", "conclusion": "success"}
         self.tested = {"sha": self.producer["commit"], "tree": {"sha": self.producer["tree"]},
             "parents": [{"sha": "b" * 40}, {"sha": "d" * 40}]}
+        self.pull = {"number": self.producer["pullRequest"], "state": "closed", "merged": True,
+            "merge_commit_sha": "e" * 40,
+            "head": {"sha": "d" * 40, "ref": "merged-anchor", "repo": repository},
+            "base": {"ref": "main", "repo": repository}}
 
     def _patch_reviewed(self):
-        for attribute, value in (("BASELINE_PRODUCER", self.producer), ("CORRECTION_REVISION", self.correction),
+        for attribute, value in (("BASELINE_PRODUCER", self.producer), ("BASELINE_TREE", self.producer["tree"]),
+                                 ("CORRECTION_REVISION", self.correction),
                                  ("PRODUCT_CORRECTION_REVISION", self.product_correction),
                                  ("REUSE_CONTROL_REVISION", self.reuse_correction),
                                  ("REFERENCE_TRANSPORT_REVISION", self.reviewed),
@@ -473,18 +480,31 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         self.git(self.candidate, "checkout", "--quiet", "--detach", self.merge)
 
     def verify(self, *, event=None, environment=None, job=None, run=None,
-               publisher=None, source=None):
+               publisher=None, source=None, pull=None):
         self.event_path.write_text(json.dumps(self.event if event is None else event), encoding="utf-8")
         old_run = self.run if run is None else run
+        old_pull = self.pull if pull is None else pull
+
+        def pulls(url, token):
+            self.assertEqual("synthetic-token", token)
+            self.assertTrue(url.endswith("/commits/" + "d" * 40 + "/pulls"), url)
+            return [copy.deepcopy(old_pull)]
 
         def api(url, token):
             self.assertEqual("synthetic-token", token)
-            if url.endswith("/attempts/1"):
+            if url.endswith(f"/pulls/{self.producer['pullRequest']}"):
+                return copy.deepcopy(old_pull)
+            if "/compare/" in url:
+                ancestor = {"sha": url.rpartition("/compare/")[2].partition("...")[0]}
+                return {"base_commit": ancestor, "merge_base_commit": ancestor,
+                        "behind_by": 0, "status": "ahead"}
+            if url.endswith(f"/attempts/{self.producer['runAttempt']}"):
                 return copy.deepcopy(old_run)
             self.assertTrue(url.endswith("/git/commits/" + self.producer["commit"]), url)
             return copy.deepcopy(self.tested)
 
         with mock.patch.object(recovery.products, "api_json", side_effect=api), \
+                mock.patch.object(recovery.products, "_api_json_array", side_effect=pulls), \
                 mock.patch.object(recovery.products, "paginated_items",
                     return_value=[self.job if job is None else job]):
             return recovery.verify_recovery_acceptance(self.candidate, publisher or self.reviewed,
@@ -711,6 +731,11 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         run["referenced_workflows"][0]["sha"] = "a" * 40
         with self.assertRaises(ValueError):
             self.verify(run=run)
+        for changed in (dict(self.pull, merged=False), dict(self.pull, number=31),
+                        dict(self.pull, head=dict(self.pull["head"], ref="another-branch"))):
+            with self.subTest(pull=changed):
+                with self.assertRaises(ValueError):
+                    self.verify(pull=changed)
         with self.assertRaises(ValueError):
             self.verify(environment=dict(self.environment, GITHUB_EVENT_NAME="workflow_dispatch"))
 
