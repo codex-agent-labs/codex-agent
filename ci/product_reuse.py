@@ -1150,6 +1150,7 @@ def _require_ci_workflow_reference(run, workflow, sha):
 def _runtime_prior_workflow_sha(run, current_sha):
     # Prior genuine phases retain their original reviewed workflow authority after a pin rotation.
     for sha in dict.fromkeys((current_sha, _PRIOR_RUNTIME_WORKFLOW_SHA,
+                             "6c964fba8f215b224d2658e68913f14de10d8d9d",
                              "6b0b3eac74d446e16b006df8f7bf626834691393",
                              "edb121652a58c6a1f03c843e5931ff7b02e7358d",
                              "197454235842fedff1bbd67221747076a05f4496",
