@@ -11,6 +11,7 @@ import sdk_workflow as workflow
 from products.inventory import canonical_json_bytes,sha256_bytes
 from ci.tests.test_sdk_checkpoint_core_consumer import SdkCheckpointCoreConsumerTest
 from ci.tests.shared_check import expand
+from ci.tests.test_sdk_recovery_wiring import evaluate
 
 
 class CheckpointCollectorTest(unittest.TestCase):
@@ -305,7 +306,17 @@ class NativeSubsetCheckpointWiringTest(unittest.TestCase):
         for wave in (4,6,7,8):
             issuer=jobs[f'sdk-checkpoint-{wave}']
             self.assertEqual(['plan',f'sdk-collect-{wave}'],completed._checkpoint_needs(jobs,f'sdk-checkpoint-{wave}'))
-            self.assertEqual('auto',issuer['with']['sdk-preceding-checkpoint'])
+            selector=issuer['with']['sdk-preceding-checkpoint']
+            if wave in (4,6):self.assertEqual('auto',selector)
+            else:
+                # Only a repeated product recovery may replace a result which its own earlier attempt already signed.
+                for branch in ('phase95/6-products-4','phase95/7-other','main',''):
+                    for recovery in (True,False):
+                        for attempt in ('1','2','3','11'):
+                            fresh=branch.startswith('phase95/6-products') and recovery and attempt!='1'
+                            with self.subTest(wave=wave,branch=branch,recovery=recovery,attempt=attempt):
+                                self.assertEqual('' if fresh else 'auto',evaluate(re.fullmatch(r'\$\{\{ (.*) \}\}',selector)[1],
+                                    {'github':{'head_ref':branch,'run_attempt':attempt},'inputs':{'sdkRecoveryOnly':recovery}}))
             text=block(f'sdk-checkpoint-{wave}')
             for guard in ('always()','!cancelled()','!inputs.fullReuseAcceptanceOnly','inputs.sdkCheckpoints',
                           "needs.plan.outputs.event_authorized == 'true'","needs.plan.outputs.remote_build_authorized == 'true'",

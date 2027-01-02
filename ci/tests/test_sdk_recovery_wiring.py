@@ -542,7 +542,7 @@ class RecoveryWiringTest(unittest.TestCase):
     def test_product_rules_cover_every_product_branch_only(self):
         rules = [line for path in (ROOT / ".github").rglob("*.yml") for line in path.read_text().splitlines()
                  if "phase95/" in line]
-        self.assertEqual(4, len(rules))
+        self.assertEqual(6, len(rules))
         for line in rules:
             self.assertEqual(1, line.count("startsWith(github.head_ref, 'phase95/6-products')"), line)
             self.assertEqual(1, line.count("phase95/"), line)

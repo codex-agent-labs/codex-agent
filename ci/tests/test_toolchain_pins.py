@@ -20,6 +20,18 @@ FORWARD = {
         "${{ (inputs.component == 'node-js' || inputs.component == 'node-wasm') && "
         "(inputs.phase == 'binary' || inputs.phase == 'validation') && '24.18.0' || '' }}",
 }
+# The systems each exact release is published for: actions/python-versions, nodejs.org,
+# the .NET release metadata and Temurin, read 2026-12-29. Python 3.11.9 is the last 3.11
+# with Windows and macOS builds.
+EVERY = {"Linux", "macOS", "Windows"}
+PUBLISHED = {
+    "python-version": {"3.11.17": {"Linux"}, "3.11.9": EVERY, "3.12.10": EVERY},
+    "node-version": {"24.18.0": EVERY}, "dotnet-version": {"8.0.419": EVERY}, "java-version": {"17.0.21+9": EVERY},
+}
+BY_SYSTEM = {"python-version": ("${{ runner.os == 'Linux' && '3.11.17' || '3.11.9' }}",
+                                {"Linux": "3.11.17", "macOS": "3.11.9", "Windows": "3.11.9"})}
+# Composite actions that do not run on every system. The Python packager pins its Linux prefix.
+ACTION_SYSTEMS = {"sdk-native-package-worker": {"Linux"}}
 # Keep the release and diagnostic routes out of product policy. Each exception
 # names one job and its exact observed input, so it cannot hide another call.
 RUST_195 = "dtolnay/rust-toolchain@a5f673d0ba8626c3977bb416a1612774bc82181b"
@@ -63,6 +75,8 @@ class ToolchainPinsTest(unittest.TestCase):
                             continue
                         if value == VERSIONS[key] or (name, key) in FORWARD and value == FORWARD[name, key]:
                             continue
+                        if name == "sdk-native-validation-worker" and key in BY_SYSTEM and value == BY_SYSTEM[key][0]:
+                            continue
                         if name == "sdk-consumer-validation" and key == "node-version" and value in (
                                 "${{ contains(matrix.lane, 'node') && '24.18.0' || 'none' }}",
                                 "${{ contains(matrix.lane, 'node') && '24.18.0' || '' }}"):
@@ -70,6 +84,30 @@ class ToolchainPinsTest(unittest.TestCase):
                         exceptions[name, job, key, value] += 1
         self.assertFalse(exceptions - EXCEPTIONS, exceptions - EXCEPTIONS)
         self.assertFalse(EXCEPTIONS - exceptions, EXCEPTIONS - exceptions)
+
+    def test_exact_versions_are_published_for_every_system_that_uses_them(self):
+        labels = {"ubuntu": "Linux", "macos": "macOS", "windows": "Windows"}
+        workflow, checked = ROOT / ".github/workflows", set()
+        paths = sorted(workflow.glob("*.y*ml")) + sorted((ROOT / ".github/actions").rglob("action.y*ml"))
+        for path, doc in zip(paths, load_documents(paths), strict=True):
+            name = path.stem if path.parent == workflow else path.parent.name
+            for job, definition in doc.get("jobs", {"action": doc.get("runs", {})}).items():
+                system = labels.get(str(definition.get("runs-on", "")).split("-")[0])
+                systems = {system} if system else ACTION_SYSTEMS.get(name, EVERY) if path.parent != workflow else EVERY
+                for step in definition.get("steps", []):
+                    key = SETUP.get(step.get("uses", "").split("@")[0])
+                    value = step.get("with", {}).get(key)
+                    if key not in PUBLISHED or value is None:
+                        continue
+                    expression, selected = BY_SYSTEM.get(key, (None, {}))
+                    for system in systems:
+                        version = selected[system] if value == expression else value
+                        # A major or minor selects whatever that system has. Forwarded inputs are pinned at the caller.
+                        if version in PUBLISHED[key] or str(version).count(".") >= 2 and "${{" not in str(version):
+                            self.assertIn(system, PUBLISHED[key].get(version, ()), (name, job, key, version))
+                            checked.add((name, key, version, system))
+        for system, version in BY_SYSTEM["python-version"][1].items():
+            self.assertIn(("sdk-native-validation-worker", "python-version", version, system), checked)
 
     def test_wrapper_is_exact_and_checksum_pinned(self):
         text = (ROOT / "gradle/wrapper/gradle-wrapper.properties").read_text()

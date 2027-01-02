@@ -21,16 +21,21 @@ from products.registry import PHASE_INSTANCE_IDS, PhaseInstanceId
 from products.reuse import _phase_git_inventories
 
 
+# GitHub removes old runs without notice: 36915181232 (2026-10-01) answered 404 on 2026-12-31.
+# This anchor is the completed all-green pull request run of merged PR 57 (2026-12-26).
+# Renew it from a later completed green run before it is 90 days old.
 BASELINE_PRODUCER = {
-    "commit": "71334f47d32446cc1cfec2998aa2f9ce0328ac9a",
-    "event": "pull_request", "pullRequest": 31,
-    "repository": "codex-agent-labs/codex-agent", "runAttempt": 1,
-    "runId": 36915181232, "tree": "10c7271a886a805e74a8aeb51e8eee0b1f478944",
+    "commit": "da0dc37d0910b7ce1ea98f10301653ec7c6ec257",
+    "event": "pull_request", "pullRequest": 57,
+    "repository": "codex-agent-labs/codex-agent", "runAttempt": 2,
+    "runId": 51939491272, "tree": "0a3f9f6d89af0716fc066a2adda9409bb6df8214",
     "workflowPath": ".github/workflows/ci.yml",
 }
-BASELINE_WORKFLOW = "6dd15c192538a8e65d47a45224984e864c78e6c7"
-BASELINE_JOB = 110550763407
-JOB_NAME = "product-validation / workflow-lint"
+BASELINE_WORKFLOW = "67c6dcff31599960594759d6e2ccf910697d3f00"
+BASELINE_JOB = 160642285076
+# Content baseline of the generic reviewed scope. It is a Git tree, not a run.
+BASELINE_TREE = "10c7271a886a805e74a8aeb51e8eee0b1f478944"
+JOB_NAME = "product-validation / CI / merge-gate"
 CORRECTION_REVISION = "1ff05773e873e64633a050b4cef33f37167c2f38"
 # This correction changes metadata keys, never Contract/Runtime B/P/V inputs.
 PRODUCT_CORRECTION_REVISION = "ddf9f3f839b82e3de978437576da11bb0c0e1439"
@@ -135,10 +140,10 @@ CONTROL_FILES |= CACHE_FIXED_FILES
 # Current signed Runtime closure from 49450360981/5 (D39 re-pin): this source ancestor has
 # the exact 80e6ddd8 producer tree and is present in fresh full branch checkouts.
 # Original receipt/signature gates retain 80e6ddd8; no full-head acceptance.
-SDK_FROZEN_REVISION = "748466a65d5aa538a634f7c57242a8f1210d0c6a"
+SDK_FROZEN_REVISION = "da26150aa62f02766f576f1869ebe45f5990ae2f"
 SDK_REGISTRY = "ci/products/registry.py"
 # Reviewed SDK package selector; non-SDK inventories remain frozen.
-SDK_SELECTION_REVISION = "cd63929460f6ea5fdcaef76a54d5e11955cd4386"
+SDK_SELECTION_REVISION = "da26150aa62f02766f576f1869ebe45f5990ae2f"
 SDK_SELECTOR = "ci/products/selection.py"
 # Exact reviewed caller syntax only; actual PR authorization remains below.
 SDK_RECOVERY_CALLER = (
@@ -204,7 +209,7 @@ def _reviewed_scope(trusted, candidate, sha):
     if (caller.splitlines().count(b"      runtimeRecoveryOnly: true") == 1
             and caller.splitlines().count(b"      sdkRecoveryOnly: false") == 1):
         return _sdk_reviewed_scope(trusted, candidate, sha, allow_posix_correction=True)
-    baseline = _tree(trusted, BASELINE_PRODUCER["tree"])
+    baseline = _tree(trusted, BASELINE_TREE)
     reviewed = _tree(trusted, sha)
     changed = {path for path in baseline.keys() | reviewed.keys() if baseline.get(path) != reviewed.get(path)}
     if not changed <= CONTROL_FILES or any(

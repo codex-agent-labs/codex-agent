@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Callable, Mapping
@@ -139,6 +140,94 @@ def observe_identity(
     )
 
 
+# Keep the auxiliary Linux producer manifests unchanged. Lanes record this
+# observation in addition to the explicit Gradle, JVM, Node, Rust and Apple
+# tool versions. Never transport raw environment values or arbitrary options.
+_LANE_ENV = (
+    "LANG", "LC_ALL", "TZ", "SOURCE_DATE_EPOCH", "JAVA_HOME", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS",
+    "JDK_JAVA_OPTIONS", "GRADLE_OPTS", "KOTLIN_HOME", "NODE_OPTIONS", "CFLAGS", "CXXFLAGS",
+    "CPPFLAGS", "LDFLAGS", "DEVELOPER_DIR", "SDKROOT", "TOOLCHAINS", "SWIFTFLAGS",
+    "IPHONEOS_DEPLOYMENT_TARGET", "MACOSX_DEPLOYMENT_TARGET", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS",
+)
+
+
+def lane_inputs(lane, *, environment=os.environ, execute=run_command):
+    """No complete observation means that an image rollover needs a fresh build."""
+    root = Path.cwd()
+    data = {"schema": 1, "lane": lane, "environment": {k: environment.get(k) for k in _LANE_ENV}}
+
+    def observe(*command):
+        value = execute(command, root).strip()
+        if not value:
+            raise ValueError("Missing version output")
+        data[" ".join(command)] = value
+        return value
+
+    def binary(label, name):
+        # Do not execute a CC/CXX wrapper or accept a string containing flags.
+        selected = shutil.which(name, path=environment["PATH"])
+        if not selected:
+            raise ValueError("Missing tool")
+        path = Path(selected).resolve(strict=True)
+        data[label] = [str(path), file_digest(path)]
+
+    def file_digest(path):
+        if not path.is_file() or path.is_symlink() or not path.stat().st_size:
+            raise ValueError("Missing platform input")
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    try:
+        if environment["RUNNER_OS"] == "macOS":
+            observe("/usr/bin/sw_vers", "-productVersion")
+            for tool in ("clang", "clang++", "ar", "ld", "swiftc"):
+                binary("xcode-" + tool, observe("/usr/bin/xcrun", "--find", tool))
+            observe("/usr/bin/xcrun", "clang", "--version")
+            sdks = ("iphoneos", "iphonesimulator")
+            if lane.endswith("-device"):
+                sdks = ("iphoneos",)
+            elif lane.endswith("-simulator") or lane in ("ios-swift-build", "ios-kotlin-tests"):
+                sdks = ("iphonesimulator",)
+            for sdk in sdks:
+                for option in ("--show-sdk-version", "--show-sdk-build-version"):
+                    observe("/usr/bin/xcrun", "--sdk", sdk, option)
+            rust = environment.get("RUST_REQUESTED", "none")
+            if rust != "none":
+                # PinnedCargoTask selects via rustup, which can differ from bare rustc on PATH.
+                for tool in ("rustc", "cargo"):
+                    observe("rustup", "run", rust, tool, "-vV")
+        elif environment["RUNNER_OS"] == "Linux":
+            observe("getconf", "GNU_LIBC_VERSION")
+        else:
+            return "unavailable"
+        if lane in ("android", "consumer-android"):
+            sdk = Path(environment["ANDROID_HOME"]).resolve(strict=True)
+            if (root / "local.properties").exists() or Path(environment.get("ANDROID_SDK_ROOT", sdk)).resolve() != sdk:
+                return "unavailable"
+            platform = sdk / "platforms/android-37"
+            tools = sorted((sdk / "build-tools").glob("*/source.properties"))
+            if not tools:
+                return "unavailable"
+            for path in (platform / "android.jar", platform / "source.properties", *tools,
+                         *(tool.parent / "aapt2" for tool in tools)):
+                data[str(path.relative_to(sdk))] = file_digest(path)
+        if environment["RUNNER_OS"] == "macOS" or lane == "consumer-desktop":
+            binary("cc", "cc")
+            for name in ("CC", "CXX", "AR", "LD", "RUSTC_WRAPPER"):
+                if environment.get(name):
+                    binary(name, environment[name])
+            for name in environment:
+                if (name.startswith(("CC_", "CXX_", "AR_", "CFLAGS_", "CXXFLAGS_", "TARGET_", "HOST_"))
+                        or name.startswith("CARGO_TARGET_") and name.endswith(("_LINKER", "_RUSTFLAGS"))):
+                    return "unavailable"
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError):
+        return "unavailable"
+    return "sha256:" + hashlib.sha256(canonical_bytes(data)).hexdigest()
+
+
 def manifest_value(role: str, runner: Mapping[str, str], toolchain: Mapping[str, str]) -> dict[str, object]:
     if role not in ROLES or tuple(runner) != RUNNER_KEYS or tuple(toolchain) != TOOLCHAIN_KEYS:
         raise ValueError("Producer identity shape is invalid")
@@ -254,6 +343,8 @@ def append_lines(path: Path | None, values: Mapping[str, str]) -> None:
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser()
     commands = result.add_subparsers(dest="command", required=True)
+    lane = commands.add_parser("lane-inputs")
+    lane.add_argument("--lane", required=True)
     capture = commands.add_parser("capture")
     capture.add_argument("--root", type=Path, default=Path.cwd())
     capture.add_argument("--node-requested", default="none")
@@ -281,7 +372,9 @@ def parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     arguments = parser().parse_args()
-    if arguments.command == "capture":
+    if arguments.command == "lane-inputs":
+        print(lane_inputs(arguments.lane))
+    elif arguments.command == "capture":
         if (arguments.role is None) != (arguments.output is None):
             raise ValueError("Producer identity role and output must be supplied together")
         runner, toolchain = observe_identity(

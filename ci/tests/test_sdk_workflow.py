@@ -107,7 +107,7 @@ class SdkWorkflowTest(unittest.TestCase):
     def test_exact_campaign_110_extension(self):
         from products.inventory import sha256_bytes
         data = Path(__file__).parent / "data"
-        current = (data / "requalified-sdk-completed-resume.json").read_bytes()
+        current = (data / "requalified-sdk-completed-resume-x9.json").read_bytes()
         self.assertEqual("sha256:fc18104d15ef18c2d682f27c2a30bcf9cd31aa0a25963c09ee7356b2f764aef7", sha256_bytes(current))
         self.assertEqual("sha256:cd06e161bfcc9cfe39a2de54ed44633b00e7cac61b8770bebb21f5dd2cf1b31f", sha256_bytes((data / "requalified-sdk-completed-resume-x8.json").read_bytes()))
         self.assertEqual(61, len(json.loads(current)["completedPhases"]))

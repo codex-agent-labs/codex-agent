@@ -22,6 +22,8 @@ recovery = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = recovery
 SPEC.loader.exec_module(recovery)
 SELECTOR = "ci/products/selection.py"
+# Last reviewed source using the S95 aggregate before the cold product rebuild.
+HISTORICAL_CALLER = "e654211a41a1c4cb48500c3a9f77eda644642e77"
 
 
 # D39 (9.5.1): reviewed inputs changed since the 2026-10 POSIX correction. The SDK recovery route is re-pinned
@@ -120,27 +122,36 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
                      "reviewed", "cache_correction", "activation", "merge"):
             setattr(self, name, getattr(self.fixture, name))
         values = copy.deepcopy({name: getattr(self.fixture, name) for name in
-                                ("producer", "event", "environment", "run", "job", "tested")})
+                                ("producer", "event", "environment", "run", "job", "tested", "pull")})
         for name, value in values.items():
             setattr(self, name, value)
         self.environment["GITHUB_EVENT_PATH"] = str(self.event_path)
         self.git(self.candidate, "remote", "set-url", "origin", str(self.trusted))
         self._patch_reviewed()
 
-    def test_sdk_selector_pin_matches_reviewed_candidate_control_bytes(self):
+    def test_exact_cold_successor(self):
+        root = HELPER.parents[3]
+        self.assertEqual(('da26150aa62f02766f576f1869ebe45f5990ae2f', 'da26150aa62f02766f576f1869ebe45f5990ae2f'),
+                         (recovery.SDK_FROZEN_REVISION, recovery.SDK_SELECTION_REVISION))
+        self.git(root, "merge-base", "--is-ancestor", 'da26150aa62f02766f576f1869ebe45f5990ae2f', "HEAD")
+        recovery._reviewed_scope(root, root, self.git(root, "rev-parse", "HEAD").strip())
+
+    def test_sdk_selector_pin_matches_reviewed_historical_control_bytes(self):
+        self.enterContext(mock.patch.multiple(recovery, SDK_FROZEN_REVISION='748466a65d5aa538a634f7c57242a8f1210d0c6a', SDK_SELECTION_REVISION='cd63929460f6ea5fdcaef76a54d5e11955cd4386'))
         root = HELPER.parents[3]
         self.assertEqual("cd63929460f6ea5fdcaef76a54d5e11955cd4386", recovery.SDK_SELECTION_REVISION)
-        self.git(root, "merge-base", "--is-ancestor", recovery.SDK_SELECTION_REVISION, "HEAD")
+        self.git(root, "merge-base", "--is-ancestor", HISTORICAL_CALLER, "HEAD")
+        self.git(root, "merge-base", "--is-ancestor", recovery.SDK_SELECTION_REVISION, HISTORICAL_CALLER)
         self.assertEqual(recovery._blob(root, recovery.SDK_SELECTION_REVISION, recovery.SDK_SELECTOR),
-                         (root / recovery.SDK_SELECTOR).read_bytes())
+                         recovery._blob(root, HISTORICAL_CALLER, recovery.SDK_SELECTOR))
 
-    def test_runtime_posix_pin_matches_the_four_current_binary_inputs(self):
+    def test_runtime_posix_pin_matches_the_four_historical_binary_inputs(self):
         root = HELPER.parents[3]
         instances = tuple(recovery.PhaseInstanceId("runtime", target, "binary", target)
                           for target in ("linux-arm64", "linux-x64", "macos-arm64", "macos-x64"))
         self.assertEqual("43860b0b3acdb51d23c69b1a01df8716bd2257d1", recovery.RUNTIME_POSIX_CORRECTION)
         corrected = recovery._phase_git_inventories(root, recovery.RUNTIME_POSIX_CORRECTION, instances)
-        current = recovery._phase_git_inventories(root, self.git(root, "rev-parse", "HEAD").strip(), instances)
+        current = recovery._phase_git_inventories(root, HISTORICAL_CALLER, instances)
         self.assertLessEqual(_changed_paths(corrected, current), REVIEWED_RUNTIME_CHANGES)
         self.assertEqual(_without_reviewed(corrected), _without_reviewed(current))
 
@@ -184,9 +195,10 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
             self.assertIn("runtime_workers_required == 'true'", worker)
             self.assertIn('build-key: ${{ matrix.buildKey }}', worker)
 
-    def test_sdk_caller_reuses_the_current_signed_runtime_without_requalification(self):
+    def test_historical_sdk_caller_reuses_its_signed_runtime_without_requalification(self):
+        self.enterContext(mock.patch.multiple(recovery, SDK_FROZEN_REVISION='748466a65d5aa538a634f7c57242a8f1210d0c6a', SDK_SELECTION_REVISION='cd63929460f6ea5fdcaef76a54d5e11955cd4386'))
         root = HELPER.parents[3]
-        caller = (root / recovery.CI).read_text()
+        caller = recovery._blob(root, HISTORICAL_CALLER, recovery.CI).decode()
         self.assertIn('runtimeRecoveryOnly: false\n' + recovery.SDK_RECOVERY_CALLER.decode(), caller)
         self.assertIn('      fullReuseAcceptanceOnly: false\n', caller)
         self.assertIn('runtimeAggregateRequalification: false', caller)
@@ -199,18 +211,57 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         self.assertEqual('7d380a87d16f84c738110b61d720e1ee929ee14e', locator['trustedWorkflowSha'])
         self.assertEqual('748466a65d5aa538a634f7c57242a8f1210d0c6a', recovery.SDK_FROZEN_REVISION)
         self.assertEqual('80e6ddd8c4167e11cdd5314e56c6473c5a6618cb', locator['originalProducer']['commit'])
-        self.git(root, 'merge-base', '--is-ancestor', recovery.SDK_FROZEN_REVISION, 'HEAD')
+        self.git(root, 'merge-base', '--is-ancestor', recovery.SDK_FROZEN_REVISION, HISTORICAL_CALLER)
         # The signed Runtime was built by the tested merge of this ancestor, with the same tree.
         signed_head = '748466a65d5aa538a634f7c57242a8f1210d0c6a'
-        self.git(root, 'merge-base', '--is-ancestor', signed_head, 'HEAD')
+        self.git(root, 'merge-base', '--is-ancestor', signed_head, HISTORICAL_CALLER)
         self.assertEqual(locator['originalProducer']['tree'],
                          self.git(root, 'rev-parse', signed_head + '^{tree}').strip())
         instances = tuple(p for p in recovery.PHASE_INSTANCE_IDS if p.product != 'sdk')
         frozen = recovery._phase_git_inventories(root, recovery.SDK_FROZEN_REVISION, instances)
-        current = recovery._phase_git_inventories(root, self.git(root, 'rev-parse', 'HEAD').strip(), instances)
+        self.assertEqual(50, len(instances))
+        current = recovery._phase_git_inventories(root, HISTORICAL_CALLER, instances)
         self.assertEqual(recovery._phase_git_inventories(root, signed_head, instances), current)
         self.assertEqual(signed_head, recovery.SDK_FROZEN_REVISION)
         self.assertEqual(frozen, current)
+
+    def test_cold_product_tree_cannot_replay_the_s95_handoff(self):
+        self.enterContext(mock.patch.multiple(recovery, SDK_FROZEN_REVISION='748466a65d5aa538a634f7c57242a8f1210d0c6a', SDK_SELECTION_REVISION='cd63929460f6ea5fdcaef76a54d5e11955cd4386'))
+        root = HELPER.parents[3]
+        # Include the staged candidate in pre-commit rehearsals. Hosted CI sees the committed tree.
+        shadow = self.root / "cold"
+        self.git(self.root, "clone", "--quiet", "--shared", "--no-checkout", str(root), str(shadow))
+        snapshot = 'da26150aa62f02766f576f1869ebe45f5990ae2f'
+        self.git(shadow, "read-tree", snapshot)
+        caller = recovery._blob(shadow, snapshot, recovery.CI).decode()
+        empty = "      runtimeAggregateHandoffRecovery: ''"
+        prefix = "      runtimeAggregateHandoffRecovery:"
+        self.assertEqual([empty], [line for line in caller.splitlines() if line.startswith(prefix)])
+        self.assertIn(recovery.SDK_RECOVERY_CALLER.decode(), caller.splitlines())
+        old, = [line for line in recovery._blob(root, HISTORICAL_CALLER, recovery.CI).decode().splitlines()
+                if line.startswith(prefix)]
+        self.assertIn('"artifactId":16853500809', old)
+
+        # Try to authorize the actual product tree with the old locator.
+        self.write(shadow, recovery.CI, caller.replace(empty, old))
+        self.git(shadow, "add", "--", recovery.CI)
+        replay = self.git(shadow, "write-tree").strip()
+        with self.assertRaisesRegex(ValueError, "modes, symlinks or deletions"):
+            recovery._reviewed_scope(shadow, root, replay)
+
+        # The root verification file moved. Reinstate its old location in the
+        # private index to exercise the two independent checks behind that guard.
+        self.git(shadow, "restore", "--source=" + HISTORICAL_CALLER, "--staged", "--",
+                 ".github/actions/run-ci-lane/root-configuration-verification-metadata.xml")
+        replay = self.git(shadow, "write-tree").strip()
+        with self.assertRaisesRegex(ValueError, "selector differs from independently reviewed authority"):
+            recovery._reviewed_scope(shadow, root, replay)
+
+        # Even reinstating the reviewed selector cannot cover new product bytes.
+        self.git(shadow, "restore", "--source=" + HISTORICAL_CALLER, "--staged", "--", recovery.SDK_SELECTOR)
+        replay = self.git(shadow, "write-tree").strip()
+        with self.assertRaisesRegex(ValueError, "SDK recovery changes frozen product inputs"):
+            recovery._reviewed_scope(shadow, root, replay)
 
     def test_runtime_recovery_skips_all_sdk_jobs_even_with_successful_runtime(self):
         source = (HELPER.parents[3] / '.github/workflows/product-validation.yml').read_text()
@@ -374,10 +425,12 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         self.environment = {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": repository["full_name"],
             "GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": self.merge,
             "GITHUB_REF": "refs/pull/31/merge", "GITHUB_EVENT_PATH": str(self.event_path)}
-        self.run = {"id": self.producer["runId"], "run_attempt": 1, "path": self.producer["workflowPath"],
+        self.run = {"id": self.producer["runId"], "run_attempt": self.producer["runAttempt"],
+            "path": self.producer["workflowPath"], "head_branch": "merged-anchor",
             "event": "pull_request", "repository": repository, "head_repository": repository,
             "head_sha": "d" * 40, "status": "completed", "conclusion": "failure",
-            "pull_requests": [{"number": 31, "base": {"sha": "b" * 40}, "head": {"sha": "d" * 40}}],
+            # GitHub drops the live association once the anchor's PR is merged.
+            "pull_requests": [],
             "referenced_workflows": [{"path": repository["full_name"]
                 + "/.github/workflows/product-validation.yml@" + recovery.BASELINE_WORKFLOW,
                 "sha": recovery.BASELINE_WORKFLOW}]}
@@ -386,9 +439,14 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
             "status": "completed", "conclusion": "success"}
         self.tested = {"sha": self.producer["commit"], "tree": {"sha": self.producer["tree"]},
             "parents": [{"sha": "b" * 40}, {"sha": "d" * 40}]}
+        self.pull = {"number": self.producer["pullRequest"], "state": "closed", "merged": True,
+            "merge_commit_sha": "e" * 40,
+            "head": {"sha": "d" * 40, "ref": "merged-anchor", "repo": repository},
+            "base": {"ref": "main", "repo": repository}}
 
     def _patch_reviewed(self):
-        for attribute, value in (("BASELINE_PRODUCER", self.producer), ("CORRECTION_REVISION", self.correction),
+        for attribute, value in (("BASELINE_PRODUCER", self.producer), ("BASELINE_TREE", self.producer["tree"]),
+                                 ("CORRECTION_REVISION", self.correction),
                                  ("PRODUCT_CORRECTION_REVISION", self.product_correction),
                                  ("REUSE_CONTROL_REVISION", self.reuse_correction),
                                  ("REFERENCE_TRANSPORT_REVISION", self.reviewed),
@@ -422,18 +480,31 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         self.git(self.candidate, "checkout", "--quiet", "--detach", self.merge)
 
     def verify(self, *, event=None, environment=None, job=None, run=None,
-               publisher=None, source=None):
+               publisher=None, source=None, pull=None):
         self.event_path.write_text(json.dumps(self.event if event is None else event), encoding="utf-8")
         old_run = self.run if run is None else run
+        old_pull = self.pull if pull is None else pull
+
+        def pulls(url, token):
+            self.assertEqual("synthetic-token", token)
+            self.assertTrue(url.endswith("/commits/" + "d" * 40 + "/pulls"), url)
+            return [copy.deepcopy(old_pull)]
 
         def api(url, token):
             self.assertEqual("synthetic-token", token)
-            if url.endswith("/attempts/1"):
+            if url.endswith(f"/pulls/{self.producer['pullRequest']}"):
+                return copy.deepcopy(old_pull)
+            if "/compare/" in url:
+                ancestor = {"sha": url.rpartition("/compare/")[2].partition("...")[0]}
+                return {"base_commit": ancestor, "merge_base_commit": ancestor,
+                        "behind_by": 0, "status": "ahead"}
+            if url.endswith(f"/attempts/{self.producer['runAttempt']}"):
                 return copy.deepcopy(old_run)
             self.assertTrue(url.endswith("/git/commits/" + self.producer["commit"]), url)
             return copy.deepcopy(self.tested)
 
         with mock.patch.object(recovery.products, "api_json", side_effect=api), \
+                mock.patch.object(recovery.products, "_api_json_array", side_effect=pulls), \
                 mock.patch.object(recovery.products, "paginated_items",
                     return_value=[self.job if job is None else job]):
             return recovery.verify_recovery_acceptance(self.candidate, publisher or self.reviewed,
@@ -660,6 +731,11 @@ class RuntimeRecoveryAcceptanceTest(unittest.TestCase):
         run["referenced_workflows"][0]["sha"] = "a" * 40
         with self.assertRaises(ValueError):
             self.verify(run=run)
+        for changed in (dict(self.pull, merged=False), dict(self.pull, number=31),
+                        dict(self.pull, head=dict(self.pull["head"], ref="another-branch"))):
+            with self.subTest(pull=changed):
+                with self.assertRaises(ValueError):
+                    self.verify(pull=changed)
         with self.assertRaises(ValueError):
             self.verify(environment=dict(self.environment, GITHUB_EVENT_NAME="workflow_dispatch"))
 

@@ -85,6 +85,33 @@ class CheckpointOriginalRecoveryTest(unittest.TestCase):
                 self.assertEqual(1,sum(url.endswith('/artifacts') for url in f.urls))
                 self.assertEqual('failure',run['conclusion'],'whole-run success must not be required')
 
+    def test_a_rebuilt_result_is_refused_behind_its_signed_predecessor_and_fully_qualified_from_the_bootstrap(self):
+        for tamper in (False,True):
+            with self.subTest(tamper=tamper):
+                f,producer,_,_,_,_=self.fixture(retry=True)
+                signed=deepcopy(f.fixture.previous)
+                row=deepcopy(f.fixture.result['phases'][-1]);self.assertEqual('python',row['component'])
+                row.update(receiptPath='signed/python/phase-receipt.json',objectSha256=sha256_bytes(b'the first build'))
+                signed['extension']['spec']['completedPhases'].append(row)
+                signed['extension']['spec']['originals'].append({key:row[key] for key in completed.IDENTITY})
+                with patch.object(products,'api_json',side_effect=f.api),patch.object(products,'paginated_items',side_effect=f.listing), \
+                        products._fresh_ci_observation(f.producer,'synthetic') as observation, \
+                        self.assertRaisesRegex(ValueError,'changes a native-qualified original tuple'):
+                    completed._checkpoint_originals(f.fixture.controls,signed,f.fixture.base,f.fixture.source,observation,'synthetic')
+                self.assertEqual([],f.member_reads)
+                f.tamper=tamper
+                if tamper:
+                    with self.assertRaises(ValueError):f.issue()
+                    self.assertFalse((f.root/'1/completion.json').exists())
+                else:
+                    report,work=f.issue()
+                    envelope=json.loads((work/'completion.json').read_bytes())
+                    rebuilt=next(value for value in envelope['completion']['controls'].values()
+                        if isinstance(value,dict) and value.get('component')=='python')
+                    self.assertEqual(producer,rebuilt['producer'])
+                    self.assertEqual(len(f.body),report['verifiedObjectBytes'])
+                self.assertEqual([445],f.member_reads)
+
     def test_retry_requires_a_proven_projection_before_opening_the_old_upload(self):
         for fault in ('missing-attempt-data','changed-window','fresh-success','failed-worker'):
             with self.subTest(fault=fault):

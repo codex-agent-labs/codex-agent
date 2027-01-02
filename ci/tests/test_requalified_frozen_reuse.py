@@ -516,9 +516,17 @@ class RequalifiedFrozenReuseTest(unittest.TestCase):
             "requalified-frozen-reuse.json", "requalified-sdk-ios-qualification.json",
             "requalified-sdk-completed-resume.json"))
         owner = frozen["request"]["pullRequest"]
+        if sdk["schemaVersion"] == 1:
+            self.assertEqual(("sdk-collect-3", 51), (sdk["sourceRole"], sdk["retainedPhaseCount"]))
+            self.assertEqual(original["receiptSha256"], sdk["completedPhase"]["receiptSha256"])
+            issuers = (sdk["producer"], sdk["sdkInputs"]["source"]["producer"],
+                       sdk["sdkInputs"]["runtimeSource"]["producer"])
+        else:
+            self.assertEqual(4, sdk["schemaVersion"])
+            issuers = (sdk["source"]["producer"], sdk["contractControls"]["producer"])
         self.assertEqual({owner}, {value["pullRequest"] for value in (
             frozen["requalification"]["stateSource"]["producer"], frozen["requalification"]["signedSource"]["producer"],
-            original["receipt"]["producer"], sdk["source"]["producer"], sdk["contractControls"]["producer"],
+            original["receipt"]["producer"], *issuers,
             *(row["receipt"]["producer"] for row in frozen["requalification"]["currentOriginals"]))})
         commit, tree = "c" * 40, "d" * 40
         answers = {"commits": {"sha": commit, "tree": {"sha": tree}},
